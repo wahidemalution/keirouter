@@ -734,14 +734,14 @@ func (s *Server) detailExtraRoutes(ctx context.Context, c store.Chain, markup fl
 	seen := map[string]bool{}
 	var out []detailRoute
 	for _, t := range dispatch.TargetsFromChain(c) {
-		if strings.HasPrefix(strings.ToLower(t.MarketSlug), "surplus") || seen[t.Provider] {
+		if strings.HasPrefix(strings.ToLower(t.MarketSlug), "surplus") || seen[t.RouteKey()] {
 			continue
 		}
 		q := s.stepCustomerQuote(c, t, markup)
 		if !q.available || q.in == nil || q.out == nil {
 			continue
 		}
-		seen[t.Provider] = true
+		seen[t.RouteKey()] = true
 		perf := s.measuredPerformance(ctx, t.Provider, t.Model)
 		row := detailRoute{
 			Name:         portalProviderName(s.chainStepProviderName(c, names, t), t.Provider),

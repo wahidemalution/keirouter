@@ -207,7 +207,7 @@ func pathParam(r *http.Request, name string) string {
 
 func chainHasStepProvider(c store.Chain, provider string) bool {
 	for _, st := range c.Steps {
-		if st.Provider == provider {
+		if st.Provider == provider || stepRouteKey(st) == provider {
 			return true
 		}
 	}

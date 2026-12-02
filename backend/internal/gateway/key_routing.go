@@ -15,7 +15,7 @@ func filterStepsForKey(steps []dispatch.Target, key store.APIKey, model string) 
 	kept = make([]dispatch.Target, 0, len(steps))
 	dropped, customerDropped := false, false
 	for _, t := range steps {
-		if key.ProviderEnabled(model, t.Provider) {
+		if key.ProviderEnabled(model, t.RouteKey()) {
 			kept = append(kept, t)
 			continue
 		}

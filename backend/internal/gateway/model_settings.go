@@ -147,13 +147,13 @@ func (s *Server) modelSettingsRow(key store.APIKey, c store.Chain, markup float6
 	index := map[string]int{}
 	for _, t := range dispatch.TargetsFromChain(c) {
 		q := s.stepCustomerQuote(c, t, markup)
-		i, seen := index[t.Provider]
+		i, seen := index[t.RouteKey()]
 		if !seen {
-			index[t.Provider] = len(row.Providers)
+			index[t.RouteKey()] = len(row.Providers)
 			row.Providers = append(row.Providers, modelSettingsProvider{
-				ID:      t.Provider,
+				ID:      t.RouteKey(),
 				Name:    s.chainStepProviderName(c, names, t),
-				Enabled: key.ProviderEnabled(c.Name, t.Provider),
+				Enabled: key.ProviderEnabled(c.Name, t.RouteKey()),
 				Locked:  !key.ProviderAllowed(t.Provider),
 				Offers:  []modelSettingsOffer{},
 			})
@@ -357,21 +357,33 @@ func (s *Server) stepProviderName(names map[string]string, t dispatch.Target) st
 // for the provider first: the display name of the chain's first step on
 // t.Provider that sets one.
 func (s *Server) chainStepProviderName(c store.Chain, names map[string]string, t dispatch.Target) string {
-	if name := stepDisplayName(c, t.Provider); name != "" {
+	if name := stepDisplayName(c, t.RouteKey()); name != "" {
 		return name
 	}
 	return s.stepProviderName(names, t)
 }
 
-// stepDisplayName is the display name the first step of c on provider sets,
-// "" when none does.
-func stepDisplayName(c store.Chain, provider string) string {
+// stepDisplayName is the display name the first step of c on routeKey sets,
+// "" when none does. routeKey is a provider, or "provider@account" for a
+// pinned channel. A bare provider that names no unpinned step falls back to
+// any step on that provider, so a request log still shows a channel name.
+func stepDisplayName(c store.Chain, routeKey string) string {
 	for _, st := range c.Steps {
-		if st.Provider == provider && st.DisplayName != "" {
+		if stepRouteKey(st) == routeKey && st.DisplayName != "" {
+			return st.DisplayName
+		}
+	}
+	for _, st := range c.Steps {
+		if st.Provider == routeKey && st.DisplayName != "" {
 			return st.DisplayName
 		}
 	}
 	return ""
+}
+
+// stepRouteKey is the route key of a stored step (see dispatch.RouteKey).
+func stepRouteKey(st store.ChainStep) string {
+	return dispatch.RouteKey(st.Provider, st.AccountID)
 }
 
 // providerDisplayName resolves id through names, then the catalog.

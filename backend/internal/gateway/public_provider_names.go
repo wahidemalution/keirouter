@@ -25,7 +25,7 @@ func publicProviderLabel(name, provider string, c store.Chain, inChain bool) str
 	}
 	if inChain {
 		for _, st := range c.Steps {
-			if st.Provider == provider {
+			if stepRouteKey(st) == provider {
 				return fmt.Sprintf("Provider %d", st.Position+1)
 			}
 		}
@@ -37,7 +37,7 @@ func publicProviderLabel(name, provider string, c store.Chain, inChain bool) str
 // its first step on the provider, never the provider alias.
 func publicStepID(c store.Chain, provider string) string {
 	for _, st := range c.Steps {
-		if st.Provider != provider {
+		if stepRouteKey(st) != provider {
 			continue
 		}
 		if st.ID != "" {

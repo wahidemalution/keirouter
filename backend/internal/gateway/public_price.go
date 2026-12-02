@@ -159,10 +159,10 @@ func (s *Server) publicChainPrice(c store.Chain, markup float64, latency map[str
 				bounds = append(bounds, boundOf(stamped, markup))
 			}
 			q := s.stepCustomerQuote(c, t, markup)
-			i, seen := index[t.Provider]
+			i, seen := index[t.RouteKey()]
 			if !seen {
 				i = len(p.Providers)
-				index[t.Provider] = i
+				index[t.RouteKey()] = i
 				p.Providers = append(p.Providers, publicProvider{
 					Name: s.publicProviderName(c, t, i+1), Prices: []publicPriceLevel{},
 				})
@@ -259,7 +259,7 @@ func priceLevels(q stepQuote, discount func(in, out *float64) *int) []publicPric
 // display name, else the label Surplus itself publishes for a pinned
 // provider, else "Provider N". Never a provider ID.
 func (s *Server) publicProviderName(c store.Chain, t dispatch.Target, n int) string {
-	if name := stepDisplayName(c, t.Provider); name != "" {
+	if name := stepDisplayName(c, t.RouteKey()); name != "" {
 		return name
 	}
 	if id := market.SlugProvider(t.MarketSlug); id != "" {
