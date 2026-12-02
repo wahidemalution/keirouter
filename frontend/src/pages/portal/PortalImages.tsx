@@ -1,18 +1,22 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { AlertCircle, Clock, Download, ImagePlus, RotateCcw, Tags, Trash2 } from "lucide-react";
+import { AlertCircle, Clock, Download, ImagePlus, RotateCcw, Trash2 } from "lucide-react";
 import {
   createPortalImage, deletePortalImage, fetchPortalImageJobs, fetchPortalImageModels, fetchPortalStatus,
   PortalAPIError, type PortalImageJob, type PortalImageModel,
 } from "../../lib/api";
-import { Button, EmptyState, ErrorBanner, ErrorCard, Field, Select, Spinner, Textarea } from "../../components/ui";
+import { Button, ErrorBanner, Field, Select, Textarea } from "../../components/ui";
+import { TkSpinnerMark } from "../../components/tk/TkSpinner";
 import { portal } from "../../lib/portalRoutes";
 import {
   FAMILY_LABELS, deletesIn, formatImagePriceMicro, imageAlt, imageErrorText, optionsForFamily, resolutionsFor,
   unitPriceMicro,
 } from "../../lib/imageOptions";
-import { PageHeader, PanelCard, TD, TH, THEAD, formatDateTime } from "./components";
+import {
+  CTA, Empty, LoadError, Notice, ORDER, PageHeader, PanelCard, SUMMARY, TD, TH, THEAD, formatDateTime, Spinner,
+} from "./components";
+import { LINK_BUTTON } from "./tokenPackage";
 
 const MODELS_QK = ["portal-image-models"];
 const JOBS_QK = ["portal-image-jobs"];
@@ -68,18 +72,16 @@ export function PortalImagesPage() {
   const status = useQuery({ queryKey: ["portal-status"], queryFn: fetchPortalStatus, retry: false });
 
   if (status.isLoading) return <Spinner label="Memuat akun" />;
-  if (!status.data) return <ErrorCard message="Gagal memuat status portal." />;
+  if (!status.data) return <LoadError message="Gagal memuat status portal." />;
 
   if (status.data.has_key === false) {
     return (
-      <div className="space-y-6">
-        <PageHeader icon={ImagePlus} title="Buat Gambar" />
-        <EmptyState
-          variant="card"
-          icon={ImagePlus}
+      <div className="tk-page">
+        <PageHeader title="Buat Gambar" />
+        <Empty
           title="Belum punya API key"
           hint="Gambar dibayar dari saldo PAYG API key Anda. Buat API key terlebih dahulu."
-          action={<Link to={portal("/key")} className="text-[13px] font-medium text-link hover:underline">Buat API key</Link>}
+          action={<Link to={portal("/key")} className={LINK_BUTTON}>Buat API key</Link>}
         />
       </div>
     );
@@ -187,32 +189,28 @@ function ImageStudio() {
   const modelName = (chainId: string) => list.find((m) => m.chain_id === chainId)?.name;
 
   return (
-    <div className="space-y-6">
+    <div className="tk-page">
       <PageHeader
-        icon={ImagePlus}
         title="Buat Gambar"
         subtitle="Tulis prompt, pilih model, lalu bayar per gambar dari saldo PAYG."
       />
 
-      <PanelCard icon={ImagePlus} title="Prompt dan setelan">
+      <PanelCard title="Prompt dan setelan">
         {models.isLoading ? (
           <Spinner label="Memuat model gambar" />
         ) : models.isError ? (
-          <div className="p-4 sm:p-5">
-            <ErrorBanner
-              message={models.error instanceof Error ? models.error.message : "Gagal memuat model gambar."}
-              action={<Button variant="ghost" onClick={() => void models.refetch()}>Coba lagi</Button>}
-            />
-          </div>
+          <LoadError
+            message={models.error instanceof Error ? models.error.message : "Gagal memuat model gambar."}
+            action={<Button variant="ghost" onClick={() => void models.refetch()}>Coba lagi</Button>}
+          />
         ) : list.length === 0 ? (
-          <EmptyState
-            icon={ImagePlus}
+          <Empty
             title="Belum ada model gambar yang tersedia"
             hint="Model gambar muncul di sini setelah admin mengaktifkannya untuk akun Anda."
           />
         ) : (
-          <form ref={formRef} onSubmit={submit} className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px]" noValidate>
-            <div className="min-w-0 space-y-4 p-4 sm:p-5">
+          <form ref={formRef} onSubmit={submit} className={ORDER} noValidate>
+            <div className="min-w-0 space-y-4 px-4 py-6 lg:px-6">
               <Field
                 label="Prompt"
                 hint={
@@ -295,7 +293,7 @@ function ImageStudio() {
               </div>
             </div>
 
-            <div className="flex min-w-0 flex-col gap-4 border-t border-line bg-subtle p-4 sm:p-5 lg:border-l lg:border-t-0">
+            <div className={`gap-4 ${SUMMARY}`}>
               <dl className="space-y-2.5 text-[13px]">
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-fg-muted">Model</dt>
@@ -312,7 +310,7 @@ function ImageStudio() {
                   <dd className="text-[18px] font-semibold tabular-nums text-fg">{formatImagePriceMicro(total)}</dd>
                 </div>
               </dl>
-              <Button type="submit" disabled={create.isPending} className={`w-full ${TAP}`}>
+              <Button type="submit" disabled={create.isPending} className={`w-full ${CTA}`}>
                 <ImagePlus aria-hidden="true" />
                 {create.isPending ? "Mengirim…" : `Buat ${form.n} gambar · ${formatImagePriceMicro(total)}`}
               </Button>
@@ -340,16 +338,13 @@ function ImageStudio() {
         )}
       </PanelCard>
 
-      <section aria-labelledby={HISTORY_HEADING_ID} className="space-y-3">
-        <div className="flex items-start gap-3 rounded-2xl border border-warn/30 bg-warn/10 px-4 py-3">
-          <Clock className="mt-0.5 h-4 w-4 shrink-0 text-warn" strokeWidth={1.75} aria-hidden="true" />
-          <p className="text-[13px] text-fg">
-            Gambar hanya disimpan 24 jam, lalu dihapus otomatis. Unduh gambar yang ingin Anda simpan segera.
-          </p>
-        </div>
+      <Notice tone="warn" icon={Clock}>
+        Gambar hanya disimpan 24 jam, lalu dihapus otomatis. Unduh gambar yang ingin Anda simpan segera.
+      </Notice>
 
-        <div className="flex items-baseline justify-between gap-3">
-          <h2 id={HISTORY_HEADING_ID} tabIndex={-1} className="rounded-md text-[15px] font-semibold text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500">Riwayat</h2>
+      <section aria-labelledby={HISTORY_HEADING_ID}>
+        <div className="flex items-baseline justify-between gap-3 px-4 pb-4 pt-6 lg:px-6">
+          <h2 id={HISTORY_HEADING_ID} tabIndex={-1} className="tk-display text-[18px] text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500">Riwayat</h2>
           {jobs.data?.some(isActive) && (
             <p className="text-[12.5px] text-fg-muted">Diperbarui otomatis tiap 3 detik.</p>
           )}
@@ -358,16 +353,18 @@ function ImageStudio() {
         {jobs.isLoading ? (
           <Spinner label="Memuat riwayat gambar" />
         ) : jobs.isError ? (
-          <ErrorBanner
+          <LoadError
             message={jobs.error instanceof Error ? jobs.error.message : "Gagal memuat riwayat gambar."}
             action={<Button variant="ghost" onClick={() => void jobs.refetch()}>Coba lagi</Button>}
           />
         ) : (jobs.data ?? []).length === 0 ? (
-          <EmptyState variant="card" icon={ImagePlus} title="Belum ada gambar. Gambar disimpan 24 jam." />
+          <Empty title="Belum ada gambar" hint="Gambar yang Anda buat muncul di sini selama 24 jam." />
         ) : (
-          <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          // Each cell draws its own right and top line, so an unfinished last
+          // row stays open.
+          <ul className="grid grid-cols-1 overflow-hidden sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {jobs.data!.map((job) => (
-              <li key={job.id} className="min-w-0">
+              <li key={job.id} className="-mr-px min-w-0 border-r border-t border-line">
                 <JobCard job={job} now={now} modelName={modelName(job.params.chain_id)} onReuse={reuse} />
               </li>
             ))}
@@ -424,7 +421,7 @@ function JobCard({ job, now, modelName, onReuse }: {
   const meta = [modelName, optionSummary(job), `${job.params.n} gambar`].filter(Boolean).join(" · ");
 
   return (
-    <article aria-labelledby={titleId} className="flex h-full flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-[var(--shadow-card)]">
+    <article aria-labelledby={titleId} className="flex h-full flex-col">
       {job.status === "succeeded" && files.length > 0 ? (
         <div className={`grid gap-px bg-line ${files.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
           {files.map((f, i) => (
@@ -456,7 +453,7 @@ function JobCard({ job, now, modelName, onReuse }: {
         </div>
       ) : active ? (
         <div className="flex aspect-[4/3] flex-col items-center justify-center gap-3 bg-subtle px-4 text-center" role="status">
-          <div className="h-5 w-5 animate-spin rounded-full border-2 border-line-strong border-t-fg-muted motion-reduce:animate-none" aria-hidden="true" />
+          <TkSpinnerMark className="text-fg-muted" />
           <p className="text-[13px] font-medium text-fg">{job.status === "queued" ? "Dalam antrean" : "Sedang dibuat"}</p>
           <p className="text-[12px] text-fg-muted">Status diperbarui otomatis.</p>
         </div>
@@ -472,7 +469,7 @@ function JobCard({ job, now, modelName, onReuse }: {
         </div>
       )}
 
-      <div className="flex flex-1 flex-col gap-2 p-4">
+      <div className="flex flex-1 flex-col gap-2 p-4 lg:px-6">
         <p id={titleId} className="line-clamp-3 break-words text-[13px] leading-5 text-fg" title={job.prompt}>
           {job.prompt}
         </p>
@@ -535,13 +532,13 @@ function JobCard({ job, now, modelName, onReuse }: {
 function PriceTable({ models }: { models: UseQueryResult<PortalImageModel[]> }) {
   const list = models.data ?? [];
   return (
-    <PanelCard icon={Tags} title="Harga per gambar" count={models.isSuccess ? list.length : undefined}>
+    <PanelCard title="Harga per gambar" count={models.isSuccess ? list.length : undefined}>
       {models.isLoading ? (
         <Spinner label="Memuat harga" />
       ) : models.isError ? (
-        <p className="px-4 py-3 text-[13px] text-bad sm:px-5">Harga tidak dapat dimuat.</p>
+        <LoadError message="Harga tidak dapat dimuat." />
       ) : list.length === 0 ? (
-        <EmptyState size="sm" icon={Tags} title="Belum ada model gambar yang tersedia" />
+        <Empty title="Belum ada model gambar yang tersedia" />
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[480px] text-[13px]">

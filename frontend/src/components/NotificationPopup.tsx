@@ -1,7 +1,6 @@
-// Landing notification popup — a small card that drops below the navbar,
-// like a social feed's bell menu. Content is fetched from the public
-// notifications API (configured in the dashboard); the list is capped at
-// MAX_NOTIFICATIONS.
+// The full announcements, opened from the running text (NotificationTicker)
+// and hung under it. Content is fetched from the public notifications API
+// (configured in the dashboard); the list is capped at MAX_NOTIFICATIONS.
 
 import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -13,7 +12,6 @@ export const MAX_NOTIFICATIONS = 5;
 function NotificationItem({ item }: { item: LandingNotification }) {
   const inner = (
     <div className="flex items-start gap-2.5">
-      <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[var(--green)]" aria-hidden="true" />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <p
@@ -21,7 +19,7 @@ function NotificationItem({ item }: { item: LandingNotification }) {
             dangerouslySetInnerHTML={{ __html: sanitizeHtml(item.title) }}
           />
           {item.tag && (
-            <span className="shrink-0 rounded-full bg-[var(--accent-bg)] px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.5px] text-[var(--green)]">
+            <span className="shrink-0 bg-[var(--tag-bg)] px-1.5 py-0.5 text-[11px] text-[var(--tag-ink)]">
               {item.tag}
             </span>
           )}
@@ -46,7 +44,11 @@ function NotificationItem({ item }: { item: LandingNotification }) {
   );
 }
 
-export function NotificationPopup({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function NotificationPopup({ open, onClose, title = "Notifikasi" }: {
+  open: boolean;
+  onClose: () => void;
+  title?: string;
+}) {
   const { data } = useQuery({ queryKey: ["public-notifications"], queryFn: fetchPublicNotifications });
   const items = data ?? [];
 
@@ -78,12 +80,12 @@ export function NotificationPopup({ open, onClose }: { open: boolean; onClose: (
     <div
       ref={ref}
       role="dialog"
-      aria-label="Notifikasi"
-      className="fixed right-4 top-[64px] z-40 w-[min(360px,calc(100vw-32px))] overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] shadow-[0_16px_40px_-12px_rgba(0,0,0,0.25)] md:right-[max(1.5rem,calc(50%-552px))]"
+      aria-label={title}
+      className="absolute right-4 top-2 w-[min(360px,calc(100vw-32px))] overflow-hidden border border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] shadow-[0_16px_40px_-12px_rgba(0,0,0,0.25)]"
     >
       <div className="flex items-center justify-between border-b border-[var(--line)] px-4 py-3">
-        <p className="text-[13px] font-semibold">Notifikasi</p>
-        <span className="rounded-full bg-[var(--accent-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--green)]">
+        <p className="text-[13px] font-semibold">{title}</p>
+        <span className="text-[12px] tabular-nums text-[var(--muted)]">
           {list.length}
         </span>
       </div>

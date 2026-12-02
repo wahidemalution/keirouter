@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
-import { AlertTriangle, CheckCircle2, Clock3, MapPin, Copy, CreditCard, ExternalLink, Eye, EyeOff, Loader2, MessageCircle, RefreshCw, Server, Ticket, X, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock3, MapPin, Copy, CreditCard, ExternalLink, Eye, EyeOff, MessageCircle, RefreshCw, Ticket, X, XCircle } from "lucide-react";
 import {
   checkPortalHostingCoupon,
   createPortalHostingOrder,
@@ -13,13 +13,15 @@ import {
   type HostingRegionOffer,
   type PortalHostingInstance,
 } from "../../lib/api";
-import { Badge, Button, EmptyState, ErrorCard, Spinner } from "../../components/ui";
+import { Badge, Button } from "../../components/ui";
 import { TurnstileWidget, useTurnstileSiteKey } from "../../components/TurnstileWidget";
 import { useToast } from "../../components/Toast";
+import { TkSpinnerMark } from "../../components/tk/TkSpinner";
 import { portal } from "../../lib/portalRoutes";
 import { safeHttpUrl } from "../../lib/safeUrl";
 import { cn } from "@/lib/utils";
-import { PageHeader, PanelCard } from "./components";
+import { Empty, LoadError, ORDER, PageHeader, PanelCard, SUMMARY, Spinner } from "./components";
+import { LINK_BUTTON } from "./tokenPackage";
 
 const HOSTING_QK = ["portal-hosting"] as const;
 const CONFIRM_POLL_MS = 3 * 60_000;
@@ -56,7 +58,7 @@ function formatMMSS(seconds: number): string {
 
 function formatDateLong(value: string): string {
   const d = new Date(value);
-  if (!value || Number.isNaN(d.getTime())) return "—";
+  if (!value || Number.isNaN(d.getTime())) return "-";
   return d.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" });
 }
 
@@ -237,18 +239,16 @@ export function PortalHostingPage() {
   });
 
   if (statusLoading) return <Spinner />;
-  if (!status) return <ErrorCard message="Gagal memuat status portal" />;
+  if (!status) return <LoadError message="Gagal memuat status portal" />;
 
   if (status.has_key === false) {
     return (
-      <div className="space-y-6">
-        <PageHeader icon={Server} title="Hosting 9router" />
-        <EmptyState
-          variant="card"
-          icon={Server}
+      <div className="tk-page">
+        <PageHeader title="Hosting 9router" />
+        <Empty
           title="Belum ada API key"
           hint="Buat API key dulu untuk memesan hosting 9router."
-          action={<Link to={portal("/key")} className="text-[13px] font-medium text-link hover:underline">Buat API key</Link>}
+          action={<Link to={portal("/key")} className={LINK_BUTTON}>Buat API key</Link>}
         />
       </div>
     );
@@ -257,7 +257,7 @@ export function PortalHostingPage() {
   if (hosting.isLoading) return <Spinner />;
   if (hosting.isError || !hosting.data) {
     const msg = hosting.error instanceof Error ? hosting.error.message : "Gagal memuat data hosting";
-    return <ErrorCard message={msg} />;
+    return <LoadError message={msg} />;
   }
 
   const cfg = hosting.data;
@@ -294,9 +294,8 @@ export function PortalHostingPage() {
         : undefined;
 
   return (
-    <div className="space-y-6">
+    <div className="tk-page">
       <PageHeader
-        icon={Server}
         title="Hosting 9router"
         subtitle="9router siap pakai di server kami, dengan subdomain HTTPS sendiri."
       />
@@ -318,7 +317,7 @@ export function PortalHostingPage() {
             {confirmTimedOut ? (
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warn" strokeWidth={1.75} aria-hidden="true" />
             ) : (
-              <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-fg-muted motion-reduce:animate-none" strokeWidth={1.75} aria-hidden="true" />
+              <TkSpinnerMark />
             )}
             <p className="text-[13px] text-fg">
               {confirmTimedOut
@@ -347,9 +346,9 @@ export function PortalHostingPage() {
         </div>
       )}
 
-      <PanelCard icon={CreditCard} title="Pesan hosting">
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px]">
-          <div className="space-y-4 p-4 sm:p-5">
+      <PanelCard title="Pesan hosting">
+        <div className={ORDER}>
+          <div className="min-w-0 space-y-4 px-4 py-6 lg:px-6">
             <ul className="list-disc space-y-1.5 pl-5 text-[13px] text-fg-muted">
               <li>Satu container 9router di subdomain HTTPS acak milik Anda sendiri.</li>
               <li>Masa aktif {periodDays} hari per pembayaran. Tidak ada perpanjangan otomatis.</li>
@@ -411,7 +410,7 @@ export function PortalHostingPage() {
             )}
           </div>
 
-          <div className="flex flex-col border-t border-line bg-subtle p-4 sm:p-5 lg:border-l lg:border-t-0">
+          <div className={SUMMARY}>
             {regionOffers.length > 0 && (
               <RegionPicker
                 regions={regionOffers}
@@ -432,7 +431,7 @@ export function PortalHostingPage() {
                 Harga per {periodDays} hari{coupon?.bonus_days ? ` + ${coupon.bonus_days} hari bonus` : ""}
               </dt>
               <dd className="flex flex-wrap items-baseline gap-x-2">
-                <span className="text-[22px] font-semibold tabular-nums text-fg">{basePrice > 0 ? formatIDR(finalPrice) : "—"}</span>
+                <span className="tk-display text-[22px] tabular-nums text-fg">{basePrice > 0 ? formatIDR(finalPrice) : "-"}</span>
                 {coupon && coupon.discount_idr > 0 && (
                   <span className="text-[13px] tabular-nums text-fg-muted line-through">{formatIDR(coupon.base_idr)}</span>
                 )}
@@ -462,7 +461,7 @@ export function PortalHostingPage() {
               />
             )}
             <Button className="mt-4 w-full" onClick={() => order.mutate(undefined)} disabled={!ready} title={blockedReason}>
-              {pendingFor === "" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <CreditCard aria-hidden="true" />}
+              {pendingFor === "" ? <TkSpinnerMark /> : <CreditCard aria-hidden="true" />}
               {pendingFor === ""
                 ? isFree
                   ? "Memproses pesanan…"
@@ -482,11 +481,11 @@ export function PortalHostingPage() {
         </div>
       </PanelCard>
 
-      <PanelCard icon={Server} title="Instance saya" count={instances.length}>
+      <PanelCard title="Instance saya" count={instances.length}>
         {instances.length === 0 ? (
-          <EmptyState title="Belum ada instance" hint="Instance yang Anda pesan akan muncul di sini." />
+          <Empty title="Belum ada instance" hint="Instance yang Anda pesan akan muncul di sini." />
         ) : (
-          <ul className="divide-y divide-line">
+          <ul className="divide-y divide-line border-t border-line">
             {instances.map((inst) => (
               <InstanceRow
                 key={inst.id}
@@ -544,7 +543,7 @@ function InstanceRow({
   }
 
   return (
-    <li className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+    <li className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between lg:px-6">
       <div className="min-w-0 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={view.tone}>{view.label}</Badge>
@@ -614,7 +613,7 @@ function InstanceRow({
         )}
         {!(awaiting && payLink) && !waiting && (
           <Button variant="secondary" onClick={onRenew} disabled={!canRenew} title={renewTitle}>
-            {pending ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
+            {pending ? <TkSpinnerMark /> : <RefreshCw aria-hidden="true" />}
             {awaiting ? "Buat tagihan baru" : "Perpanjang"}
           </Button>
         )}
@@ -769,7 +768,7 @@ function CouponField({
           className="h-9 min-w-0 flex-1 rounded-lg border border-input bg-surface px-3 font-mono text-[13px] uppercase text-fg placeholder:text-fg-faint focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 disabled:opacity-60"
         />
         <Button type="submit" variant="secondary" disabled={disabled || checking}>
-          {checking ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
+          {checking ? <TkSpinnerMark /> : null}
           Cek
         </Button>
       </form>
@@ -827,7 +826,7 @@ function PasswordReveal({ instanceId }: { instanceId: string }) {
           className="inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 disabled:opacity-60"
         >
           {load.isPending ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            <TkSpinnerMark />
           ) : visible ? (
             <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
           ) : (

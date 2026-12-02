@@ -1,11 +1,10 @@
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
-import { Coins, Layers } from "lucide-react";
+import { Link, useLocation } from "react-router-dom";
 import { fetchPortalStatus, type PortalTokenOrder, type TokenPackageOffer } from "../../lib/api";
-import { EmptyState, ErrorCard, Spinner } from "../../components/ui";
+import { vendorOf } from "../../lib/modelVendor";
 import { portal } from "../../lib/portalRoutes";
-import { PageHeader, PanelCard, formatDateTime } from "./components";
+import { Empty, LoadError, PageHeader, PanelCard, ProviderIcon, formatDateTime, Spinner } from "./components";
 
 export const TOKEN_STATUS_QK = ["portal-token-status"] as const;
 export const TOKEN_PACKAGES_QK = ["portal-token-packages"] as const;
@@ -13,11 +12,11 @@ export const TOKEN_ORDERS_QK = ["portal-token-orders"] as const;
 
 /** Primary-button look for a router link. */
 export const LINK_BUTTON =
-  "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-transparent bg-action px-3 py-1.5 text-[13px] font-medium text-action-fg shadow-[var(--shadow-card)] transition-colors hover:bg-action-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas [@media(pointer:coarse)]:min-h-11 [&_svg]:size-4 [&_svg]:shrink-0";
+  "inline-flex min-h-11 items-center justify-center gap-2 border border-transparent bg-action px-5 py-2 text-[14px] font-semibold text-action-fg transition-colors hover:bg-action-hover active:opacity-75 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas [&_svg]:size-4 [&_svg]:shrink-0";
 
 export function formatDate(iso: string): string {
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
+  if (Number.isNaN(d.getTime())) return "-";
   return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" }).format(d);
 }
 
@@ -36,7 +35,7 @@ export const ORDER_TONE: Record<PortalTokenOrder["status"], "success" | "warning
 
 /** paid_at arrives as a zero time until the order is paid. */
 export function paidAtLabel(v?: string | null): string {
-  if (!v || new Date(v).getFullYear() < 2000) return "—";
+  if (!v || new Date(v).getFullYear() < 2000) return "-";
   return formatDateTime(v);
 }
 
@@ -56,19 +55,24 @@ export function discountPct(p: TokenPackageOffer, base?: TokenPackageOffer): num
  */
 export function RequireCreditKey({ title, children }: { title: string; children: ReactNode }) {
   const { data, isLoading } = useQuery({ queryKey: ["portal-status"], queryFn: fetchPortalStatus, retry: false });
+  // The key page sends the user back here, with the chosen package, once they
+  // have a key.
+  const { pathname, search } = useLocation();
 
   if (isLoading) return <Spinner />;
-  if (!data) return <ErrorCard message="Failed to load portal status" />;
+  if (!data) return <LoadError message="Failed to load portal status" />;
   if (!data.has_key) {
     return (
-      <div className="space-y-6">
-        <PageHeader icon={Coins} title={title} />
-        <EmptyState
-          variant="card"
-          icon={Coins}
+      <div className="tk-page">
+        <PageHeader title={title} />
+        <Empty
           title="No API key yet"
           hint="Create an API key before you buy a token package."
-          action={<Link to={portal("/key")} className="text-[13px] font-medium text-link hover:underline">Create an API key</Link>}
+          action={
+            <Link to={portal("/key")} state={{ returnTo: pathname + search }} className={LINK_BUTTON}>
+              Create an API key
+            </Link>
+          }
         />
       </div>
     );
@@ -76,25 +80,23 @@ export function RequireCreditKey({ title, children }: { title: string; children:
   return <>{children}</>;
 }
 
-export function AllowedModelsList({ models }: { models: string[] }) {
-  return (
-    <ul className="mt-2 flex flex-wrap gap-1.5">
-      {models.map((m) => (
-        <li key={m} className="rounded-md border border-line bg-subtle px-2 py-0.5 font-mono text-[12px] text-fg">{m}</li>
-      ))}
-    </ul>
-  );
-}
-
-/** Allowed models on their own, for pages without the token key card. */
+/** The models a token key may call, as a list like the one on /token-pack. */
 export function AllowedModelsCard({ models }: { models: string[] }) {
   if (models.length === 0) return null;
   return (
-    <PanelCard icon={Layers} title="Models">
-      <div className="p-4 sm:p-5">
-        <p className="text-[12.5px] text-fg-muted">The token key only works with these models</p>
-        <AllowedModelsList models={models} />
-      </div>
+    <PanelCard title="Models" subtitle="The token key only works with these models">
+      <ul className="divide-y divide-line border-t border-line">
+        {models.map((m) => {
+          const maker = vendorOf({ name: m }).id;
+          return (
+            <li key={m} className="flex min-h-14 items-center gap-3 px-4 py-2.5 lg:px-6">
+              {/* Without a known maker, the icon falls back to the model's initials. */}
+              <ProviderIcon provider={maker === "other" ? m : maker} className="h-8 w-8" />
+              <span className="min-w-0 font-mono text-[14px] text-fg [overflow-wrap:anywhere]">{m}</span>
+            </li>
+          );
+        })}
+      </ul>
     </PanelCard>
   );
 }

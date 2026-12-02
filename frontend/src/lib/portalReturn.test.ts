@@ -4,6 +4,7 @@ import { isPortalReturnPath } from "./portalReturn.ts";
 
 test("keeps same-site portal paths", () => {
   assert.ok(isPortalReturnPath("/portal/hosting?region=eu"));
+  assert.ok(isPortalReturnPath("/portal/token/buy?package=tp-100m"));
   assert.ok(isPortalReturnPath("/portal/topup"));
 });
 

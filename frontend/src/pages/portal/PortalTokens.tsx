@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
-import { CheckCircle2, Coins, CreditCard, Eye, EyeOff, KeyRound, XCircle } from "lucide-react";
+import { CheckCircle2, CreditCard, Eye, EyeOff, XCircle } from "lucide-react";
 import { getPortalTokenStatus, revealPortalTokenKey } from "../../lib/api";
-import { Badge, EmptyState, ErrorCard, Spinner } from "../../components/ui";
-import { fmtInt } from "../../lib/format";
+import { Badge } from "../../components/ui";
+import { fmtInt, formatTokens } from "../../lib/format";
 import { portal } from "../../lib/portalRoutes";
-import { IdField, PageHeader, PanelCard } from "./components";
+import { Empty, IdField, LeftBar, LoadError, Notice, PageHeader, PanelCard, TEXT_LINK, Spinner } from "./components";
 import {
   AllowedModelsCard, LINK_BUTTON, RequireCreditKey, TOKEN_ORDERS_QK, TOKEN_STATUS_QK, formatDate,
 } from "./tokenPackage";
@@ -54,7 +54,7 @@ function TokenOverview() {
 
   if (tokenStatus.isLoading) return <Spinner />;
   if (tokenStatus.isError || !tokenStatus.data) {
-    return <ErrorCard message={tokenStatus.error instanceof Error ? tokenStatus.error.message : "Failed to load token package"} />;
+    return <LoadError message={tokenStatus.error instanceof Error ? tokenStatus.error.message : "Failed to load token package"} />;
   }
 
   const st = tokenStatus.data;
@@ -83,9 +83,8 @@ function TokenOverview() {
   );
 
   return (
-    <div className="space-y-6">
+    <div className="tk-page">
       <PageHeader
-        icon={Coins}
         title={TITLE}
         subtitle="A separate key with its own token balance, apart from your AI PAYG credit."
         action={
@@ -99,23 +98,15 @@ function TokenOverview() {
       />
 
       {returnStatus === "success" && (
-        <div role="status" className="flex items-start gap-3 rounded-2xl border border-ok/30 bg-ok/10 px-4 py-3">
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-ok" strokeWidth={1.75} aria-hidden="true" />
-          <p className="text-[13px] text-fg">Payment received. Your package updates here as soon as it is confirmed.</p>
-        </div>
+        <Notice tone="ok" icon={CheckCircle2}>Payment received. Your package updates here as soon as it is confirmed.</Notice>
       )}
       {returnStatus === "cancel" && (
-        <div role="status" className="flex items-start gap-3 rounded-2xl border border-line bg-subtle px-4 py-3">
-          <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden="true" />
-          <p className="text-[13px] text-fg-muted">Payment cancelled. No charge was made.</p>
-        </div>
+        <Notice tone="neutral" icon={XCircle}>Payment cancelled. No charge was made.</Notice>
       )}
 
       {!st.exists ? (
         <>
-          <EmptyState
-            variant="card"
-            icon={Coins}
+          <Empty
             title="No token package yet"
             hint="Buy a package and your token key appears here, with its balance and expiry."
             action={
@@ -129,7 +120,6 @@ function TokenOverview() {
         </>
       ) : (
         <PanelCard
-          icon={KeyRound}
           title="Your token key"
           action={
             st.disabled ? (
@@ -142,25 +132,28 @@ function TokenOverview() {
           }
         >
           {st.disabled && (
-            <p role="status" className="mx-4 mt-4 rounded-lg border border-bad/30 bg-bad/10 px-3 py-2.5 text-[12.5px] text-fg sm:mx-5 sm:mt-5">
+            <p role="status" className="border-t border-line bg-bad/10 px-4 py-3 text-[13px] text-fg lg:px-6">
               An admin disabled this key. Requests with it are refused and you cannot buy packages for it. Ask the admin to
               enable it again.
             </p>
           )}
-          <div className="grid gap-4 p-4 sm:grid-cols-2 sm:p-5">
+          <div className="grid gap-px border-t border-line bg-line sm:grid-cols-2">
             {st.active ? (
               <>
-                <div className="min-w-0">
+                <div className="min-w-0 bg-surface px-4 py-5 lg:px-6">
                   <p className="text-[12.5px] text-fg-muted">Tokens remaining</p>
-                  <p className="mt-0.5 text-[22px] font-semibold tabular-nums tracking-[-0.015em] text-fg">{fmtInt.format(remaining)}</p>
+                  <p className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{fmtInt.format(remaining)}</p>
+                  {!!st.period_tokens && (
+                    <LeftBar label="Tokens remaining" left={remaining} total={st.period_tokens} format={formatTokens} />
+                  )}
                 </div>
-                <div className="min-w-0">
+                <div className="min-w-0 bg-surface px-4 py-5 lg:px-6">
                   <p className="text-[12.5px] text-fg-muted">Expires</p>
-                  <p className="mt-0.5 text-[22px] font-semibold tabular-nums tracking-[-0.015em] text-fg">{formatDate(st.expires_at)}</p>
+                  <p className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{formatDate(st.expires_at)}</p>
                 </div>
               </>
             ) : (
-              <div className="min-w-0 sm:col-span-2">
+              <div className="min-w-0 bg-surface px-4 py-5 sm:col-span-2 lg:px-6">
                 <p className="text-[13px] text-fg">
                   This package expired on <span className="tabular-nums">{formatDate(st.expires_at)}</span>. Tokens left
                   at expiry are forfeited.{" "}
@@ -168,7 +161,7 @@ function TokenOverview() {
                     "Buy a new package to use the key again."
                   ) : (
                     <>
-                      <Link to={portal("/token/buy")} className="font-medium text-link hover:underline">
+                      <Link to={portal("/token/buy")} className={TEXT_LINK}>
                         Buy a new package
                       </Link>{" "}
                       to use the key again.
@@ -178,19 +171,23 @@ function TokenOverview() {
               </div>
             )}
           </div>
-          <div className="space-y-2 border-t border-line p-4 sm:p-5">
-            <p className="text-[12.5px] text-fg-muted">Base URL</p>
-            <IdField value={`${window.location.origin}/v1`} />
-            <p className="pt-2 text-[12.5px] text-fg-muted">API key</p>
-            {revealedKey ? (
-              <IdField value={revealedKey}>{keyToggle}</IdField>
-            ) : (
-              <div className="flex items-center gap-1 rounded-lg border border-line bg-subtle py-1 pl-3 pr-1">
-                <code className="min-w-0 flex-1 break-all py-1 font-mono text-[13px] text-fg">{st.key_display}</code>
-                {keyToggle}
-              </div>
-            )}
-            {reveal.isError && <p role="alert" className="text-[12.5px] text-bad">{(reveal.error as Error).message}</p>}
+          <div className="grid gap-x-12 gap-y-4 border-t border-line px-4 py-6 lg:px-6 xl:grid-cols-2">
+            <div className="min-w-0 space-y-2">
+              <p className="text-[12.5px] text-fg-muted">Base URL</p>
+              <IdField value={`${window.location.origin}/v1`} />
+            </div>
+            <div className="min-w-0 space-y-2">
+              <p className="text-[12.5px] text-fg-muted">API key</p>
+              {revealedKey ? (
+                <IdField value={revealedKey}>{keyToggle}</IdField>
+              ) : (
+                <div className="flex items-center gap-1 rounded-lg border border-line bg-subtle py-1 pl-3 pr-1">
+                  <code className="min-w-0 flex-1 break-all py-1 font-mono text-[13px] text-fg">{st.key_display}</code>
+                  {keyToggle}
+                </div>
+              )}
+              {reveal.isError && <p role="alert" className="text-[12.5px] text-bad">{(reveal.error as Error).message}</p>}
+            </div>
           </div>
         </PanelCard>
       )}

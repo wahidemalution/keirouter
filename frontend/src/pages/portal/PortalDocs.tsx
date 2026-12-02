@@ -1,9 +1,8 @@
 import { useMemo, useState } from "react";
-import { BookOpen, Terminal } from "lucide-react";
 import { Link } from "react-router-dom";
 import { SegmentedControl } from "../../components/ui";
 import { portal } from "../../lib/portalRoutes";
-import { CopyButton, IdField, PageHeader, PanelCard } from "./components";
+import { BODY, CopyButton, IdField, PageHeader, PanelCard, TEXT_LINK } from "./components";
 
 type Tool = "opencode" | "claude" | "codex" | "hermes";
 
@@ -49,7 +48,7 @@ function buildGuides(baseURL: string): Guide[] {
     {
       id: "claude",
       name: "Claude Code",
-      blurb: "Claude Code reads env vars from settings.json. No /v1 suffix here — the SDK appends it.",
+      blurb: "Claude Code reads env vars from settings.json. No /v1 suffix here; the SDK appends it.",
       configPath: "~/.claude/settings.json",
       snippet: `{
   "hasCompletedOnboarding": true,
@@ -94,6 +93,184 @@ OPENAI_API_KEY=<YOUR_API_KEY>`,
   ];
 }
 
+type Api = "balance" | "pricing";
+
+interface ApiDoc {
+  id: Api;
+  name: string;
+  path: string;
+  blurb: string;
+  curl: string;
+  response: string;
+  fields: [string, string][];
+  notes: string[];
+}
+
+// Shapes follow handleKeyUsage/keyBalance (backend/internal/gateway/handlers.go,
+// key_balance.go) and handlePricing (pricing.go). The numbers are examples.
+function buildApis(baseURL: string): ApiDoc[] {
+  return [
+    {
+      id: "balance",
+      name: "Balance",
+      path: "/keys/me/usage",
+      blurb: "What is left on the key that sends the request: AI PAYG credit or Token Package tokens.",
+      curl: `curl ${baseURL}/keys/me/usage \\
+  -H "Authorization: Bearer <YOUR_API_KEY>"`,
+      response: `// AI PAYG key
+{
+  "key_id": "key_…",
+  "balance": {
+    "type": "payg",
+    "usd_limit": 40,
+    "usd_spent": 23.84,
+    "usd_remaining": 16.16,
+    "alert": false
+  },
+  "current_period": { "total_requests": 202, "prompt_tokens": 1830000, "completion_tokens": 210000, "cost_usd": 0.57 },
+  "budgets": [ … ],
+  "models": [ … ],
+  "daily": [ … ]
+}
+
+// Token Package key
+{
+  "balance": {
+    "type": "token_package",
+    "active": true,
+    "expires_at": "2026-12-14T00:00:00Z",
+    "days_remaining": 12,
+    "tokens_limit": 60000000,
+    "tokens_used": 40200000,
+    "tokens_remaining": 19800000,
+    "rpm_limit": 60,
+    "concurrency_limit": 5
+  }
+}`,
+      fields: [
+        ["balance.type", "payg or token_package, from the key you send."],
+        ["balance.usd_remaining", "AI PAYG credit left, in USD. usd_limit is 0 when the key has no credit limit."],
+        ["balance.alert", "True once spending passes the key's alert threshold."],
+        ["balance.tokens_remaining", "Token Package tokens left. 0 once the package has expired."],
+        ["balance.expires_at", "When the package ends (RFC 3339, UTC)."],
+        ["current_period", "Requests, tokens and cost since the key was created."],
+        ["models, daily", "Usage per model and per day for the last 30 days."],
+      ],
+      notes: [
+        "A Token Package key returns no cost fields: its usage is counted in tokens.",
+        "The key in the header decides which balance you get. Send the token key to read the package.",
+      ],
+    },
+    {
+      id: "pricing",
+      name: "Live prices",
+      path: "/pricing",
+      blurb: "Today's price of each market-priced model this key may call, in USD per 1M tokens.",
+      curl: `curl "${baseURL}/pricing?model=provider/model-id" \\
+  -H "Authorization: Bearer <YOUR_API_KEY>"`,
+      response: `{
+  "currency": "USD",
+  "unit": "per_1m_tokens",
+  "as_of": "2026-12-02T05:41:07Z",
+  "models": [
+    {
+      "model": "provider/model-id",
+      "available": true,
+      "input_per_m": 0.9,
+      "output_per_m": 4.5,
+      "cached_input_per_m": 0.09,
+      "cache_write_per_m": null,
+      "max_input_per_m": 1.2,
+      "max_output_per_m": 6,
+      "official_input_per_m": 3,
+      "official_output_per_m": 15,
+      "discount_pct": 68,
+      "avg_input_per_m": 0.96,
+      "avg_output_per_m": 4.8,
+      "avg_window_days": 7,
+      "avg_sample_tokens": 51200000
+    }
+  ]
+}`,
+      fields: [
+        ["model=a,b", "Optional. Names up to 50 models, comma separated. Leave it out to list every model the key may call."],
+        ["as_of", "When the prices were last refreshed. They move every few seconds."],
+        ["input_per_m, output_per_m", "The price now, what you pay per 1M tokens."],
+        ["max_input_per_m, max_output_per_m", "The most a request can cost if it fails over to a pricier seller. null when unknown."],
+        ["official_*_per_m", "The model maker's own price, for comparison."],
+        ["discount_pct, avg_*", "The average discount and rates actually billed over avg_window_days. null until there is enough traffic."],
+        ["available", "False while no seller offers the model or it is paused. Its prices are then null."],
+      ],
+      notes: [
+        "Only market-priced models are listed. Models with a fixed price keep the price shown on the Models page.",
+        "Limit: 30 requests per minute per key. Naming only models the key may not call returns 404.",
+      ],
+    },
+  ];
+}
+
+/** A code block with its copy button. */
+function CodeBlock({ code, copyLabel }: { code: string; copyLabel: string }) {
+  return (
+    <div className="relative border-t border-line">
+      <div className="absolute right-1.5 top-1.5 z-10 bg-surface lg:right-3">
+        <CopyButton value={code} label={copyLabel} />
+      </div>
+      <pre className="max-h-[420px] overflow-auto px-4 py-5 pr-14 font-mono text-[13px] leading-relaxed text-fg lg:px-6 lg:pr-14">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
+function ApiPanel({ baseURL }: { baseURL: string }) {
+  const apis = useMemo(() => buildApis(baseURL), [baseURL]);
+  const [active, setActive] = useState<Api>("balance");
+  const api = apis.find((a) => a.id === active) ?? apis[0];
+
+  return (
+    <PanelCard
+      title="API"
+      subtitle={api.blurb}
+      action={
+        <SegmentedControl<Api>
+          label="API"
+          value={active}
+          onChange={setActive}
+          options={apis.map((a) => ({ value: a.id, label: a.name }))}
+        />
+      }
+    >
+      <div className="flex min-h-11 flex-wrap items-center gap-x-3 border-t border-line px-4 py-2.5 text-[13px] lg:px-6">
+        <span className="font-mono font-semibold text-link">GET</span>
+        <code className="min-w-0 break-all font-mono text-[13px] text-fg">/v1{api.path}</code>
+      </div>
+      <CodeBlock code={api.curl} copyLabel="Copy request" />
+      <CodeBlock code={api.response} copyLabel="Copy example" />
+      <dl className="divide-y divide-line border-t border-line">
+        {api.fields.map(([name, text]) => (
+          <div key={name} className="grid gap-1 px-4 py-3 sm:grid-cols-[minmax(0,240px)_1fr] sm:gap-6 lg:px-6">
+            <dt className="font-mono text-[12.5px] text-fg [overflow-wrap:anywhere]">
+              {name.split(", ").map((n) => (
+                <span key={n} className="block">{n}</span>
+              ))}
+            </dt>
+            <dd className="text-[13px] leading-relaxed text-fg-muted">{text}</dd>
+          </div>
+        ))}
+      </dl>
+      <ul className="space-y-1.5 border-t border-line px-4 py-4 text-[13px] leading-relaxed text-fg-muted lg:px-6">
+        {api.notes.map((n) => (
+          <li key={n} className="flex gap-2">
+            <span aria-hidden="true" className="font-mono text-fg-muted">-</span>
+            <span>{n}</span>
+          </li>
+        ))}
+      </ul>
+    </PanelCard>
+  );
+}
+
 export function PortalDocsPage() {
   const baseURL = useMemo(() => `${window.location.origin}/v1`, []);
   const guides = useMemo(() => buildGuides(baseURL), [baseURL]);
@@ -101,27 +278,25 @@ export function PortalDocsPage() {
   const guide = guides.find((g) => g.id === active) ?? guides[0];
 
   return (
-    <div className="space-y-6">
+    <div className="tk-page">
       <PageHeader
-        icon={BookOpen}
         title="Docs"
-        subtitle="Connect your coding agents and CLI tools to this endpoint."
+        subtitle="Connect your coding agents and CLI tools, and read your balance and live prices from the API."
       />
 
-      <PanelCard icon={Terminal} title="Endpoint">
-        <div className="space-y-3 p-4 sm:p-5">
+      <PanelCard title="Endpoint">
+        <div className={`space-y-3 ${BODY}`}>
           <IdField value={baseURL} />
-          <p className="text-[13px] text-fg-muted">
+          <p className="text-[14px] leading-relaxed text-fg-muted">
             Use your API key (from the{" "}
-            <Link to={portal("/key")} className="font-medium text-link hover:underline">API Key</Link>{" "}
+            <Link to={portal("/key")} className={TEXT_LINK}>AI PAYG Overview</Link>{" "}
             page) as the bearer token. Replace <code className="font-mono text-[12.5px] text-fg">provider/model-id</code> with a model from the{" "}
-            <Link to={portal("/models")} className="font-medium text-link hover:underline">Models</Link> page.
+            <Link to={portal("/models")} className={TEXT_LINK}>Models</Link> page.
           </p>
         </div>
       </PanelCard>
 
       <PanelCard
-        icon={BookOpen}
         title={guide.name}
         subtitle={guide.blurb}
         action={
@@ -133,21 +308,14 @@ export function PortalDocsPage() {
           />
         }
       >
-        <div className="space-y-2 p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
-            <span className="text-fg-muted">Config file</span>
-            <code className="font-mono text-[12.5px] text-fg">{guide.configPath}</code>
-          </div>
-          <div className="relative rounded-lg border border-line bg-subtle">
-            <div className="absolute right-1.5 top-1.5">
-              <CopyButton value={guide.snippet} label="Copy snippet" />
-            </div>
-            <pre className="max-h-[420px] overflow-auto p-4 pr-12 font-mono text-[12.5px] leading-relaxed text-fg">
-              <code>{guide.snippet}</code>
-            </pre>
-          </div>
+        <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-4 border-t border-line px-4 py-2.5 text-[13px] lg:px-6">
+          <span className="text-fg-muted">Config file</span>
+          <code className="font-mono text-[13px] text-fg">{guide.configPath}</code>
         </div>
+        <CodeBlock code={guide.snippet} copyLabel="Copy snippet" />
       </PanelCard>
+
+      <ApiPanel baseURL={baseURL} />
     </div>
   );
 }

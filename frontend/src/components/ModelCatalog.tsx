@@ -1,27 +1,18 @@
-// Shared model-catalog presentational pieces used by the landing page and the
-// dedicated /model page. Extracted verbatim from PublicLanding so both surfaces
-// render identical cards and provider filters. No new dependency.
+// The model price list on /model, grouped by vendor with search and filters.
 
-import { useMemo, useRef, useState } from "react";
-import { Check, Copy, Cpu, Search } from "lucide-react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { Check, Copy, Cpu } from "lucide-react";
 import { ModelCapabilityIcons } from "./ModelCapabilityIcons";
 import { ModelDetailDialog } from "./ModelDetailDialog";
+import { TkLabel } from "./tk/TkLabel";
+import { TkLoader } from "./tk/TkSpinner";
 import type { PublicModel } from "../lib/publicApi";
-import { familySlug, resolveProvider } from "../lib/providerResolve";
+import { familySlug } from "../lib/providerResolve";
+import { modelDiscount } from "../lib/modelDiscount";
+import { groupByVendor, vendorOf, type VendorGroup } from "../lib/modelVendor";
 import { fmtCount, fmtInt, fmtRate } from "../lib/format";
 
 export { familySlug, resolveProvider } from "../lib/providerResolve";
-
-// Provider facets in the order models arrive (already sorted by popularity), so
-// the busiest vendor leads. Deduplicated by resolved id.
-export function buildProviders(models: PublicModel[]): { id: string; label: string }[] {
-  const seen = new Map<string, string>();
-  for (const m of models) {
-    const { id, label } = resolveProvider(m);
-    if (!seen.has(id)) seen.set(id, label);
-  }
-  return [...seen.entries()].map(([id, label]) => ({ id, label }));
-}
 
 // Tries the provider's own brand PNG first, then the detected model family.
 // Falls back to a generic icon so a missing logo never leaves an empty box.
@@ -64,13 +55,14 @@ export const fmtContext = (tokens: number) => {
   return fmtInt.format(tokens);
 };
 
-export const MODEL_PAGE = 24;
+const FOCUS = "focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--green)]";
 
-function CopyId({ id }: { id: string }) {
+/** Logo, model ID (click to copy), then context size and capabilities. */
+function ModelName({ model }: { model: PublicModel }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(id);
+      await navigator.clipboard.writeText(model.model_id);
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
     } catch {
@@ -78,271 +70,315 @@ function CopyId({ id }: { id: string }) {
     }
   };
   return (
-    <button
-      type="button"
-      onClick={copy}
-      title="Salin ID model"
-      aria-label={`Salin ID model ${id}`}
-      className="group flex w-full min-w-0 items-center gap-2 rounded-md border border-[var(--line)] bg-[var(--bg)] px-2 py-1.5 text-left transition-colors hover:border-[var(--line-strong)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--green)]"
-    >
-      <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--ink)]">{id}</span>
-      {copied ? (
-        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" aria-hidden="true" />
-      ) : (
-        <Copy className="h-3.5 w-3.5 shrink-0 text-[var(--muted)] group-hover:text-[var(--ink)]" aria-hidden="true" />
-      )}
-      <span className="sr-only" aria-live="polite">{copied ? "Tersalin" : ""}</span>
-    </button>
-  );
-}
-
-function Price({
-  label,
-  value,
-  strong = false,
-  max,
-}: {
-  label: string;
-  value: number;
-  strong?: boolean;
-  max?: number | null;
-}) {
-  return (
-    <div className="min-w-0">
-      <p className="text-[11px] text-[var(--muted)]">{label}</p>
-      <p className={`truncate font-mono tabular-nums ${strong ? "text-[15px] font-semibold text-[var(--ink)]" : "text-[12.5px] text-[var(--ink)]"}`}>
-        {fmtRate(value)}
-      </p>
-      {max != null && max > value && (
-        <p className="truncate font-mono text-[11px] tabular-nums text-[var(--muted)]">maks. {fmtRate(max)}</p>
-      )}
+    <div className="flex min-w-0 items-center gap-3">
+      <span className="h-8 w-8 shrink-0 border border-[var(--line)] bg-[var(--bg)] p-1">
+        <ProviderLogo providerId={model.provider_id} modelId={model.model_id} />
+      </span>
+      <div className="min-w-0">
+        <button
+          type="button"
+          onClick={copy}
+          title="Salin ID model"
+          aria-label={`Salin ID model ${model.model_id}`}
+          className={`group flex min-h-11 max-w-full items-center gap-2 text-left sm:min-h-8 ${FOCUS}`}
+        >
+          <span className="min-w-0 font-mono text-[14px] font-semibold text-[var(--ink)] [overflow-wrap:anywhere] group-hover:underline group-active:text-[var(--green)]">
+            {model.model_id}
+          </span>
+          {copied ? (
+            <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" aria-hidden="true" />
+          ) : (
+            <Copy className="h-3.5 w-3.5 shrink-0 text-[var(--muted)] group-hover:text-[var(--ink)]" aria-hidden="true" />
+          )}
+          <span className="sr-only" aria-live="polite">{copied ? "Tersalin" : ""}</span>
+        </button>
+        <div className="flex min-h-[18px] flex-wrap items-center gap-x-3 text-[12px] text-[var(--muted)]">
+          {model.context_tokens ? (
+            <span title={`Konteks ${fmtInt.format(model.context_tokens)} token`}>{fmtContext(model.context_tokens)} konteks</span>
+          ) : null}
+          <ModelCapabilityIcons capabilities={model.capabilities} bare />
+        </div>
+      </div>
     </div>
   );
 }
 
-// The discount a card may show: for a market price only the best case,
-// labelled as such; for a fixed price the exact one.
-function cardDiscount(model: PublicModel): { pct: number; upTo: boolean } | null {
-  if (model.price_basis === "live") {
-    const pct = model.discount_up_to_pct ?? 0;
-    return pct > 0 ? { pct, upTo: true } : null;
-  }
-  const pct = model.discount_pct ?? 0;
-  return pct > 0 ? { pct, upTo: false } : null;
-}
-
-// Each card owns its popup, mounted only while open, so one dialog exists at
-// a time and the landing page's cards get it too.
-export function ModelCard({ model }: { model: PublicModel }) {
-  const live = model.price_basis === "live";
-  const discount = cardDiscount(model);
-  const [detailOpen, setDetailOpen] = useState(false);
-  const detailButton = useRef<HTMLButtonElement>(null);
+// The best price, the official price it beats, and for market prices the
+// most a request can cost now (skipped when it repeats the official price).
+function PriceLines({ value, official, max }: { value: number; official?: number | null; max?: number | null }) {
   return (
-    <article className="group flex flex-col rounded-xl border border-[var(--line)] bg-[var(--paper)] p-4 transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-[var(--line-strong)] hover:shadow-[0_8px_24px_-12px_rgba(0,0,0,0.18)]">
-      <div className="flex items-start gap-3">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--bg)] p-1.5">
-          <ProviderLogo providerId={model.provider_id} modelId={model.model_id} />
+    <>
+      <span className="block text-[14px] font-semibold text-[var(--ink)]">{fmtRate(value)}</span>
+      {official != null && official > value && (
+        <span className="block text-[12px] text-[var(--muted)]">
+          <span className="sr-only">Harga resmi </span>
+          <s>{fmtRate(official)}</s>
         </span>
-        <div className="min-w-0 flex-1">
-          <h3 className="truncate text-[15px] font-semibold tracking-[-0.2px] text-[var(--ink)]" title={model.name}>{model.name}</h3>
-          <p className="truncate text-[12px] text-[var(--muted)]">
-            {resolveProvider(model).label}
-            {model.context_tokens ? (
-              <span title={`Konteks ${fmtInt.format(model.context_tokens)} token`}>
-                {" · "}
-                <span className="font-mono tabular-nums text-[var(--ink)]">{fmtContext(model.context_tokens)}</span> konteks
-              </span>
-            ) : null}
-          </p>
-        </div>
-        {model.sold_out ? (
-          <span className="shrink-0 rounded-md border border-[var(--line)] bg-[var(--soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--muted)]">
-            Sold out
-          </span>
-        ) : (
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--tag-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--tag-ink)]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" aria-hidden="true" />
-            Tersedia
-          </span>
-        )}
-      </div>
-      <ModelCapabilityIcons capabilities={model.capabilities} className="mt-3 min-h-[18px]" bare />
-      <div className="mt-3">
-        <CopyId id={model.model_id} />
-      </div>
-      {model.sold_out ? (
-        <p className="mt-4 border-t border-[var(--line)] pt-3 text-[12.5px] text-[var(--muted)]">
-          Belum ada penawaran yang memenuhi harga. Coba lagi beberapa saat lagi.
-        </p>
-      ) : (
-        <>
-          {discount && (
-            <p
-              className="-mx-4 mt-4 border-y border-[var(--line)] bg-[var(--tag-bg)] py-2 text-center font-mono text-[14px] font-bold uppercase tracking-[1.5px] tabular-nums text-[var(--tag-ink)]"
-              title={discount.upTo ? "Diskon terbesar saat ini, untuk request yang dapat harga termurah" : "Dibanding harga resmi model"}
-            >
-              {discount.upTo ? `Up to ${discount.pct}% OFF` : `${discount.pct}% OFF`}
-              <span className="sr-only"> dari harga resmi</span>
-            </p>
-          )}
-          <div className={discount ? "pt-3" : "mt-4 border-t border-[var(--line)] pt-3"}>
-            <div className="grid grid-cols-2 gap-3">
-              <Price
-                label="Input / 1M token"
-                value={model.input_per_m}
-                strong
-                max={live ? model.max_input_per_m : null}
-              />
-              <Price
-                label="Output / 1M token"
-                value={model.output_per_m}
-                strong
-                max={live ? model.max_output_per_m : null}
-              />
-            </div>
-            <div className="mt-3 grid grid-cols-2 gap-3 rounded-lg bg-[var(--bg)] px-2.5 py-2">
-              <Price label="Cache read / 1M" value={model.cached_per_m} />
-              <Price label="Cache write / 1M" value={model.cache_write_per_m} />
-            </div>
-          </div>
-          {model.has_detail === true && (
-            <button
-              ref={detailButton}
-              type="button"
-              aria-haspopup="dialog"
-              onClick={() => setDetailOpen(true)}
-              className="mt-3 min-h-[44px] w-full rounded-lg border border-[var(--line)] bg-[var(--paper)] px-4 text-[13px] font-medium text-[var(--ink)] transition-colors hover:border-[var(--line-strong)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--green)]"
-            >
-              Detail model
-            </button>
-          )}
-        </>
       )}
-      {detailOpen && (
-        <ModelDetailDialog
-          model={model.name}
-          open
-          onClose={() => setDetailOpen(false)}
-          returnFocusRef={detailButton}
-        />
+      {max != null && max > value && max !== official && (
+        <span className="block text-[12px] text-[var(--muted)]">maks. {fmtRate(max)}</span>
       )}
-    </article>
+    </>
   );
 }
 
-export function ProviderFilterButton({
-  active,
-  onClick,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
+// A market price's discount is only the best case, and labelled as such.
+function Discount({ model }: { model: PublicModel }) {
+  const live = model.price_basis === "live";
+  const pct = modelDiscount(model);
+  if (pct <= 0) return <span className="text-[var(--muted)]">-</span>;
+  return (
+    <span
+      className="whitespace-nowrap text-[var(--ok)]"
+      title={live ? "Diskon terbesar saat ini, untuk request yang dapat harga termurah" : "Dibanding harga resmi model"}
+    >
+      {live ? `Up to ${pct}% OFF` : `${pct}% OFF`}
+      <span className="sr-only"> dari harga resmi</span>
+    </span>
+  );
+}
+
+// Each row owns its popup, mounted only while open.
+function DetailButton({ model }: { model: PublicModel }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+  if (model.sold_out || model.has_detail !== true) return null;
+  return (
+    <>
+      <button
+        ref={ref}
+        type="button"
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+        className={`min-h-11 whitespace-pre px-2 font-mono text-[13px] text-[var(--ink)] hover:bg-[var(--ink)] hover:text-[var(--bg)] active:opacity-80 ${FOCUS}`}
+      >
+        [ detail<span className="sr-only"> {model.model_id}</span> ]
+      </button>
+      {open && <ModelDetailDialog model={model.name} open onClose={() => setOpen(false)} returnFocusRef={ref} />}
+    </>
+  );
+}
+
+const SOLD_OUT = "Sold out. Belum ada penawaran yang memenuhi harga.";
+const CELL = "px-3 py-3 text-right align-top font-mono whitespace-nowrap tabular-nums";
+
+function ModelRow({ model: m }: { model: PublicModel }) {
+  const live = m.price_basis === "live";
+  return (
+    <tr className="border-t border-[var(--line)] transition-colors hover:bg-[var(--paper)]">
+      <th scope="row" className="py-2 pl-4 pr-3 text-left font-normal lg:pl-6"><ModelName model={m} /></th>
+      {m.sold_out ? (
+        <td colSpan={5} className="py-3 pl-3 pr-4 text-right text-[var(--muted)] lg:pr-6">{SOLD_OUT}</td>
+      ) : (
+        <>
+          <td className={CELL}><PriceLines value={m.input_per_m} official={m.official_input_per_m} max={live ? m.max_input_per_m : null} /></td>
+          <td className={CELL}><PriceLines value={m.output_per_m} official={m.official_output_per_m} max={live ? m.max_output_per_m : null} /></td>
+          <td className={`${CELL} text-[12px] text-[var(--muted)]`}>
+            <span className="block whitespace-nowrap">baca {fmtRate(m.cached_per_m)}</span>
+            <span className="block whitespace-nowrap">tulis {fmtRate(m.cache_write_per_m)}</span>
+          </td>
+          <td className={CELL}><Discount model={m} /></td>
+          <td className="py-2 pl-1 pr-2 text-right align-top lg:pr-4"><DetailButton model={m} /></td>
+        </>
+      )}
+    </tr>
+  );
+}
+
+function ModelItem({ model: m }: { model: PublicModel }) {
+  const live = m.price_basis === "live";
+  return (
+    <li className="border-t border-[var(--line)] px-4 py-3">
+      <ModelName model={m} />
+      {m.sold_out ? (
+        <p className="mt-2 text-[13px] text-[var(--muted)]">{SOLD_OUT}</p>
+      ) : (
+        <>
+          <dl className="mt-3 grid grid-cols-2 gap-3 @min-[560px]:grid-cols-4 font-mono text-[12px] tabular-nums">
+            <div>
+              <dt className="text-[var(--muted)]">Input</dt>
+              <dd><PriceLines value={m.input_per_m} official={m.official_input_per_m} max={live ? m.max_input_per_m : null} /></dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted)]">Output</dt>
+              <dd><PriceLines value={m.output_per_m} official={m.official_output_per_m} max={live ? m.max_output_per_m : null} /></dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted)]">Cache baca</dt>
+              <dd className="text-[var(--ink)]">{fmtRate(m.cached_per_m)}</dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted)]">Cache tulis</dt>
+              <dd className="text-[var(--ink)]">{fmtRate(m.cache_write_per_m)}</dd>
+            </div>
+          </dl>
+          <div className="mt-1 flex min-h-11 items-center justify-between gap-3 font-mono text-[13px]">
+            <Discount model={m} />
+            <DetailButton model={m} />
+          </div>
+        </>
+      )}
+    </li>
+  );
+}
+
+const TH = "px-3 py-3 text-right font-normal whitespace-nowrap";
+
+/** Price list. Groups with a label get a heading row above their models. */
+function ModelList({ groups }: { groups: VendorGroup<PublicModel>[] }) {
+  const heading = (g: VendorGroup<PublicModel>): ReactNode => (
+    <>{g.label} <span className="tabular-nums">· {fmtCount(g.models.length)}</span></>
+  );
+  return (
+    // Sized by its own box, not the screen: the side columns around it differ
+    // per page. Under 860px the price columns would squeeze the model names.
+    <div className="@container">
+      <div className="@min-[860px]:hidden">
+        {groups.map((g) => (
+          <section key={g.id} aria-label={g.label || undefined}>
+            {g.label && <h2 className="border-t border-[var(--line)] bg-[var(--soft)] px-4 py-2 text-[13px] text-[var(--muted)]">{heading(g)}</h2>}
+            <ul>{g.models.map((m) => <ModelItem key={m.model_id} model={m} />)}</ul>
+          </section>
+        ))}
+      </div>
+      <div className="hidden @min-[860px]:block">
+        <table className="w-full text-[13px]">
+          <thead className="text-[12px] text-[var(--muted)]">
+            <tr>
+              <th scope="col" className="py-3 pl-4 pr-3 text-left font-normal lg:pl-6">Model</th>
+              <th scope="col" className={TH}>Input</th>
+              <th scope="col" className={TH}>Output</th>
+              <th scope="col" className={TH}>Cache</th>
+              <th scope="col" className={TH}>Diskon</th>
+              <th scope="col"><span className="sr-only">Detail</span></th>
+            </tr>
+          </thead>
+          {groups.map((g) => (
+            <tbody key={g.id}>
+              {g.label && (
+                <tr className="border-t border-[var(--line)] bg-[var(--soft)]">
+                  <th scope="rowgroup" colSpan={6} className="px-4 py-2 text-left font-normal text-[var(--muted)] lg:px-6">{heading(g)}</th>
+                </tr>
+              )}
+              {g.models.map((m) => <ModelRow key={m.model_id} model={m} />)}
+            </tbody>
+          ))}
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function FilterButton({ active, onClick, count, children }: { active: boolean; onClick: () => void; count: number; children: ReactNode }) {
   return (
     <button
       type="button"
       aria-pressed={active}
       onClick={onClick}
-      className={`h-8 shrink-0 rounded-lg border px-3 text-[13px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--green)] ${
+      className={`flex min-h-10 w-full items-baseline gap-2 px-6 py-2.5 text-left text-[14px] transition-colors ${FOCUS} ${
         active
-          ? "border-[var(--action)] bg-[var(--action)] text-[var(--action-fg)]"
-          : "border-[var(--line)] bg-[var(--paper)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+          ? "bg-[var(--ink)] font-semibold text-[var(--bg)]"
+          : "text-[var(--muted)] hover:bg-[var(--paper)] hover:text-[var(--ink)] active:bg-[var(--soft)]"
       }`}
     >
-      {children}
+      <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+      <span className="min-w-3 flex-1 border-b border-dotted border-current opacity-50" aria-hidden="true" />
+      <span className="font-mono text-[13px] tabular-nums">{fmtCount(count)}</span>
     </button>
   );
 }
 
-// ModelBrowser is the searchable, provider-filtered model grid shared by the
-// landing page and /model. Search matches name, model id and provider label.
-export function ModelBrowser({ models, loading = false }: { models: PublicModel[]; loading?: boolean }) {
-  const [visible, setVisible] = useState(MODEL_PAGE);
-  const [provider, setProvider] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const providers = useMemo(() => buildProviders(models), [models]);
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return models.filter((m) => {
-      const p = resolveProvider(m);
-      if (provider && p.id !== provider) return false;
-      if (!q) return true;
-      return m.name.toLowerCase().includes(q) || m.model_id.toLowerCase().includes(q) || p.label.toLowerCase().includes(q);
-    });
-  }, [models, provider, query]);
+// A labelled field that fills its cell, like a prompt: "$ cari ...".
+// The focus look is in styles/tk.css (.tk-prompt).
+const PROMPT = "tk-prompt flex min-h-14 items-center gap-3 px-4 lg:px-6";
+const PROMPT_FIELD = "tk-prompt-field h-11 min-w-0 flex-1 bg-transparent text-[16px] text-[var(--ink)] placeholder:text-[var(--muted)] lg:text-[14px]";
 
-  // Changing a filter re-collapses pagination so a short result list can't
-  // strand the user past the end of the new set.
-  const reset = () => setVisible(MODEL_PAGE);
+/** The /model list. Search matches name, model ID and vendor label. */
+export function ModelBrowser({ models, loading = false }: { models: PublicModel[]; loading?: boolean }) {
+  const [vendor, setVendor] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const vendors = useMemo(() => groupByVendor(models), [models]);
+  const groups = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const found = models.filter((m) => {
+      const v = vendorOf(m);
+      if (vendor && v.id !== vendor) return false;
+      return !q || [m.name, m.model_id, v.label].some((text) => text.toLowerCase().includes(q));
+    });
+    return groupByVendor(found);
+  }, [models, vendor, query]);
+  const shown = groups.reduce((n, g) => n + g.models.length, 0);
+
+  // A short result would leave someone who had scrolled down at the footer.
+  const topRef = useRef<HTMLDivElement>(null);
+  const pickVendor = (id: string | null) => {
+    setVendor(id);
+    const top = topRef.current;
+    if (top && top.getBoundingClientRect().top < 0) top.scrollIntoView({ block: "start" });
+  };
 
   if (loading) {
     return (
-      <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true" aria-label="Memuat model">
-        {Array.from({ length: 6 }, (_, i) => (
-          <div key={i} className="h-[232px] animate-pulse rounded-xl border border-[var(--line)] bg-[var(--paper)]" />
-        ))}
+      // Screen-high, so the footer starts out of view and the list cannot push it.
+      <div className="min-h-dvh border-t border-[var(--line)] pt-32 text-center">
+        <TkLoader label="Memuat model" />
       </div>
     );
   }
   if (models.length === 0) {
-    return <p className="mt-6 rounded-xl border border-dashed border-[var(--line)] p-8 text-center text-sm text-[var(--muted)]">Belum ada model tersedia.</p>;
+    return <p className="border-t border-[var(--line)] px-4 py-12 text-center text-sm text-[var(--muted)]">Belum ada model tersedia.</p>;
   }
 
   return (
-    <>
-      <div className="mt-6 flex flex-col gap-3 lg:flex-row lg:items-center">
-        <label className="relative block lg:w-72">
-          <span className="sr-only">Cari model</span>
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" aria-hidden="true" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              reset();
-            }}
-            placeholder="Cari model atau provider…"
-            className="h-9 w-full rounded-lg border border-[var(--line)] bg-[var(--paper)] pl-9 pr-3 text-[14px] text-[var(--ink)] placeholder:text-[var(--muted)] focus:border-[var(--green)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-bg)]"
-          />
-        </label>
-        <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 lg:mx-0 lg:flex-wrap lg:overflow-visible lg:px-0 lg:pb-0" role="group" aria-label="Filter model berdasarkan provider">
-          <ProviderFilterButton active={provider === null} onClick={() => { setProvider(null); reset(); }}>
-            Semua
-          </ProviderFilterButton>
-          {providers.map((p) => (
-            <ProviderFilterButton key={p.id} active={provider === p.id} onClick={() => { setProvider(p.id); reset(); }}>
-              {p.label}
-            </ProviderFilterButton>
-          ))}
+    <div ref={topRef} className="tk-row scroll-mt-(--tk-header) min-[72rem]:grid min-[72rem]:grid-cols-[var(--tk-rail)_minmax(0,1fr)]">
+      {/* From 72rem, where the frame is full width, the providers are a side
+          list that stays in view; below that they are one select, so they
+          never wrap into rows. */}
+      <div
+        role="group"
+        aria-label="Filter model berdasarkan provider"
+        className="hidden pb-4 min-[72rem]:sticky min-[72rem]:top-(--tk-header) min-[72rem]:block min-[72rem]:max-h-[calc(100dvh-var(--tk-header))] min-[72rem]:self-start min-[72rem]:overflow-y-auto"
+      >
+        <div className="flex min-h-14 items-center px-6"><TkLabel>provider</TkLabel></div>
+        <FilterButton active={vendor === null} onClick={() => pickVendor(null)} count={models.length}>Semua</FilterButton>
+        {vendors.map((v) => (
+          <FilterButton key={v.id} active={vendor === v.id} onClick={() => pickVendor(v.id)} count={v.models.length}>
+            {v.label}
+          </FilterButton>
+        ))}
+      </div>
+
+      <div className="min-w-0 min-[72rem]:border-l min-[72rem]:border-[var(--line)]">
+        <div className="grid sm:grid-cols-2 min-[72rem]:grid-cols-1">
+          <label className={PROMPT}>
+            <TkLabel>cari</TkLabel>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Cari model atau provider…"
+              className={PROMPT_FIELD}
+            />
+          </label>
+          <label className={`${PROMPT} border-t border-[var(--line)] sm:border-l sm:border-t-0 min-[72rem]:hidden`}>
+            <TkLabel>provider</TkLabel>
+            <select value={vendor ?? ""} onChange={(e) => pickVendor(e.target.value || null)} className={PROMPT_FIELD}>
+              <option value="">Semua ({fmtCount(models.length)})</option>
+              {vendors.map((v) => (
+                <option key={v.id} value={v.id}>{v.label} ({fmtCount(v.models.length)})</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="sr-only" aria-live="polite">Menampilkan {fmtCount(shown)} dari {fmtCount(models.length)} model</p>
+        <div className="border-t border-[var(--line)]">
+          {shown === 0 ? (
+            <p className="px-4 py-12 text-center text-sm text-[var(--muted)]">Tidak ada model yang cocok dengan pencarian ini.</p>
+          ) : (
+            <ModelList groups={groups} />
+          )}
         </div>
       </div>
-      <p className="mt-3 text-[12px] text-[var(--muted)]" aria-live="polite">
-        Menampilkan {fmtCount(Math.min(visible, filtered.length))} dari {fmtCount(filtered.length)} model
-      </p>
-      {filtered.length === 0 ? (
-        <p className="mt-4 rounded-xl border border-dashed border-[var(--line)] p-8 text-center text-sm text-[var(--muted)]">
-          Tidak ada model yang cocok dengan pencarian ini.
-        </p>
-      ) : (
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {filtered.slice(0, visible).map((m) => (
-            <ModelCard key={m.model_id} model={m} />
-          ))}
-        </div>
-      )}
-      {visible < filtered.length && (
-        <div className="mt-6 flex justify-center">
-          <button
-            type="button"
-            onClick={() => setVisible((n) => n + MODEL_PAGE)}
-            className="h-9 rounded-lg border border-[var(--line)] bg-[var(--paper)] px-4 text-[13px] font-medium text-[var(--ink)] transition-colors hover:border-[var(--line-strong)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--green)]"
-          >
-            Tampilkan lebih banyak ({fmtCount(filtered.length - visible)} lagi)
-          </button>
-        </div>
-      )}
-    </>
+    </div>
   );
 }

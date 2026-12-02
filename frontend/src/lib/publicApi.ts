@@ -128,6 +128,43 @@ export interface PublicHosting {
 
 export const fetchPublicHosting = () => getJSON<PublicHosting>("/v1/public/hosting");
 
+// Shape of GET /portal/token/packages (token_portal.go).
+export interface TokenOffer {
+  id: string;
+  name: string;
+  kind: "tokens" | "days";
+  tokens: number;
+  days: number;
+  price_idr: number;
+  featured: boolean;
+  // The key limits this package gives: its own, else the plan's; null when
+  // unlimited. Missing from servers that predate per-package limits.
+  rpm_limit?: number | null;
+  concurrency_limit?: number | null;
+}
+
+export interface TokenCatalog {
+  on_sale: boolean;
+  packages: TokenOffer[];
+  models: string[];
+  terms_version: string;
+  // The token plan's per-key limits; null when unset.
+  rpm_limit: number | null;
+  concurrency_limit: number | null;
+}
+
+export async function fetchTokenCatalog(): Promise<TokenCatalog> {
+  const data = await getJSON<Partial<TokenCatalog>>("/portal/token/packages");
+  return {
+    on_sale: !!data.on_sale,
+    packages: data.packages ?? [],
+    models: data.models ?? [],
+    terms_version: data.terms_version ?? "",
+    rpm_limit: data.rpm_limit ?? null,
+    concurrency_limit: data.concurrency_limit ?? null,
+  };
+}
+
 /** One provider selling the model: its cheapest offer (what a customer pays)
  * and its last-24h performance. Either half is null when that source has
  * nothing for the provider. */

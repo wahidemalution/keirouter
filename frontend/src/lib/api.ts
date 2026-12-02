@@ -4153,6 +4153,12 @@ export interface PortalTokenStatus {
   /** All-time usage of the key; remaining is limit_tokens - used_tokens. */
   used_tokens: number;
   limit_tokens: number;
+  /**
+   * Tokens granted in the current period, for showing a share left. The limit
+   * also holds what earlier periods used. 0 when expired or unknown; absent
+   * from older servers.
+   */
+  period_tokens?: number;
   key_display: string;
   models: string[];
 }

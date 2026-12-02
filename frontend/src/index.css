@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "./styles/tk.css";
 
 /*
   KeiRouter design system — "precision instrument".
@@ -550,13 +551,6 @@ select:disabled,
   color-scheme: dark;
 }
 
-@keyframes landing-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.35; transform: scale(0.8); }
-}
-.landing-root .landing-live-dot {
-  animation: landing-pulse 1.8s ease-in-out infinite;
-}
 
 /* WCAG 2.3.3 / 2.2.2 — honour reduced-motion: no pulsing, sliding or smooth scrolling. */
 @media (prefers-reduced-motion: reduce) {

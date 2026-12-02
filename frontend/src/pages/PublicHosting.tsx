@@ -4,14 +4,14 @@
 // closed ordering) cannot be ordered.
 
 import { useQuery } from "@tanstack/react-query";
-import {
-  ArrowRight, Clock3, CreditCard, KeyRound, MapPin,
-  type LucideIcon,
-} from "lucide-react";
 import { PublicLayout, TELEGRAM_URL } from "../components/PublicLayout";
+import { NINE_ROUTER } from "../components/tk/heroLetters";
+import { dogs } from "../components/tk/heroScenes";
+import { PageHero } from "../components/tk/PageHero";
+import { TkHeading, TkIntro, TkSection, TkSteps } from "../components/tk/TkSection";
+import { TkLoader } from "../components/tk/TkSpinner";
+import { DISABLED, FOCUS, PRIMARY, SECONDARY } from "../components/tk/styles";
 import { fetchPublicHosting, type PublicHostingRegion } from "../lib/publicApi";
-
-const FOCUS = "focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--green)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)]";
 
 function formatIDR(n: number): string {
   return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n);
@@ -24,11 +24,10 @@ function stockLabel(r: PublicHostingRegion, open: boolean): string {
   return `Sisa ${r.stock} slot`;
 }
 
-
-const STEPS: { icon: LucideIcon; title: string; body: string }[] = [
-  { icon: MapPin, title: "Pilih region", body: "Pilih negara server. Harga tiap negara bisa berbeda." },
-  { icon: CreditCard, title: "Bayar dengan QRIS", body: "Masuk dengan Google, lalu bayar dari aplikasi bank atau e-wallet." },
-  { icon: Clock3, title: "Tunggu instance dibuat", body: "Paling lambat 1x24 jam di hari kerja. Alamat dan password muncul di portal." },
+const STEPS = [
+  { title: "Pilih region", body: "Pilih negara server. Harga tiap negara bisa berbeda." },
+  { title: "Bayar dengan QRIS", body: "Masuk dengan Google, lalu bayar dari aplikasi bank atau e-wallet." },
+  { title: "Tunggu instance dibuat", body: "Paling lambat 1x24 jam di hari kerja. Alamat dan password muncul di portal." },
 ];
 
 export default function PublicHosting() {
@@ -42,142 +41,87 @@ export default function PublicHosting() {
 
   return (
     <PublicLayout>
-      <section className="mx-auto max-w-3xl text-center">
-        <h1 className="text-[34px] font-semibold leading-[1.08] tracking-[-1.2px] text-[var(--ink)] sm:text-[46px]">
-          Hosting 9router Siap Pakai
-        </h1>
-        <p className="mx-auto mt-5 max-w-2xl text-balance text-[16px] leading-relaxed text-[var(--muted)]">
-          Layanan 9router untuk kebutuhan AI kamu
-          {cheapest !== null ? `, mulai dari ${formatIDR(cheapest)} per ${periodDays === 30 ? "bulan" : `${periodDays} hari`}.` : "."}
-        </p>
-      </section>
+      <PageHero scene={dogs} rows={NINE_ROUTER} />
+      <TkIntro
+        title="Hosting 9router Siap Pakai"
+        intro={`1 container 9router dengan subdomain HTTPS${
+          cheapest !== null ? `, mulai dari ${formatIDR(cheapest)} per ${periodDays === 30 ? "bulan" : `${periodDays} hari`}` : ""
+        }.`}
+      />
 
-      <section className="mt-12" aria-labelledby="regions-title">
-        <h2 id="regions-title" className="sr-only">Pilih region</h2>
+      <TkSection label="region" flush>
+        <h2 className="sr-only">Pilih region</h2>
         {q.isLoading ? (
-          <div className="mx-auto grid max-w-5xl gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true" aria-label="Memuat region">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="h-[248px] animate-pulse rounded-xl border border-[var(--line)] bg-[var(--paper)]" />
-            ))}
-          </div>
+          <div className="grid min-h-[280px] place-items-center"><TkLoader label="Memuat region" /></div>
         ) : regions.length === 0 ? (
-          <p className="mx-auto max-w-3xl rounded-xl border border-dashed border-[var(--line)] p-8 text-center text-[14px] text-[var(--muted)]">
+          <p className="px-4 py-12 text-[14px] text-[var(--muted)] lg:px-6">
             {q.isError ? "Data region gagal dimuat. Coba muat ulang halaman." : "Pemesanan hosting sedang ditutup. Pantau pengumuman di Telegram."}
           </p>
         ) : (
-          <ul className="mx-auto grid max-w-5xl gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <ul>
             {regions.map((r) => (
-              <RegionCard key={r.id} region={r} open={open} periodDays={periodDays} />
+              <RegionRow key={r.id} region={r} open={open} periodDays={periodDays} />
             ))}
           </ul>
         )}
-        <p className="mx-auto mt-4 max-w-3xl text-center text-[12.5px] text-[var(--muted)]">
-          Sisa slot diperbarui tiap menit. Dengan memesan, kamu menyetujui{" "}
-          <a href={termsUrl} className="text-[var(--ink)] underline underline-offset-2 hover:opacity-80">
+        <p className="border-t border-[var(--line)] px-4 py-4 text-[13px] leading-relaxed text-[var(--muted)] lg:px-6">
+          Tiap region mendapat 1 container 9router, subdomain HTTPS acak, dan data di volume sendiri. Sisa slot
+          diperbarui tiap menit. Dengan memesan, kamu menyetujui{" "}
+          <a href={termsUrl} className={`text-[var(--ink)] underline underline-offset-2 hover:opacity-80 ${FOCUS}`}>
             Ketentuan Layanan Hosting 9router
           </a>
           .
         </p>
-      </section>
+      </TkSection>
 
-      <section className="mt-20">
-        <SectionTitle title="Cara memesan" />
-        <ol className="mt-8 grid gap-4 md:grid-cols-3">
-          {STEPS.map((s, i) => (
-            <li key={s.title} className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-5">
-              <div className="flex items-center justify-between">
-                <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--accent-bg)] text-[var(--green)]">
-                  <s.icon className="h-4.5 w-4.5" strokeWidth={1.75} aria-hidden="true" />
-                </span>
-                <span className="font-mono text-[12px] text-[var(--muted)]">0{i + 1}</span>
-              </div>
-              <h3 className="mt-4 text-[15px] font-semibold text-[var(--ink)]">{s.title}</h3>
-              <p className="mt-1.5 text-[14px] leading-relaxed text-[var(--muted)]">{s.body}</p>
-            </li>
-          ))}
-        </ol>
-      </section>
+      <TkSection label="cara memesan">
+        <h2 className="sr-only">Cara memesan</h2>
+        <TkSteps steps={STEPS} />
+      </TkSection>
 
-
-      <section className="mt-20 rounded-xl border border-[var(--line)] bg-[var(--paper)] p-6 text-center sm:p-8">
-        <KeyRound className="mx-auto h-6 w-6 text-[var(--green)]" strokeWidth={1.75} aria-hidden="true" />
-        <h2 className="mt-3 text-[20px] font-semibold tracking-[-0.3px] text-[var(--ink)]">Masa aktif dan perpanjangan</h2>
-        <p className="mx-auto mt-2 max-w-md text-[14px] leading-relaxed text-[var(--muted)]">
-          Masa aktif {periodDays} hari sejak instance aktif. Perpanjang sendiri lewat portal. Ada pertanyaan? Tanya di Telegram.
-        </p>
-        <a
-          href={TELEGRAM_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={`mt-5 inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-4 text-[14px] font-medium text-[var(--ink)] no-underline transition-colors hover:border-[var(--line-strong)] ${FOCUS}`}
-        >
-          Buka grup Telegram
-          <ArrowRight className="h-4 w-4" aria-hidden="true" />
-        </a>
-      </section>
+      <TkSection label="masa aktif">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="max-w-xl">
+            <TkHeading title="Masa aktif dan perpanjangan">
+              Masa aktif {periodDays} hari sejak instance aktif. Perpanjang sendiri lewat portal. Ada pertanyaan? Tanya
+              di Telegram.
+            </TkHeading>
+          </div>
+          <a href={TELEGRAM_URL} target="_blank" rel="noopener noreferrer" className={`${SECONDARY} shrink-0`}>
+            Buka grup Telegram
+          </a>
+        </div>
+      </TkSection>
     </PublicLayout>
   );
 }
 
-function SectionTitle({ title }: { title: string }) {
-  return (
-    <div className="max-w-2xl">
-      <h2 className="text-[24px] font-semibold tracking-[-0.5px] text-[var(--ink)] sm:text-[28px]">{title}</h2>
-    </div>
-  );
-}
-
-function RegionCard({ region: r, open, periodDays }: { region: PublicHostingRegion; open: boolean; periodDays: number }) {
+function RegionRow({ region: r, open, periodDays }: { region: PublicHostingRegion; open: boolean; periodDays: number }) {
   const orderable = open && !r.sold_out;
   const lowStock = orderable && r.stock >= 0 && r.stock <= 3;
   return (
-    <li className="flex flex-col rounded-xl border border-[var(--line)] bg-[var(--paper)] p-6">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--accent-bg)] text-[var(--green)]">
-            <MapPin className="h-4.5 w-4.5" strokeWidth={1.75} aria-hidden="true" />
-          </span>
-          <h3 className="text-[17px] font-semibold text-[var(--ink)]">{r.name}</h3>
-        </div>
-        <span
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] font-medium ${
-            orderable ? "border-[var(--line)] text-[var(--ink)]" : "border-[var(--line)] text-[var(--muted)]"
-          }`}
-        >
+    <li className="grid gap-4 border-t border-[var(--line)] px-4 py-5 sm:grid-cols-[1fr_1fr_180px] sm:items-center lg:px-6 lg:first:border-t-0">
+      <div>
+        <h3 className="tk-display text-[18px] text-[var(--ink)]">{r.name}</h3>
+        <p className="mt-1 inline-flex items-center gap-2 text-[13px] text-[var(--muted)]">
           <span
-            className={`h-1.5 w-1.5 rounded-full ${orderable ? (lowStock ? "bg-amber-500" : "bg-[var(--ok)]") : "bg-[var(--muted)]"}`}
+            className={`h-1.5 w-1.5 rounded-full ${orderable ? (lowStock ? "bg-[var(--color-warning)]" : "bg-[var(--ok)]") : "bg-[var(--muted)]"}`}
             aria-hidden="true"
           />
           {stockLabel(r, open)}
-        </span>
+        </p>
       </div>
-      <p className="mt-6 flex items-baseline gap-1.5">
-        <span className="font-mono text-[32px] font-semibold leading-none tracking-[-0.8px] tabular-nums text-[var(--ink)]">{formatIDR(r.price_idr)}</span>
-        <span className="text-[13px] text-[var(--muted)]">/ {periodDays} hari</span>
+      <p className="tabular-nums">
+        <span className="tk-display text-[22px] text-[var(--ink)]">{formatIDR(r.price_idr)}</span>{" "}
+        <span className="whitespace-nowrap text-[13px] text-[var(--muted)]">/ {periodDays} hari</span>
       </p>
-      <ul className="mt-5 space-y-1.5 text-[13.5px] text-[var(--muted)]">
-        <li>1 container 9router</li>
-        <li>Subdomain HTTPS acak</li>
-        <li>Data disimpan di volume sendiri</li>
-      </ul>
-      <div className="mt-auto pt-6">
-        {orderable ? (
-          <a
-            href={`/portal/hosting?region=${encodeURIComponent(r.id)}`}
-            className={`inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[var(--action)] px-5 text-[14px] font-medium text-[var(--action-fg)] no-underline transition-opacity hover:opacity-90 ${FOCUS}`}
-          >
-            Pesan {r.name}
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </a>
-        ) : (
-          <span
-            aria-disabled="true"
-            className="inline-flex h-11 w-full cursor-not-allowed items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--soft)] px-5 text-[14px] font-medium text-[var(--muted)]"
-          >
-            {open ? "Stok habis" : "Belum dibuka"}
-          </span>
-        )}
-      </div>
+      {orderable ? (
+        <a href={`/portal/hosting?region=${encodeURIComponent(r.id)}`} className={PRIMARY}>
+          Pesan {r.name}
+        </a>
+      ) : (
+        <span aria-disabled="true" className={DISABLED}>{open ? "Stok habis" : "Belum dibuka"}</span>
+      )}
     </li>
   );
 }

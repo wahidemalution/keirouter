@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
+import { TkLoader } from "./tk/TkSpinner";
 import { fetchPublicModelDetail, type PublicModelDetail } from "../lib/publicApi";
 import { agoLabel, detailState, fmtLatency, fmtPct, fmtPricePair, fmtTps } from "../lib/modelDetail";
 import { fmtCount, fmtRate } from "../lib/format";
@@ -135,7 +136,7 @@ export function ModelDetailDialog({
       >
         <div className="flex items-start gap-3 border-b border-[var(--line)] px-4 py-3 sm:px-5">
           <div className="min-w-0 flex-1 pt-1.5">
-            <h2 id={titleId} className="break-words text-[16px] font-semibold tracking-[-0.2px]">
+            <h2 id={titleId} className="break-words text-[16px] font-semibold">
               {model}
             </h2>
             <p className="mt-0.5 min-h-[18px] text-[12px] text-[var(--muted)]">{updated ?? ""}</p>
@@ -183,13 +184,9 @@ export function ModelDetailDialog({
 function DetailSkeleton() {
   return (
     <div aria-busy="true">
-      <span className="sr-only" role="status">Memuat detail model</span>
-      <div className="h-[104px] animate-pulse rounded-lg bg-[var(--soft)]" />
-      <div className="mt-3 grid grid-cols-2 gap-3">
-        <div className="h-[64px] animate-pulse rounded-lg bg-[var(--soft)]" />
-        <div className="h-[64px] animate-pulse rounded-lg bg-[var(--soft)]" />
+      <div className="grid min-h-[320px] place-items-center">
+        <TkLoader label="Memuat detail model" />
       </div>
-      <div className="mt-5 h-[120px] animate-pulse rounded-lg bg-[var(--soft)]" />
     </div>
   );
 }
@@ -206,7 +203,7 @@ function Stat({ label, value, note, wide }: { label: string; value: string; note
   return (
     <div className={`min-w-0 rounded-lg border border-[var(--line)] px-3 py-2.5 ${wide ? "col-span-2" : ""}`}>
       <p className="text-[12px] text-[var(--muted)]">{label}</p>
-      <p className="mt-0.5 font-mono text-[18px] font-semibold tabular-nums">{value}</p>
+      <p className="mt-0.5 tk-display text-[18px] tabular-nums">{value}</p>
       {note && <p className="text-[12px] text-[var(--muted)]">{note}</p>}
     </div>
   );
@@ -229,7 +226,7 @@ function DetailBody({ data }: { data: PublicModelDetail }) {
       ) : (
         <div className="rounded-lg bg-[var(--tag-bg)] px-4 py-3 text-[var(--tag-ink)]">
           <p className="text-[12px] font-medium">Diskon terbaik dari harga resmi</p>
-          <p className="font-mono text-[40px] font-bold leading-tight tabular-nums">{fmtPct(best.discount_pct)}</p>
+          <p className="tk-display text-[33px] leading-tight tabular-nums">{fmtPct(best.discount_pct)}</p>
           <p className="font-mono text-[12px] tabular-nums">
             Input {fmtRate(best.input_per_m)} · Output {fmtRate(best.output_per_m)} per 1M token
           </p>

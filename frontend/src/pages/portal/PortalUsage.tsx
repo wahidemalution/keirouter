@@ -1,18 +1,16 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { BarChart3 } from "lucide-react";
 import { fetchPortalStatus, fetchPortalTokenUsage, fetchPortalUsage, getPortalTokenStatus, type KeyUsageData } from "../../lib/api";
-import { EmptyState, ErrorCard, Spinner } from "../../components/ui";
 import { portal } from "../../lib/portalRoutes";
 import {
-  DateFilter, InsightsSection, PageHeader, RecentRequestsSection, ShowCostProvider, TrendSection,
+  DateFilter, Empty, InsightsSection, LoadError, ModelSection, PageHeader, RecentRequestsSection, ShowCostProvider, TrendSection, Spinner,
 } from "./components";
-import { TOKEN_STATUS_QK } from "./tokenPackage";
+import { LINK_BUTTON, TOKEN_STATUS_QK } from "./tokenPackage";
 
 /** Usage report of one key; the page around it decides which key and when. */
 function UsageReport({
-  title, subtitle, queryKey, fetchUsage, showCost = true,
+  title, subtitle, queryKey, fetchUsage, showCost = true, showProvider = true,
 }: {
   title: string;
   subtitle: string;
@@ -20,6 +18,7 @@ function UsageReport({
   fetchUsage: (days: number) => Promise<KeyUsageData>;
   /** False for token packages, which are not priced in USD. */
   showCost?: boolean;
+  showProvider?: boolean;
 }) {
   const [days, setDays] = useState(30);
   const usage = useQuery({
@@ -30,7 +29,7 @@ function UsageReport({
   if (usage.isLoading) return <Spinner />;
   if (usage.isError) {
     const msg = usage.error instanceof Error ? usage.error.message : "Failed to load usage";
-    return <ErrorCard message={msg} />;
+    return <LoadError message={msg} />;
   }
 
   const data = usage.data;
@@ -41,9 +40,8 @@ function UsageReport({
 
   return (
     <ShowCostProvider value={showCost}>
-      <div className="space-y-6">
+      <div className="tk-page">
         <PageHeader
-          icon={BarChart3}
           title={title}
           subtitle={subtitle}
           action={<DateFilter days={days} onChange={setDays} />}
@@ -53,7 +51,9 @@ function UsageReport({
 
         <InsightsSection d={data} />
 
-        {recent.length > 0 && <RecentRequestsSection recent={recent} days={days} />}
+        {(data.models?.length ?? 0) > 0 && <ModelSection models={data.models!} showProvider={showProvider} />}
+
+        {recent.length > 0 && <RecentRequestsSection recent={recent} showProvider={showProvider} />}
       </div>
     </ShowCostProvider>
   );
@@ -67,15 +67,9 @@ function NoKeyState({ title, emptyTitle, hint, to, linkLabel }: {
   linkLabel: string;
 }) {
   return (
-    <div className="space-y-6">
-      <PageHeader icon={BarChart3} title={title} />
-      <EmptyState
-        variant="card"
-        icon={BarChart3}
-        title={emptyTitle}
-        hint={hint}
-        action={<Link to={to} className="text-[13px] font-medium text-link hover:underline">{linkLabel}</Link>}
-      />
+    <div className="tk-page">
+      <PageHeader title={title} />
+      <Empty title={emptyTitle} hint={hint} action={<Link to={to} className={LINK_BUTTON}>{linkLabel}</Link>} />
     </div>
   );
 }
@@ -88,7 +82,7 @@ export function PortalUsagePage() {
   });
 
   if (isLoading) return <Spinner />;
-  if (!status) return <ErrorCard message="Failed to load portal status" />;
+  if (!status) return <LoadError message="Failed to load portal status" />;
 
   if (status.has_key === false) {
     return (
@@ -117,7 +111,7 @@ export function PortalTokenUsagePage() {
 
   if (status.isLoading) return <Spinner />;
   if (status.isError || !status.data) {
-    return <ErrorCard message={status.error instanceof Error ? status.error.message : "Failed to load token package"} />;
+    return <LoadError message={status.error instanceof Error ? status.error.message : "Failed to load token package"} />;
   }
 
   if (!status.data.exists) {
@@ -139,6 +133,7 @@ export function PortalTokenUsagePage() {
       queryKey="portal-token-usage"
       fetchUsage={fetchPortalTokenUsage}
       showCost={false}
+      showProvider={false}
     />
   );
 }

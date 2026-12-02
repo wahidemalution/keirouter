@@ -1,15 +1,26 @@
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Outlet } from "react-router-dom";
 import { devLoginPortal, fetchPortalStatus } from "../../lib/api";
 import { useBranding } from "../../contexts/BrandingContext";
-import { Button, Spinner } from "../../components/ui";
-import { BrandMark } from "../../components/BrandMark";
+import { useTheme } from "../../components/ThemeProvider";
+import { Button } from "../../components/ui";
+import { PORTAL } from "../../components/tk/heroLetters";
+import { sharks } from "../../components/tk/heroScenes";
+import { PageHero } from "../../components/tk/PageHero";
+import { TkLabel } from "../../components/tk/TkLabel";
+import { TkSpinner } from "../../components/tk/TkSpinner";
+import { TkLogo } from "../../components/tk/TkLogo";
 import { TurnstileWidget, useTurnstileSiteKey } from "../../components/TurnstileWidget";
 import { rememberPortalReturn } from "../../lib/portalReturn";
+import { useTkScope } from "../../lib/tk/scope";
+
+// Not from ./components: that would load the portal's pages to sign in.
+const CTA = "min-h-11 px-5 text-[14px] font-semibold";
 
 function SignInCard({ devLogin }: { devLogin: boolean }) {
   const { branding, logoSrc } = useBranding();
+  const { resolved } = useTheme();
   const siteKey = useTurnstileSiteKey();
   const [token, setToken] = useState("");
   const failed = new URLSearchParams(window.location.search).get("turnstile") === "failed";
@@ -29,64 +40,62 @@ function SignInCard({ devLogin }: { devLogin: boolean }) {
   };
 
   return (
-    <div className="h-dvh overflow-y-auto overscroll-contain bg-canvas">
-      <div
-        className="flex min-h-full items-center justify-center px-4"
-        style={{
-          paddingTop: "max(1.5rem, env(safe-area-inset-top))",
-          paddingBottom: "max(1.5rem, env(safe-area-inset-bottom))",
-        }}
-      >
-        <div className="w-full max-w-sm rounded-2xl border border-line bg-surface shadow-[var(--shadow-pop)]">
-          <div className="px-5 pb-6 pt-7 sm:px-6">
-            <div className="flex flex-col items-center text-center">
-              {branding.logo_url ? (
-                <img src={logoSrc} alt={branding.name || "KeiRouter"} className="h-8 object-contain" />
-              ) : (
-                <span className="inline-flex items-center gap-2.5">
-                  <BrandMark size={26} />
-                  <span className="text-[16px] font-semibold tracking-[-0.01em] text-fg">{branding.name || "KeiRouter"}</span>
-                </span>
-              )}
-              <h1 className="mt-5 text-[15px] font-semibold tracking-[-0.01em] text-fg">Portal Access</h1>
-              <p className="mt-1.5 text-[13px] text-fg-muted">
-                {branding.tagline || "Sign in with Google to manage your API key and monitor usage."}
-              </p>
+    // data-theme: the hero's scene takes its colours from it.
+    <div className="tk-portal flex min-h-dvh bg-canvas text-fg" data-theme={resolved}>
+      <div className="tk-frame flex flex-col pt-[env(safe-area-inset-top)]">
+        <header className="flex h-14 shrink-0 items-center gap-2.5 px-4 lg:px-6">
+          {branding.logo_url ? (
+            <img src={logoSrc} alt={branding.name || "KeiRouter"} className="h-8 max-w-[180px] object-contain object-left" />
+          ) : (
+            <>
+              <TkLogo size={32} className="text-fg" />
+              <span className="tk-display truncate text-[15px] sm:text-[17px]">{branding.name || "KeiRouter"}</span>
+            </>
+          )}
+        </header>
+        <main className="tk-row">
+          <PageHero scene={sharks} rows={PORTAL} />
+          <div className="tk-row border-b border-line lg:grid lg:grid-cols-[var(--tk-rail)_minmax(0,1fr)]">
+            <div className="px-4 pt-6 lg:px-6 lg:py-10">
+              <TkLabel>sign in</TkLabel>
             </div>
-            <div className="mt-6 space-y-4">
-              <TurnstileWidget siteKey={siteKey} onToken={setToken} className="flex justify-center" />
-              {failed && (
-                <p role="alert" className="text-center text-[12px] text-bad">
-                  Verification failed. Please complete the challenge and try again.
+            <div className="flex flex-col gap-6 px-4 pb-8 pt-4 md:flex-row md:items-center md:justify-between md:gap-10 lg:border-l lg:border-line lg:px-6 lg:py-8">
+              <div className="max-w-md">
+                <h1 className="tk-display text-[26px] leading-tight lg:text-[30px]">Portal Access</h1>
+                <p className="mt-3 text-pretty text-[14px] leading-relaxed text-fg-muted">
+                  {branding.tagline || "Sign in with Google to manage your API key and monitor usage."}
                 </p>
-              )}
-              <Button className="min-h-11 w-full" onClick={start} disabled={!ready}>
-                <GoogleGlyph />
-                Sign in with Google
-              </Button>
-              {devLogin && (
-                <div className="space-y-2">
+              </div>
+              <div className="w-full shrink-0 space-y-3 md:w-[300px]">
+                <TurnstileWidget siteKey={siteKey} onToken={setToken} />
+                {failed && (
+                  <p role="alert" className="text-[13px] text-bad">
+                    Verification failed. Please complete the challenge and try again.
+                  </p>
+                )}
+                <Button className={`w-full ${CTA}`} onClick={start} disabled={!ready}>
+                  <GoogleGlyph />
+                  Sign in with Google
+                </Button>
+                {devLogin && (
                   <Button
                     variant="secondary"
-                    className="min-h-11 w-full"
+                    className={`w-full ${CTA}`}
                     onClick={() => devSignIn.mutate()}
                     disabled={devSignIn.isPending}
                   >
                     {devSignIn.isPending ? "Signing in" : "Dev sign-in"}
                   </Button>
-                  {devSignIn.isError && (
-                    <p role="alert" className="text-center text-[12px] text-bad">
-                      {devSignIn.error.message}
-                    </p>
-                  )}
-                </div>
-              )}
+                )}
+                {devSignIn.isError && (
+                  <p role="alert" className="text-[13px] text-bad">
+                    {devSignIn.error.message}
+                  </p>
+                )}
+              </div>
             </div>
           </div>
-          <p className="rounded-b-2xl border-t border-line bg-subtle px-6 py-3 text-center text-[12px] text-fg-muted">
-            Your API key, usage and top-ups in one place.
-          </p>
-        </div>
+        </main>
       </div>
     </div>
   );
@@ -103,19 +112,28 @@ function GoogleGlyph() {
   );
 }
 
+function FullPageSpinner() {
+  return (
+    <div className="flex h-dvh items-center justify-center bg-canvas">
+      <TkSpinner label="Loading" className="text-fg-muted" />
+    </div>
+  );
+}
+
 export function PortalRootPage() {
+  useTkScope();
   const { data: status, isLoading } = useQuery({
     queryKey: ["portal-status"],
     queryFn: fetchPortalStatus,
     retry: false,
   });
-  if (isLoading) {
-    return (
-      <div className="flex h-dvh items-center justify-center bg-canvas">
-        <Spinner />
-      </div>
-    );
-  }
+  if (isLoading) return <FullPageSpinner />;
   if (!status?.authenticated) return <SignInCard devLogin={!!status?.dev_login} />;
-  return <Outlet />;
+  // Caught here: suspending above this page would run useTkScope's cleanup and
+  // drop the style until the layout chunk arrives.
+  return (
+    <Suspense fallback={<FullPageSpinner />}>
+      <Outlet />
+    </Suspense>
+  );
 }

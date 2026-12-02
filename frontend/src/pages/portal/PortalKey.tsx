@@ -1,14 +1,50 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Eye, EyeOff, Globe, KeyRound, RefreshCw } from "lucide-react";
+import { Link, Navigate, useLocation } from "react-router-dom";
+import { Eye, EyeOff, Wallet } from "lucide-react";
 import {
-  fetchPortalKey, fetchPortalStatus, createPortalKey, revealPortalKey,
+  fetchPortalKey, fetchPortalStatus, fetchPortalTopups, createPortalKey, revealPortalKey,
   type PortalKeyInfo,
 } from "../../lib/api";
-import { Badge, Button, ErrorCard, Spinner } from "../../components/ui";
+import { Badge, Button } from "../../components/ui";
+import { formatCostUSD } from "../../lib/format";
+import { portal } from "../../lib/portalRoutes";
 import {
-  ClaimForm, IdField, PageHeader, PanelCard, RevealPanel, SetupCard, formatDateTime,
+  BODY, ClaimForm, IdField, LeftBar, LoadError, PageHeader, PanelCard, RevealPanel, SetupCard, formatDateTime, Spinner,
 } from "./components";
+import { LINK_BUTTON } from "./tokenPackage";
+
+const TITLE = "AI PAYG";
+
+/** The credit left on the key, from the same query as Topup and the menu. */
+function CreditCells() {
+  const topups = useQuery({ queryKey: ["portal-topups"], queryFn: fetchPortalTopups, retry: false });
+  if (topups.isLoading) return <Spinner label="Loading balance" />;
+  if (topups.isError) {
+    return <LoadError message={topups.error instanceof Error ? topups.error.message : "Failed to load balance"} />;
+  }
+  const balance = topups.data?.balance;
+  if (!balance || balance.limit_usd <= 0) {
+    return (
+      <p className={`pt-6 text-[14px] text-fg-muted ${BODY}`}>
+        This key has no credit limit, so there is no balance to show.
+      </p>
+    );
+  }
+  return (
+    <div className="tk-split sm:grid-cols-2">
+      <div className="min-w-0 bg-surface px-4 py-5 lg:px-6">
+        <p className="text-[12.5px] text-fg-muted">Credit remaining</p>
+        <p className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{formatCostUSD(Math.max(0, balance.usd_remaining))}</p>
+        <LeftBar label="Credit remaining" left={balance.usd_remaining} total={balance.limit_usd} format={formatCostUSD} />
+      </div>
+      <div className="min-w-0 bg-surface px-4 py-5 lg:px-6">
+        <p className="text-[12.5px] text-fg-muted">Spent</p>
+        <p className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{formatCostUSD(balance.spent_usd)}</p>
+      </div>
+    </div>
+  );
+}
 
 // BaseUrlCard shows the active endpoint the key authenticates against. The
 // portal is served from the same origin as the API, so the current origin is
@@ -16,8 +52,8 @@ import {
 function BaseUrlCard() {
   const baseURL = `${window.location.origin}/v1`;
   return (
-    <PanelCard icon={Globe} title="Base URL" subtitle="Point your OpenAI-compatible client at this URL and authenticate with your API key.">
-      <div className="p-4 sm:p-5">
+    <PanelCard title="Base URL" subtitle="Point your OpenAI-compatible client at this URL and authenticate with your API key.">
+      <div className={BODY}>
         <IdField value={baseURL} />
       </div>
     </PanelCard>
@@ -52,13 +88,12 @@ function KeyDetails({
   };
 
   return (
-    <>
+    <div className="tk-split xl:grid-cols-2">
       <PanelCard
-        icon={KeyRound}
         title="API key"
         action={info.disabled ? <Badge tone="danger">Disabled</Badge> : <Badge tone="success">Active</Badge>}
       >
-        <div className="space-y-2 p-4 sm:p-5">
+        <div className={`space-y-2 ${BODY}`}>
           <IdField value={value}>
             {info.revealable && (
               <button
@@ -90,8 +125,8 @@ function KeyDetails({
         </dl>
       </PanelCard>
 
-      <PanelCard icon={RefreshCw} title="Use a different key" subtitle="I already have / want a different key">
-        <div className="space-y-4 p-4 sm:p-5">
+      <PanelCard title="Use a different key" subtitle="I already have / want a different key">
+        <div className={`space-y-4 ${BODY}`}>
           {provisioning && (
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
@@ -109,15 +144,15 @@ function KeyDetails({
           </div>
         </div>
       </PanelCard>
-    </>
+    </div>
   );
 }
 
 function MetaRow({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-5">
-      <dt className="text-[13px] text-fg-muted">{label}</dt>
-      <dd className="min-w-0 break-all text-[13px] text-fg sm:text-right">{children}</dd>
+    <div className="flex items-baseline justify-between gap-6 px-4 py-3 lg:px-6">
+      <dt className="shrink-0 text-[13px] text-fg-muted">{label}</dt>
+      <dd className="min-w-0 break-all text-right text-[13px] text-fg">{children}</dd>
     </div>
   );
 }
@@ -125,6 +160,8 @@ function MetaRow({ label, children }: { label: string; children: ReactNode }) {
 export function PortalKeyPage() {
   const queryClient = useQueryClient();
   const [createdKey, setCreatedKey] = useState("");
+  // Set by RequireCreditKey: the page that needed a key.
+  const returnTo = (useLocation().state as { returnTo?: string } | null)?.returnTo;
 
   const statusQuery = useQuery({
     queryKey: ["portal-status"],
@@ -152,9 +189,12 @@ export function PortalKeyPage() {
     queryClient.invalidateQueries({ queryKey: ["portal-key"] });
   };
 
-  if (createdKey) return <RevealPanel value={createdKey} onDone={handleDone} doneLabel="Done" />;
+  if (createdKey) return <RevealPanel value={createdKey} onDone={handleDone} doneLabel={returnTo ? "Continue" : "Done"} />;
 
   if (statusQuery.isLoading) return <Spinner />;
+  // Covers a created and a claimed key. While one is being created, the status
+  // can already report it, and leaving then would skip the panel above.
+  if (returnTo && statusQuery.data?.has_key && !create.isPending) return <Navigate to={returnTo} replace />;
 
   const keyError = keyQuery.error instanceof Error ? keyQuery.error.message : "";
   const noBinding =
@@ -163,10 +203,9 @@ export function PortalKeyPage() {
 
   if (noBinding) {
     return (
-      <div className="space-y-6">
-        <PageHeader icon={KeyRound} title="API Key" subtitle={statusQuery.data?.email ? `Signed in as ${statusQuery.data.email}` : undefined} />
+      <div className="tk-page">
+        <PageHeader title={TITLE} subtitle={statusQuery.data?.email ? `Signed in as ${statusQuery.data.email}` : undefined} />
         <SetupCard
-          email={statusQuery.data?.email}
           provisioning={!!statusQuery.data?.provisioning_enabled}
           description="Generate an API key on your plan and start using the endpoint."
           claimLabel="Claim an existing key"
@@ -182,16 +221,26 @@ export function PortalKeyPage() {
   if (keyQuery.isLoading) return <Spinner />;
   if (keyQuery.isError || !keyQuery.data) {
     return (
-      <div className="space-y-6">
-        <PageHeader icon={KeyRound} title="API Key" />
-        <ErrorCard message={keyError || "Failed to load key"} />
+      <div className="tk-page">
+        <PageHeader title={TITLE} />
+        <LoadError message={keyError || "Failed to load key"} />
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
-      <PageHeader icon={KeyRound} title="Your API key" subtitle="Manage the credential used to authenticate requests." />
+    <div className="tk-page">
+      <PageHeader
+        title={TITLE}
+        subtitle="Your API key and the credit its requests spend."
+        action={
+          <Link to={portal("/topup")} className={LINK_BUTTON}>
+            <Wallet aria-hidden="true" />
+            Top up
+          </Link>
+        }
+      />
+      <CreditCells />
       <BaseUrlCard />
       <KeyDetails
         info={keyQuery.data}
