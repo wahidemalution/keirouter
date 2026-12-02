@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoMarketSlug, imageSellPrice, formatImagePrice, checkImageCost, imageMarkupProblem, imageStepProblem, imageFamily, showsImagePrice, deriveCacheRates, resolveSurplusProvider, discountStepPreview, EMPTY_FALLBACK_PRICE, fallbackPriceDraft, fallbackPricePayload, fallbackPricePreview, makeDraftStep, staticStepPreview, stepKey, stepPayload, surplusProviderOf, toDraftSteps } from "./chainUtils.ts";
+import { autoMarketSlug, imageSellPrice, formatImagePrice, checkImageCost, imageMarkupProblem, imageStepProblem, imageFamily, showsImagePrice, deriveCacheRates, resolveSurplusProvider, discountStepPreview, EMPTY_FALLBACK_PRICE, fallbackPriceDraft, fallbackPricePayload, fallbackPricePreview, makeDraftStep, staticStepPreview, stepKey, stepPayload, surplusProviderOf, toDraftSteps, cnyDraftToUSD } from "./chainUtils.ts";
 
 test("deriveCacheRates derives write 1.25x and read 0.1x from input", () => {
   assert.deepEqual(deriveCacheRates(2, { cacheWritePerM: 0, cacheReadPerM: 0 }), {
@@ -109,7 +109,7 @@ test("stepPayload for a market step drops leftover static fields", () => {
 test("stepPayload for a static step clears a leftover slug", () => {
   const out = stepPayload({ ...staticDraft({ stepMarkup: "10" }), marketSlug: "y" });
   assert.deepEqual(out, {
-    provider: "openai", model: "gpt-4o", display_name: "", market_slug: "",
+    provider: "openai", model: "gpt-4o", display_name: "", account_id: "", market_slug: "",
     static_input_per_m: 0.5, static_output_per_m: 2,
     static_cache_read_per_m: null, static_cache_write_per_m: null, markup_percent: 10,
   });
@@ -273,7 +273,7 @@ test("discountStepPreview rejects a missing or out-of-range discount and multipl
 test("stepPayload for a discount step sends list prices, discount and multiplier, never markup", () => {
   const out = stepPayload({ ...discountDraft({ costMultiplier: "0.01", stepMarkup: "25" }), marketSlug: "leftover" });
   assert.deepEqual(out, {
-    provider: "openai", model: "deepseek-v4-flash", display_name: "", market_slug: "",
+    provider: "openai", model: "deepseek-v4-flash", display_name: "", account_id: "", market_slug: "",
     static_input_per_m: 0.28, static_output_per_m: 0.42,
     static_cache_read_per_m: 0.028, static_cache_write_per_m: 0.35, markup_percent: null,
     discount_percent: 90, cost_multiplier: 0.01,
@@ -364,4 +364,29 @@ test("stepPayload carries image costs and makeDraftStep reads them back", () => 
   assert.equal(payload.static_per_image, 0.004);
   assert.equal(payload.static_per_image_2k, 0.008);
   assert.equal("static_per_image" in stepPayload(makeDraftStep({ provider: "p", model: "m" })), false);
+});
+
+test("stepKey keeps steps pinned to different keys apart", () => {
+  const lite = { ...staticDraft(), accountId: "acc-lite" };
+  const native = { ...staticDraft(), accountId: "acc-native" };
+  assert.notEqual(stepKey(lite), stepKey(native));
+  assert.equal(stepKey(lite), stepKey({ ...staticDraft(), accountId: "acc-lite" }));
+});
+
+test("stepPayload sends the pinned account and makeDraftStep reads it back", () => {
+  const d = makeDraftStep({ provider: "wegoo", model: "ds", account_id: "acc-lite", static_input_per_m: 1, static_output_per_m: 4 });
+  assert.equal(d.accountId, "acc-lite");
+  assert.equal(stepPayload(d).account_id, "acc-lite");
+  assert.equal(stepPayload(makeDraftStep({ provider: "a", model: "b" })).account_id, "");
+});
+
+test("cnyDraftToUSD divides every entered CNY price by the rate", () => {
+  const d = staticDraft({ staticInputPerM: "1.2", staticOutputPerM: "4.8", staticCacheReadPerM: "0.6", staticCacheWritePerM: "", imageCost: "0.3" });
+  const usd = cnyDraftToUSD(d, 6);
+  assert.equal(usd.staticInputPerM, "0.2");
+  assert.equal(usd.staticOutputPerM, "0.8");
+  assert.equal(usd.staticCacheReadPerM, "0.1");
+  assert.equal(usd.staticCacheWritePerM, "");
+  assert.equal(usd.imageCost, "0.05");
+  assert.equal(cnyDraftToUSD(staticDraft({ staticInputPerM: "abc" }), 6).staticInputPerM, "abc");
 });

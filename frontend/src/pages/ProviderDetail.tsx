@@ -41,6 +41,7 @@ import { cn } from "@/lib/utils";
 import { ModelCapabilityIcons } from "../components/ModelCapabilityIcons";
 import { CustomModelsSection } from "../components/CustomModelsSection";
 import { CostLookupSection } from "../components/CostLookupSection";
+import { BalanceCurrencySection } from "../components/BalanceCurrencySection";
 import { ProviderLogo } from "../components/ProviderLogo";
 import { useToast } from "../components/Toast";
 import { useConfirm } from "../components/ui/confirm-dialog";
@@ -326,6 +327,7 @@ export function ProviderDetailPage() {
           <>
             <RoutingPanel providerId={provider.id} accountCount={myAccounts.length} />
             {provider.custom && provider.dialect === "openai" && <CostLookupSection providerId={provider.id} />}
+            {provider.custom && <BalanceCurrencySection providerId={provider.id} />}
           </>
         )}
       </div>

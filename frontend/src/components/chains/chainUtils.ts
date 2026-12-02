@@ -40,6 +40,8 @@ export interface DraftChainStep {
   // the base cost on the server.
   imageCost: string;
   imageCost2k: string;
+  // accountId pins the step to one API key of its provider; "" = any key.
+  accountId: string;
 }
 
 // deriveCacheRates recomputes cache write/read from the input rate, but keeps a
@@ -132,6 +134,7 @@ export const makeDraftStep = (step?: Partial<ChainStep> & { provider: string; mo
   displayName: step?.display_name ?? "",
   imageCost: step?.static_per_image ? String(step.static_per_image) : "",
   imageCost2k: numText(step?.static_per_image_2k),
+  accountId: step?.account_id ?? "",
 });
 
 // imageSellPrice is what the customer pays per image: cost × (1 + markup/100).
@@ -310,7 +313,8 @@ export const discountStepPreview = (step: DraftChainStep): DiscountStepPreview =
 // slugless or another static step on the same provider/model.
 export const stepKey = (step: Pick<DraftChainStep, "provider" | "model" | "marketSlug"> & Partial<DraftChainStep>): string => {
   const slug = step.priceSource === "static" || step.priceSource === "discount" ? "" : (step.marketSlug ?? "").trim();
-  return `${step.provider}/${step.model}|${slug}`;
+  // Steps pinned to different keys are different channels, never duplicates.
+  return `${step.provider}/${step.model}|${slug}|${step.accountId ?? ""}`;
 };
 
 // stepPayload builds the API step for the chosen price source only, so a
@@ -323,6 +327,7 @@ export const stepPayload = (step: DraftChainStep): ChainStepPayload => {
     provider: step.provider,
     model: step.model,
     display_name: step.displayName.trim(),
+    account_id: step.accountId ?? "",
     // Left out when unset: the server reads a missing price as 0, no image step.
     ...(imageCost > 0 ? { static_per_image: imageCost, static_per_image_2k: image.ok ? image.cost2k : null } : {}),
   };
@@ -468,3 +473,23 @@ export const fallbackPricePayload = (draft: FallbackPriceDraft): ChainFallbackPr
   cache_write_per_m: parseOptional(draft.cacheWritePerM) ?? null,
   markup_percent: parseOptional(draft.markup) ?? null,
 });
+
+// cnyDraftToUSD is the step as the server prices it on a CNY provider: every
+// entered CNY price divided by rate (CNY per USD, buffer applied). Text that
+// is not a number is left as is so the usual validation still reports it.
+export const cnyDraftToUSD = (step: DraftChainStep, rate: number): DraftChainStep => {
+  const conv = (text: string): string => {
+    const n = Number(text);
+    if (text.trim() === "" || !Number.isFinite(n) || rate <= 0) return text;
+    return String(Number((n / rate).toFixed(9)));
+  };
+  return {
+    ...step,
+    staticInputPerM: conv(step.staticInputPerM),
+    staticOutputPerM: conv(step.staticOutputPerM),
+    staticCacheReadPerM: conv(step.staticCacheReadPerM),
+    staticCacheWritePerM: conv(step.staticCacheWritePerM),
+    imageCost: conv(step.imageCost),
+    imageCost2k: conv(step.imageCost2k),
+  };
+};
