@@ -102,15 +102,21 @@ func customProviderJSON(p store.CustomProvider) map[string]any {
 		"dialect":      p.Dialect,
 		"base_url":     p.BaseURL,
 		// The access token itself is never returned, only whether one is set.
-		"cost_lookup":            p.CostLookup,
-		"cost_lookup_base_url":   p.CostLookupBaseURL,
-		"cost_lookup_user_id":    p.CostLookupUserID,
-		"cost_lookup_token_name": p.CostLookupTokenName,
-		"cost_lookup_token_set":  p.CostLookupToken != "",
-		"cost_lookup_status":     p.CostLookupStatus,
-		"custom":                 true,
-		"created_at":             p.CreatedAt,
-		"updated_at":             p.UpdatedAt,
+		"cost_lookup":             p.CostLookup,
+		"cost_lookup_base_url":    p.CostLookupBaseURL,
+		"cost_lookup_user_id":     p.CostLookupUserID,
+		"cost_lookup_token_name":  p.CostLookupTokenName,
+		"cost_lookup_token_set":   p.CostLookupToken != "",
+		"cost_lookup_status":      p.CostLookupStatus,
+		"balance_currency":        balanceCurrencyJSON(p.BalanceCurrency),
+		"cny_rate":                p.CNYRate,
+		"cny_rate_fetched_at":     p.CNYRateFetchedAt,
+		"cny_rate_buffer_percent": p.CNYRateBufferPercent,
+		"cny_rate_override":       p.CNYRateOverride,
+		"cny_rate_effective":      p.EffectiveCNYRate(),
+		"custom":                  true,
+		"created_at":              p.CreatedAt,
+		"updated_at":              p.UpdatedAt,
 	}
 }
 
@@ -147,6 +153,7 @@ func (s *Server) adminCreateCustomProvider(w http.ResponseWriter, r *http.Reques
 		BaseURL     string  `json:"base_url"`
 		Alias       *string `json:"alias"` // optional routing prefix; defaults to the generated id
 		costLookupInput
+		balanceInput
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -207,14 +214,21 @@ func (s *Server) adminCreateCustomProvider(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	p.CNYRateBufferPercent = 5
+	if msg := applyBalance(&p, body.balanceInput); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
 	if err := s.db.CustomProviders().CreateProvider(r.Context(), p); err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "create custom provider failed"))
 		return
 	}
+	p = s.refreshCNYRate(r.Context(), p)
 	// Register it live so it is immediately routable and discoverable.
 	connectors.RegisterDynamicProvider(connectors.DynamicProvider{
 		ID: p.ID, DisplayName: p.DisplayName, Alias: p.Alias, Dialect: dialect, BaseURL: p.BaseURL,
 		CostLookup: p.CostLookup == store.CostLookupSubrouter,
+		BalanceCNY: p.BalanceCurrency == store.BalanceCNY, CNYRate: p.EffectiveCNYRate(),
 	})
 	writeJSON(w, http.StatusCreated, customProviderJSON(p))
 }
@@ -231,6 +245,7 @@ func (s *Server) adminUpdateCustomProvider(w http.ResponseWriter, r *http.Reques
 		Alias       *string `json:"alias"`
 		BaseURL     *string `json:"base_url"`
 		costLookupInput
+		balanceInput
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -238,6 +253,22 @@ func (s *Server) adminUpdateCustomProvider(w http.ResponseWriter, r *http.Reques
 	if msg := s.applyCostLookup(&existing, body.costLookupInput); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
+	}
+	currencyBefore := balanceCurrencyJSON(existing.BalanceCurrency)
+	if msg := applyBalance(&existing, body.balanceInput); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if balanceCurrencyJSON(existing.BalanceCurrency) != currencyBefore {
+		msg, err := s.currencySwitchProblem(r.Context(), existing.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "update custom provider failed"))
+			return
+		}
+		if msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
 	}
 	if body.DisplayName != nil {
 		if n := strings.TrimSpace(*body.DisplayName); n != "" {
@@ -271,10 +302,12 @@ func (s *Server) adminUpdateCustomProvider(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "update custom provider failed"))
 		return
 	}
+	existing = s.refreshCNYRate(r.Context(), existing)
 	dialect, _, _ := customDialect(existing.Dialect)
 	connectors.RegisterDynamicProvider(connectors.DynamicProvider{
 		ID: existing.ID, DisplayName: existing.DisplayName, Alias: existing.Alias, Dialect: dialect, BaseURL: existing.BaseURL,
 		CostLookup: existing.CostLookup == store.CostLookupSubrouter,
+		BalanceCNY: existing.BalanceCurrency == store.BalanceCNY, CNYRate: existing.EffectiveCNYRate(),
 	})
 	if baseURLChanged {
 		// A /min{N} segment in the base URL changes which surplus-trusted
@@ -638,6 +671,100 @@ func (s *Server) adminImportModels(w http.ResponseWriter, r *http.Request) {
 // costLookupInput is the optional cost-lookup part of a custom provider
 // create or update body. A nil field is left unchanged; an empty token keeps
 // the stored one.
+// balanceInput is the balance-currency part of a custom provider body.
+// A cny_rate_override of 0 or less clears the override.
+type balanceInput struct {
+	BalanceCurrency      *string  `json:"balance_currency"`
+	CNYRateBufferPercent *float64 `json:"cny_rate_buffer_percent"`
+	CNYRateOverride      *float64 `json:"cny_rate_override"`
+}
+
+// maxCNYRateBuffer bounds the safety buffer taken off a CNY rate.
+const maxCNYRateBuffer = 50
+
+func balanceCurrencyJSON(c string) string {
+	if c == store.BalanceCNY {
+		return store.BalanceCNY
+	}
+	return "USD"
+}
+
+// applyBalance validates in and applies it to p; it returns the 400 message,
+// "" when valid.
+func applyBalance(p *store.CustomProvider, in balanceInput) string {
+	if in.BalanceCurrency != nil {
+		switch c := strings.ToUpper(strings.TrimSpace(*in.BalanceCurrency)); c {
+		case "", "USD":
+			p.BalanceCurrency = "USD"
+		case store.BalanceCNY:
+			p.BalanceCurrency = store.BalanceCNY
+		default:
+			return "balance_currency must be 'USD' or 'CNY'"
+		}
+	}
+	if b := in.CNYRateBufferPercent; b != nil {
+		if !validRate(*b) || *b > maxCNYRateBuffer {
+			return fmt.Sprintf("cny_rate_buffer_percent must be between 0 and %d", maxCNYRateBuffer)
+		}
+		p.CNYRateBufferPercent = *b
+	}
+	if o := in.CNYRateOverride; o != nil {
+		if !validRate(*o) {
+			return "cny_rate_override must be a finite number"
+		}
+		if *o > 0 {
+			v := *o
+			p.CNYRateOverride = &v
+		} else {
+			p.CNYRateOverride = nil
+		}
+	}
+	return ""
+}
+
+// currencySwitchProblem refuses a balance currency change while a chain
+// still routes to the provider: its stored step prices are in the old
+// currency, and reading USD prices as CNY would bill about 6x too little.
+func (s *Server) currencySwitchProblem(ctx context.Context, providerID string) (string, error) {
+	if s.chains == nil {
+		return "", nil
+	}
+	chains, err := s.chains.ListByTenant(ctx, adminTenant)
+	if err != nil {
+		return "", err
+	}
+	var names []string
+	for _, c := range chains {
+		uses := c.FallbackProvider == providerID
+		for _, st := range c.Steps {
+			uses = uses || st.Provider == providerID
+		}
+		if uses {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	return "remove this provider from these chains before changing its balance currency, then add the steps again with prices in the new currency: " + strings.Join(names, ", "), nil
+}
+
+// refreshCNYRate fetches a CNY provider's rate after a save. A failed fetch
+// keeps the stored rate; the editor shows its age.
+func (s *Server) refreshCNYRate(ctx context.Context, p store.CustomProvider) store.CustomProvider {
+	if p.BalanceCurrency != store.BalanceCNY || s.cnyRates == nil {
+		return p
+	}
+	fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	updated, err := s.cnyRates.RefreshOne(fctx, p)
+	if err != nil {
+		s.log.Warn("cny rate: fetch on save failed", "provider", p.ID, "err", err)
+		return p
+	}
+	return updated
+}
+
 type costLookupInput struct {
 	CostLookup          *string `json:"cost_lookup"`
 	CostLookupBaseURL   *string `json:"cost_lookup_base_url"`

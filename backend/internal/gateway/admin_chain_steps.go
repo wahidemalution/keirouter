@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mydisha/keirouter/backend/internal/connectors"
 	"github.com/mydisha/keirouter/backend/internal/market"
 	"github.com/mydisha/keirouter/backend/internal/store"
 )
@@ -28,6 +31,7 @@ type chainStepInput struct {
 	DisplayName          string   `json:"display_name"`
 	StaticPerImage       float64  `json:"static_per_image"`
 	StaticPerImage2K     *float64 `json:"static_per_image_2k"`
+	AccountID            string   `json:"account_id"`
 }
 
 // maxStepDisplayName bounds the portal provider name of a step, in runes.
@@ -44,7 +48,8 @@ func (in chainStepInput) toStore(chainID string, pos int, now time.Time) (store.
 		StaticCacheReadPerM: in.StaticCacheReadPerM, StaticCacheWritePerM: in.StaticCacheWritePerM,
 		MarkupPercent: in.MarkupPercent, DiscountPercent: in.DiscountPercent, CostMultiplier: in.CostMultiplier,
 		DisplayName:    strings.TrimSpace(in.DisplayName),
-		StaticPerImage: in.StaticPerImage, StaticPerImage2K: in.StaticPerImage2K, CreatedAt: now,
+		StaticPerImage: in.StaticPerImage, StaticPerImage2K: in.StaticPerImage2K,
+		AccountID: strings.TrimSpace(in.AccountID), CreatedAt: now,
 	}
 	if utf8.RuneCountInString(st.DisplayName) > maxStepDisplayName {
 		return st, prefix + fmt.Sprintf("display_name must be at most %d characters", maxStepDisplayName)
@@ -194,5 +199,32 @@ func chainStepJSON(st store.ChainStep) map[string]any {
 		"cost_multiplier":          st.CostMultiplier,
 		"static_per_image":         st.StaticPerImage,
 		"static_per_image_2k":      st.StaticPerImage2K,
+		"account_id":               st.AccountID,
 	}
+}
+
+// channelProblem checks what needs the store: a pinned account must belong
+// to its step's provider, a step on a CNY provider must carry its own static
+// or image price (its CNY prices are the only ones converted), and a CNY
+// provider cannot be the chain fallback, whose price is not converted. It
+// returns the 400 message, "" when valid.
+func (s *Server) channelProblem(ctx context.Context, c store.Chain) (string, error) {
+	for i, st := range c.Steps {
+		if st.AccountID != "" {
+			acc, err := s.db.Accounts().Get(ctx, st.AccountID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return "", err
+			}
+			if err != nil || acc.Provider != st.Provider {
+				return fmt.Sprintf("step %d: account %s does not belong to provider %s", i+1, st.AccountID, st.Provider), nil
+			}
+		}
+		if _, isCNY := connectors.CNYRate(st.Provider); isCNY && !st.HasStaticPrice() && !st.HasImagePrice() {
+			return fmt.Sprintf("step %d: a step on a CNY provider needs its own static price in CNY", i+1), nil
+		}
+	}
+	if _, isCNY := connectors.CNYRate(c.FallbackProvider); isCNY {
+		return "a CNY provider cannot be the chain fallback: its price would not be converted", nil
+	}
+	return "", nil
 }

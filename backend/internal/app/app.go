@@ -26,6 +26,7 @@ import (
 	"github.com/mydisha/keirouter/backend/internal/backupjob"
 	"github.com/mydisha/keirouter/backend/internal/budget"
 	"github.com/mydisha/keirouter/backend/internal/cache"
+	"github.com/mydisha/keirouter/backend/internal/cnyrate"
 	"github.com/mydisha/keirouter/backend/internal/config"
 	"github.com/mydisha/keirouter/backend/internal/connectors"
 	"github.com/mydisha/keirouter/backend/internal/consolelog"
@@ -69,6 +70,8 @@ type App struct {
 	cfg config.Config
 	// costLookup reconciles provider bills from their usage logs (Subrouter).
 	costLookup *costlookup.Sweeper
+	// cnyRates keeps the CNY rate of CNY-balance custom providers fresh.
+	cnyRates *cnyrate.Refresher
 	// imageGen runs portal image jobs and sweeps expired ones.
 	imageGen *imagegen.Service
 	// financeBox seals hosting secrets (the master-key sealer).
@@ -502,6 +505,7 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, version str
 
 	app := &App{cfg: cfg, log: log, db: db, accounts: db.Accounts(), keepAlive: keepAlive, guardrailAudit: guardrailAudit, guardrailRetention: guardrailRetention, meter: mtr, healthChecker: healthChecker, providerHealth: healthSvc, probeRunner: probeRunner, reloadPricing: reloadPricing, marketURL: "", surplusURL: "", marketCache: marketCache, references: references}
 
+	cnyRates := &cnyrate.Refresher{Repo: db.CustomProviders(), HTTP: &http.Client{Timeout: 20 * time.Second}, Log: log, Now: time.Now}
 	gw := gateway.New(gateway.Deps{
 		Config:                 cfg,
 		Logger:                 log,
@@ -540,6 +544,7 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, version str
 		SyncMarketPrices:       app.syncChainMarketPrices,
 		MarketCache:            app.MarketCache(),
 		References:             references,
+		CNYRates:               cnyRates,
 		Guardrails:             guardrailEngine,
 		GuardrailRepo:          db.Guardrails(),
 		GuardrailLogs:          db.GuardrailLogs(),
@@ -577,6 +582,7 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, version str
 
 	app = &App{cfg: cfg, log: log, db: db, accounts: db.Accounts(), server: srv, keepAlive: keepAlive, guardrailAudit: guardrailAudit, guardrailRetention: guardrailRetention, meter: mtr, healthChecker: healthChecker, providerHealth: healthSvc, probeRunner: probeRunner, reloadPricing: reloadPricing, marketURL: "", surplusURL: "", marketCache: marketCache, references: references, inflight: inflightTracker, financeBox: sealer, audit: auditRec, auditSweeper: auditSweeper, sharedState: sharedState, backupJob: backupJob}
 	app.imageGen = imageGen
+	app.cnyRates = cnyRates
 	app.costLookup = costlookup.New(costlookup.Deps{
 		Usage: db.Usage(), Providers: db.CustomProviders(), DB: db,
 		Open:   func(stored string) (string, error) { return costlookup.OpenToken(sealer, stored) },
@@ -789,6 +795,9 @@ func (a *App) Run(ctx context.Context) error {
 			defer a.bg.Done()
 			a.runCooldownSweeper(ctx)
 		}()
+	}
+	if a.cnyRates != nil {
+		a.cnyRates.Start(ctx)
 	}
 	if a.costLookup != nil {
 		a.bg.Add(1)
@@ -1110,6 +1119,7 @@ func loadCustomProviders(ctx context.Context, db *store.DB, log *slog.Logger) {
 		connectors.RegisterDynamicProvider(connectors.DynamicProvider{
 			ID: p.ID, DisplayName: p.DisplayName, Alias: p.Alias, Dialect: dialect, BaseURL: p.BaseURL,
 			CostLookup: p.CostLookup == store.CostLookupSubrouter,
+			BalanceCNY: p.BalanceCurrency == store.BalanceCNY, CNYRate: p.EffectiveCNYRate(),
 		})
 		// A release may add a built-in provider whose ID or alias matches an
 		// existing custom alias. The custom provider keeps the alias (see

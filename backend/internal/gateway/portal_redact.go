@@ -70,7 +70,7 @@ func portalProviderName(name, id string) string {
 func resolvePortalProvider(c store.Chain, id string) (string, bool) {
 	for _, st := range c.Steps {
 		if st.ID == id || (st.ID == "" && fmt.Sprintf("step-%d", st.Position+1) == id) {
-			return st.Provider, true
+			return stepRouteKey(st), true
 		}
 	}
 	if chainHasStepProvider(c, id) {

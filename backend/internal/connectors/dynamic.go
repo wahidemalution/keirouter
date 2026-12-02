@@ -27,6 +27,11 @@ type DynamicProvider struct {
 	// CostLookup marks a provider whose bills are reconciled afterwards
 	// from its own usage log (Subrouter).
 	CostLookup bool
+	// BalanceCNY marks a provider whose balance and step prices are in CNY.
+	// CNYRate is the effective CNY per USD rate (buffer applied); 0 means no
+	// rate yet, so its priced steps cannot be used.
+	BalanceCNY bool
+	CNYRate    float64
 }
 
 var (
@@ -48,6 +53,26 @@ func CostLookupEnabled(id string) bool {
 	dynMu.RLock()
 	defer dynMu.RUnlock()
 	return dynProviders[id].CostLookup
+}
+
+// CNYRate reports the effective CNY per USD rate of a dynamic provider and
+// whether the provider keeps its balance in CNY at all.
+func CNYRate(id string) (rate float64, isCNY bool) {
+	dynMu.RLock()
+	defer dynMu.RUnlock()
+	p := dynProviders[id]
+	return p.CNYRate, p.BalanceCNY
+}
+
+// SetCNYRate updates the effective CNY rate of a registered dynamic provider;
+// unknown ids are ignored.
+func SetCNYRate(id string, rate float64) {
+	dynMu.Lock()
+	defer dynMu.Unlock()
+	if p, ok := dynProviders[id]; ok {
+		p.CNYRate = rate
+		dynProviders[id] = p
+	}
 }
 
 // SetCostLookup updates the cost-lookup flag of a registered dynamic

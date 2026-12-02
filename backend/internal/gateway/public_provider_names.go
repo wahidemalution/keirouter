@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mydisha/keirouter/backend/internal/dispatch"
 	"github.com/mydisha/keirouter/backend/internal/store"
 )
 
@@ -25,7 +26,7 @@ func publicProviderLabel(name, provider string, c store.Chain, inChain bool) str
 	}
 	if inChain {
 		for _, st := range c.Steps {
-			if st.Provider == provider {
+			if stepRouteKey(st) == provider {
 				return fmt.Sprintf("Provider %d", st.Position+1)
 			}
 		}
@@ -37,7 +38,7 @@ func publicProviderLabel(name, provider string, c store.Chain, inChain bool) str
 // its first step on the provider, never the provider alias.
 func publicStepID(c store.Chain, provider string) string {
 	for _, st := range c.Steps {
-		if st.Provider != provider {
+		if stepRouteKey(st) != provider {
 			continue
 		}
 		if st.ID != "" {
@@ -85,10 +86,22 @@ func (s *Server) publicNames(ctx context.Context, tenantID string) requestLogInf
 }
 
 // publicProviderHeader is the X-KeiRouter-Provider value for a request that
-// provider served through chainID.
-func (s *Server) publicProviderHeader(ctx context.Context, tenantID, provider, chainID string) string {
+// provider served through chainID. accountID names the channel of a step
+// pinned to that account; "" when unknown.
+func (s *Server) publicProviderHeader(ctx context.Context, tenantID, provider, chainID, accountID string) string {
 	if provider == "" {
 		return ""
 	}
-	return s.publicNames(ctx, tenantID).publicProviderName(provider, chainID)
+	info := s.publicNames(ctx, tenantID)
+	if accountID != "" {
+		if c, ok := info.chains[chainID]; ok {
+			key := dispatch.RouteKey(provider, accountID)
+			for _, st := range c.Steps {
+				if stepRouteKey(st) == key {
+					return info.publicProviderName(key, chainID)
+				}
+			}
+		}
+	}
+	return info.publicProviderName(provider, chainID)
 }

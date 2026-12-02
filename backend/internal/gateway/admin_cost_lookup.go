@@ -44,7 +44,7 @@ func (s *Server) adminCostLookupReport(w http.ResponseWriter, r *http.Request) {
 	}
 	client := &costlookup.Client{BaseURL: p.CostLookupBaseURL, Token: token, UserID: p.CostLookupUserID,
 		TokenName: p.CostLookupTokenName, HTTP: &http.Client{Timeout: 30 * time.Second}}
-	report, err := costlookup.BuildReport(r.Context(), p.ID, day, client.StatQuota, s.db.Usage())
+	report, err := costlookup.BuildReport(r.Context(), p.ID, day, client.StatQuota, s.db.Usage(), p.EffectiveCNYRate())
 	switch {
 	case errors.Is(err, costlookup.ErrUnauthorized):
 		writeError(w, http.StatusBadGateway, "Subrouter rejected the access token")

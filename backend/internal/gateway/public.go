@@ -170,6 +170,36 @@ func (s *Server) cheapestNonSurplusStep(c store.Chain, settings market.Settings)
 	return best, found
 }
 
+// staticChannelRange is the cheapest and the highest customer price among
+// the chain's steps. ok is true only for a chain of priced channels (one
+// Wegoo group per step, say) that a customer can pick between: no Surplus
+// step, at least two priced steps, and prices that differ. A chain whose
+// static lead is backed by Surplus keeps its fixed price: there the later
+// steps are emergency backups.
+func (s *Server) staticChannelRange(c store.Chain, settings market.Settings) (lo, hi nonSurplusPrice, ok bool) {
+	markup := market.EffectiveMarkup(c.MarkupPercent, settings.MarkupPercent)
+	n := 0
+	for _, t := range dispatch.TargetsFromChain(c) {
+		if strings.HasPrefix(strings.ToLower(t.MarketSlug), "surplus") {
+			return lo, hi, false
+		}
+		q := s.stepCustomerQuote(c, t, markup)
+		if !q.available || q.in == nil || q.out == nil || *q.in+*q.out <= 0 {
+			continue
+		}
+		p := nonSurplusPrice{in: *q.in, out: *q.out, cacheRead: q.cacheRead, cacheWrite: q.cacheWrite}
+		if n == 0 || cheaper(p.in, p.out, lo.in, lo.out) {
+			lo = p
+		}
+		hi.in, hi.out = max(hi.in, p.in), max(hi.out, p.out)
+		n++
+	}
+	if lo.cacheRead <= 0 && lo.cacheWrite <= 0 {
+		lo.cacheRead, lo.cacheWrite = lo.in*market.CacheReadMult, lo.in*market.CacheWriteMult
+	}
+	return lo, hi, n >= 2 && (hi.in > lo.in || hi.out > lo.out)
+}
+
 // publicModelRows lists one entry per routing chain, with all-time usage
 // attributed by chain_id. Chains without steps are skipped (nothing routable to
 // advertise). Rows sort by request volume, then name. Purely aggregate; safe to
@@ -248,6 +278,7 @@ func (s *Server) publicModelRows(ctx context.Context) ([]publicModelRow, error) 
 		var maxIn, maxOut, avgIn, avgOut float64
 		var avgTokens int64
 		upTo := 0
+		channels := false
 		if !soldOut {
 			if ref, ok := s.chainOfficialPrice(c); ok {
 				official = &ref
@@ -284,6 +315,21 @@ func (s *Server) publicModelRows(ctx context.Context) ([]publicModelRow, error) 
 				if rp, ok := realizedFrom(billed[c.ID], official); ok {
 					avgIn, avgOut, avgTokens, discount = rp.InputPerM, rp.OutputPerM, rp.Tokens, rp.DiscountPct
 				}
+			} else if lo, hi, ranged := s.staticChannelRange(c, settings); leadStatic && ranged {
+				// Channels at different prices: show the cheapest with its
+				// upper bound, like a market price, since the channel that
+				// serves a request (or the one the customer keeps on) sets
+				// what it costs.
+				basis = "live"
+				channels = true
+				inputPerM, outputPerM, cachedPerM, cacheWritePerM = lo.in, lo.out, lo.cacheRead, lo.cacheWrite
+				maxIn, maxOut = hi.in, hi.out
+				if official != nil {
+					upTo = discountPercent(inputPerM, outputPerM, *official)
+				}
+				if rp, ok := realizedFrom(billed[c.ID], official); ok {
+					avgIn, avgOut, avgTokens, discount = rp.InputPerM, rp.OutputPerM, rp.Tokens, rp.DiscountPct
+				}
 			} else {
 				basis = "fixed"
 				if official != nil {
@@ -292,7 +338,7 @@ func (s *Server) publicModelRows(ctx context.Context) ([]publicModelRow, error) 
 			}
 		}
 		_, detailPrefix, _, detailOK := detailSurplusModel(c)
-		hasDetail := !soldOut && !leadStatic && detailOK && detailPrefix == market.SurplusTrustedPrefix
+		hasDetail := !soldOut && (channels || (!leadStatic && detailOK && detailPrefix == market.SurplusTrustedPrefix))
 		u := usage[c.ID]
 		rows = append(rows, publicModelRow{
 			Name:         c.Name,

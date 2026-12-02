@@ -77,10 +77,14 @@ type APIKey struct {
 }
 
 // ProviderAllowed reports whether provider is inside the admin ceiling.
+//
+// provider may be a route key ("provider@account"): the ceiling is set per
+// provider, so the account part is ignored.
 func (k APIKey) ProviderAllowed(provider string) bool {
 	if len(k.AllowedProviders) == 0 {
 		return true
 	}
+	provider = RouteProvider(provider)
 	for _, p := range k.AllowedProviders {
 		if p == provider {
 			return true
@@ -95,12 +99,22 @@ func (k APIKey) ProviderEnabled(model, provider string) bool {
 	if !k.ProviderAllowed(provider) {
 		return false
 	}
+	base := RouteProvider(provider)
 	for _, p := range k.ModelDisabledProviders[NormalizeDiscountModel(model)] {
-		if p == provider {
+		// Turning a whole provider off also turns off each of its channels.
+		if p == provider || p == base {
 			return false
 		}
 	}
 	return true
+}
+
+// RouteProvider is the provider part of a route key ("provider@account").
+func RouteProvider(routeKey string) string {
+	if i := strings.IndexByte(routeKey, '@'); i >= 0 {
+		return routeKey[:i]
+	}
+	return routeKey
 }
 
 // Final-fallback settings, as stored in api_key_model_options.final_fallback.
@@ -309,7 +323,10 @@ type ChainStep struct {
 	// StaticPerImage2K overrides it for 2K output; nil = same as StaticPerImage.
 	StaticPerImage   float64
 	StaticPerImage2K *float64
-	CreatedAt        time.Time
+	// AccountID pins the step to one account (API key) of Provider; empty
+	// lets dispatch pick any of the provider's accounts.
+	AccountID string
+	CreatedAt time.Time
 }
 
 // HasImagePrice reports whether the step is billed per generated image.

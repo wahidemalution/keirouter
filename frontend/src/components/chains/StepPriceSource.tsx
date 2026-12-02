@@ -1,9 +1,9 @@
 import { useId } from "react";
 import { cn } from "@/lib/utils";
-import { Field, Input } from "../ui";
+import { Field, Input, Select } from "../ui";
 import { DiscountPriceFields } from "./DiscountPriceFields";
 import { FieldMessage } from "./FieldMessage";
-import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, checkImageCost, formatImagePrice, imageFamily, imageSellPrice, imageStepProblem, showsImagePrice, type DraftChainStep, type StepPriceSource as Source, staticStepPreview } from "./chainUtils";
+import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, checkImageCost, formatImagePrice, imageFamily, imageSellPrice, imageStepProblem, showsImagePrice, type DraftChainStep, type StepPriceSource as Source, staticStepPreview, cnyDraftToUSD } from "./chainUtils";
 
 const focusRing = "peer-focus-visible:ring-2 peer-focus-visible:ring-accent-500";
 
@@ -34,9 +34,16 @@ export function StepPriceSource({
   inheritedMarkup,
   inheritedLabel,
   suggestedSlug = "",
+  cnyRate,
+  accounts = [],
   onChange,
 }: {
   step: DraftChainStep;
+  /** Set on a CNY provider: the effective CNY per USD rate, null before the
+   * first fetch. Undefined on a USD provider. */
+  cnyRate?: number | null;
+  /** The step provider's API keys; one can be pinned to this step. */
+  accounts?: { id: string; label: string }[];
   /** The slug this step's provider routes by, offered when the field differs. */
   suggestedSlug?: string;
   stepNumber: number;
@@ -47,10 +54,15 @@ export function StepPriceSource({
   const uid = useId();
   const previewId = `${uid}-preview`;
   const markupPending = inheritedMarkup === null && step.stepMarkup.trim() === "";
-  const preview = staticStepPreview(step, inheritedMarkup ?? 0);
+  const cny = cnyRate !== undefined;
+  const cur = cny ? "CNY" : "USD";
+  // On a CNY provider the preview shows the USD the server bills, so the
+  // operator sees the customer price, not the CNY cost.
+  const priced = cny && cnyRate ? cnyDraftToUSD(step, cnyRate) : step;
+  const preview = staticStepPreview(priced, inheritedMarkup ?? 0);
   const invalid = step.priceSource === "static" && !preview.ok;
   const imagePreviewId = `${uid}-image-preview`;
-  const image = checkImageCost(step);
+  const image = checkImageCost(priced);
   const imageOn = image.ok && (image.cost ?? 0) > 0;
   const imageProblem = imageStepProblem(step);
   const grok = imageFamily(step.model) === "grok-imagine";
@@ -109,16 +121,16 @@ export function StepPriceSource({
       ) : (
         <div className="space-y-2">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <Field label="Input per 1M (USD)">
+            <Field label={`Input per 1M (${cur})`}>
               <Input inputMode="decimal" value={step.staticInputPerM} onChange={(event) => onChange({ staticInputPerM: event.target.value })} placeholder="0.5" aria-invalid={invalid || undefined} aria-describedby={previewId} />
             </Field>
-            <Field label="Output per 1M (USD)">
+            <Field label={`Output per 1M (${cur})`}>
               <Input inputMode="decimal" value={step.staticOutputPerM} onChange={(event) => onChange({ staticOutputPerM: event.target.value })} placeholder="2" aria-invalid={invalid || undefined} aria-describedby={previewId} />
             </Field>
-            <Field label="Cache read per 1M (USD)" optional>
+            <Field label={`Cache read per 1M (${cur})`} optional>
               <Input inputMode="decimal" value={step.staticCacheReadPerM} onChange={(event) => onChange({ staticCacheReadPerM: event.target.value })} placeholder={autoHint(step.staticInputPerM, CACHE_READ_FACTOR)} aria-describedby={previewId} />
             </Field>
-            <Field label="Cache write per 1M (USD)" optional>
+            <Field label={`Cache write per 1M (${cur})`} optional>
               <Input inputMode="decimal" value={step.staticCacheWritePerM} onChange={(event) => onChange({ staticCacheWritePerM: event.target.value })} placeholder={autoHint(step.staticInputPerM, CACHE_WRITE_FACTOR)} aria-describedby={previewId} />
             </Field>
             <Field label="Markup %" optional>
@@ -153,10 +165,10 @@ export function StepPriceSource({
       {step.priceSource !== "discount" && showsImagePrice(step) && (
         <div className="space-y-2">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <Field label="Modal per gambar (USD)" optional hint="Isi hanya untuk step model gambar.">
+            <Field label={`Modal per gambar (${cur})`} optional hint="Isi hanya untuk step model gambar.">
               <Input inputMode="decimal" value={step.imageCost} onChange={(event) => onChange({ imageCost: event.target.value })} placeholder="0.0042" aria-invalid={!image.ok || undefined} aria-describedby={imagePreviewId} />
             </Field>
-            <Field label="Modal 2K (USD)" optional={!grok} hint={grok ? "Wajib untuk model Grok." : undefined}>
+            <Field label={`Modal 2K (${cur})`} optional={!grok} hint={grok ? "Wajib untuk model Grok." : undefined}>
               <Input inputMode="decimal" value={step.imageCost2k} onChange={(event) => onChange({ imageCost2k: event.target.value })} placeholder={grok ? "0.05" : "sama dengan modal per gambar"} aria-invalid={imageProblem !== "" || undefined} aria-describedby={imagePreviewId} />
             </Field>
             {step.priceSource === "market" && imageOn && (
@@ -186,6 +198,32 @@ export function StepPriceSource({
             ) : null}
           </div>
         </div>
+      )}
+
+      {cny && (
+        <FieldMessage tone="muted">
+          {cnyRate
+            ? `Prices on this provider are in CNY and billed at ¥${Number(cnyRate.toFixed(4))} per $1 (rate with safety buffer).`
+            : "This provider has no CNY rate yet, so this step is not routed. Open the provider and save it to fetch the rate."}
+        </FieldMessage>
+      )}
+
+      {(accounts.length > 1 || step.accountId !== "") && (
+        <Field
+          label="API key"
+          optional
+          hint="Pin this step to one key, for example one Wegoo group. If that key fails, the request moves to the next step instead of another key."
+        >
+          <Select value={step.accountId} onChange={(event) => onChange({ accountId: event.target.value })}>
+            <option value="">Any key of this provider</option>
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>{a.label || a.id}</option>
+            ))}
+            {step.accountId !== "" && !accounts.some((a) => a.id === step.accountId) && (
+              <option value={step.accountId}>Missing key ({step.accountId})</option>
+            )}
+          </Select>
+        </Field>
       )}
 
       <Field

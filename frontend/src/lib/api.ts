@@ -117,9 +117,25 @@ export interface CustomProvider {
   cost_lookup_token_set?: boolean;
   // "" (not checked yet), "ok", "unauthorized", or "error: <reason>".
   cost_lookup_status?: string;
+  // Balance currency: on a CNY provider chain step prices are entered in CNY
+  // and converted with cny_rate_effective (fetched rate, or the override,
+  // minus the buffer). cny_rate is 0 until the first fetch.
+  balance_currency?: "USD" | "CNY";
+  cny_rate?: number;
+  cny_rate_fetched_at?: string | null;
+  cny_rate_buffer_percent?: number;
+  cny_rate_override?: number | null;
+  cny_rate_effective?: number;
   custom: true;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface BalancePatch {
+  balance_currency?: "USD" | "CNY";
+  cny_rate_buffer_percent?: number;
+  /** 0 clears the override. */
+  cny_rate_override?: number;
 }
 
 export interface CostLookupPatch {
@@ -479,6 +495,8 @@ export interface ChainStep {
   display_name?: string;
   static_per_image?: number;
   static_per_image_2k?: number | null;
+  /** Pins the step to one account (API key) of its provider; "" = any. */
+  account_id?: string;
 }
 
 // ChainStepPayload is one step in a chain create/update body: a market slug
@@ -503,6 +521,8 @@ export type ChainStepPayload = {
   static_per_image?: number;
   /** Cost per 2K image; null = same as static_per_image. */
   static_per_image_2k?: number | null;
+  /** Pins the step to one account (API key) of its provider; "" = any. */
+  account_id?: string;
 };
 
 /** A model's models.dev list price per 1M tokens. Null cache = unlisted. */
@@ -3106,7 +3126,7 @@ export const api = {
     request<{ providers: CustomProvider[] }>("GET", "/custom-providers"),
   createCustomProvider: (input: { display_name: string; dialect: string; base_url: string; alias?: string }) =>
     request<CustomProvider>("POST", "/custom-providers", input),
-  updateCustomProvider: (id: string, patch: { display_name?: string; alias?: string; base_url?: string } & CostLookupPatch) =>
+  updateCustomProvider: (id: string, patch: { display_name?: string; alias?: string; base_url?: string } & CostLookupPatch & BalancePatch) =>
     request<CustomProvider>("PATCH", `/custom-providers/${id}`, patch),
   costLookupReport: (id: string, day?: string) =>
     request<CostLookupReport>("GET", `/custom-providers/${id}/cost-lookup/report${day ? `?day=${encodeURIComponent(day)}` : ""}`),

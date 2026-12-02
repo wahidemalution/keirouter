@@ -171,6 +171,16 @@ export function ChainEditorPage() {
   const providersQuery = useQuery({ queryKey: ["providers"], queryFn: () => api.providers(), staleTime: 300_000 });
   const categoriesQuery = useQuery({ queryKey: ["provider-categories"], queryFn: () => api.listProviderCategories(), staleTime: 300_000 });
   const marketSettings = useQuery({ queryKey: ["market-pricing-settings"], queryFn: () => api.marketPricingSettings() });
+  // API keys and CNY rates, for pinning a step to one key and labelling
+  // prices on a CNY-balance provider.
+  const accountsQuery = useQuery({ queryKey: ["accounts"], queryFn: () => api.listAccounts(), staleTime: 60_000 });
+  const customProvidersQuery = useQuery({ queryKey: ["custom-providers"], queryFn: api.listCustomProviders, staleTime: 60_000 });
+  const accountsFor = (provider: string) => (accountsQuery.data?.accounts ?? []).filter((a) => a.provider === provider).map((a) => ({ id: a.id, label: a.label }));
+  const cnyRateFor = (provider: string): number | null | undefined => {
+    const p = customProvidersQuery.data?.providers.find((x) => x.id === provider);
+    if (!p || p.balance_currency !== "CNY") return undefined;
+    return p.cny_rate_effective && p.cny_rate_effective > 0 ? p.cny_rate_effective : null;
+  };
   const existing = (chainsQuery.data?.chains ?? []).find((chain) => chain.id === id);
   const [hydrated, setHydrated] = useState(!isEdit);
   const [dirty, setDirty] = useState(false);
@@ -375,6 +385,8 @@ export function ChainEditorPage() {
     const labels = surplusLabels[next.model.trim()];
     updateStep(step.id, {
       ...next,
+      // A pinned key belongs to the old provider.
+      ...(next.provider !== step.provider ? { accountId: "" } : {}),
       ...(slugIsAuto ? { marketSlug: autoMarketSlug(provider, next.model, labels) } : {}),
       ...(nameIsAuto ? { displayName: resolveSurplusProvider(provider, labels).name } : {}),
     });
@@ -715,6 +727,8 @@ export function ChainEditorPage() {
                         inheritedMarkup={inheritedMarkup}
                         inheritedLabel={inheritedMarkupLabel}
                         suggestedSlug={autoMarketSlug(providerByID(step.provider), step.model, surplusLabels[step.model.trim()])}
+                        cnyRate={cnyRateFor(step.provider)}
+                        accounts={accountsFor(step.provider)}
                         onChange={(next) => updateStep(step.id, next)}
                       />
                     </div>

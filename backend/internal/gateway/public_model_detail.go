@@ -482,20 +482,21 @@ func (s *Server) publicModelDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := chains[idx]
-	name, prefix, slug, ok := detailSurplusModel(c)
-	if !ok {
-		writeError(w, http.StatusNotFound, "no market detail")
-		return
-	}
-	if _, static := s.leadStaticTarget(ctx, c); static {
-		writeError(w, http.StatusNotFound, "no market detail")
-		return
-	}
-
 	settings := market.DefaultSettings()
 	if s.settings != nil {
 		settings = market.LoadSettings(ctx, s.settings.Get)
 	}
+	_, leadStatic := s.leadStaticTarget(ctx, c)
+	if _, _, ranged := s.staticChannelRange(c, settings); leadStatic && ranged {
+		s.writeChannelDetail(ctx, w, c, settings)
+		return
+	}
+	name, prefix, slug, ok := detailSurplusModel(c)
+	if !ok || leadStatic {
+		writeError(w, http.StatusNotFound, "no market detail")
+		return
+	}
+
 	floors, err := s.detailProviderFloors(ctx)
 	if err != nil {
 		s.log.Warn("model detail: list custom providers failed", "err", err)
@@ -570,6 +571,18 @@ func (s *Server) publicModelDetail(w http.ResponseWriter, r *http.Request) {
 	in.PinnedPrices = s.detailPinnedPrices(c, market.EffectiveMarkup(c.MarkupPercent, settings.MarkupPercent), in.Official)
 	in.Extra = s.detailExtraRoutes(ctx, c, market.EffectiveMarkup(c.MarkupPercent, settings.MarkupPercent), in.Official)
 
+	w.Header().Set("Cache-Control", "public, max-age=30")
+	writeJSON(w, http.StatusOK, buildModelDetail(in))
+}
+
+// writeChannelDetail answers the popup for a chain of priced channels: one
+// row per channel with its customer price and discount, no market data.
+func (s *Server) writeChannelDetail(ctx context.Context, w http.ResponseWriter, c store.Chain, settings market.Settings) {
+	in := detailInputs{Chain: c, Settings: settings}
+	if ref, ok := s.chainOfficialPrice(c); ok {
+		in.Official = &ref
+	}
+	in.Extra = s.detailExtraRoutes(ctx, c, market.EffectiveMarkup(c.MarkupPercent, settings.MarkupPercent), in.Official)
 	w.Header().Set("Cache-Control", "public, max-age=30")
 	writeJSON(w, http.StatusOK, buildModelDetail(in))
 }
@@ -734,14 +747,14 @@ func (s *Server) detailExtraRoutes(ctx context.Context, c store.Chain, markup fl
 	seen := map[string]bool{}
 	var out []detailRoute
 	for _, t := range dispatch.TargetsFromChain(c) {
-		if strings.HasPrefix(strings.ToLower(t.MarketSlug), "surplus") || seen[t.Provider] {
+		if strings.HasPrefix(strings.ToLower(t.MarketSlug), "surplus") || seen[t.RouteKey()] {
 			continue
 		}
 		q := s.stepCustomerQuote(c, t, markup)
 		if !q.available || q.in == nil || q.out == nil {
 			continue
 		}
-		seen[t.Provider] = true
+		seen[t.RouteKey()] = true
 		perf := s.measuredPerformance(ctx, t.Provider, t.Model)
 		row := detailRoute{
 			Name:         portalProviderName(s.chainStepProviderName(c, names, t), t.Provider),

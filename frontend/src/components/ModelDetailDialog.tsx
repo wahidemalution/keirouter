@@ -6,8 +6,8 @@
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
-import { X } from "lucide-react";
 import { TkLoader } from "./tk/TkSpinner";
+import { AsciiBar } from "./tk/AsciiCharts";
 import { fetchPublicModelDetail, type PublicModelDetail } from "../lib/publicApi";
 import { agoLabel, detailState, fmtLatency, fmtPct, fmtPricePair, fmtTps } from "../lib/modelDetail";
 import { fmtCount, fmtRate } from "../lib/format";
@@ -122,7 +122,7 @@ export function ModelDetailDialog({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 sm:items-center sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -132,27 +132,30 @@ export function ModelDetailDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="flex max-h-[90dvh] w-full flex-col rounded-t-2xl border border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] sm:max-w-3xl sm:rounded-xl lg:max-w-[52rem]"
+        className="flex max-h-[90dvh] w-full flex-col border border-[var(--line-strong)] bg-[var(--bg)] text-[var(--ink)] shadow-[0_24px_80px_-24px_rgba(0,0,0,0.6)] sm:max-w-2xl"
       >
-        <div className="flex items-start gap-3 border-b border-[var(--line)] px-4 py-3 sm:px-5">
-          <div className="min-w-0 flex-1 pt-1.5">
-            <h2 id={titleId} className="break-words text-[16px] font-semibold">
-              {model}
-            </h2>
-            <p className="mt-0.5 min-h-[18px] text-[12px] text-[var(--muted)]">{updated ?? ""}</p>
-          </div>
+        <div className="flex items-center justify-between border-b border-[var(--line)] pl-4 sm:pl-6">
+          <span className="font-mono text-[12px] text-[var(--muted)]">$ detail</span>
           <button
             ref={closeRef}
             type="button"
             onClick={onClose}
             aria-label="Tutup"
-            title="Tutup"
-            className={`-mr-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--soft)] hover:text-[var(--ink)] ${FOCUS}`}
+            title="Tutup (Esc)"
+            className={`min-h-11 whitespace-pre px-4 font-mono text-[13px] text-[var(--muted)] transition-colors hover:bg-[var(--ink)] hover:text-[var(--bg)] active:opacity-80 sm:px-6 ${FOCUS}`}
           >
-            <X className="h-5 w-5" aria-hidden="true" />
+            [ esc ]
           </button>
         </div>
-        <div className="overflow-y-auto overscroll-contain px-4 pb-[calc(16px+env(safe-area-inset-bottom))] pt-4 sm:px-5 sm:pb-5">
+        <div className="border-b border-[var(--line)] px-4 py-4 sm:px-6">
+          <h2 id={titleId} className="tk-display break-words text-[20px] leading-tight">
+            {model}
+          </h2>
+          <p className="mt-1 min-h-[18px] font-mono text-[12px] text-[var(--muted)]">
+            {[updated, query.data ? `${fmtCount(query.data.requests_24h)} request / 24 jam` : null].filter(Boolean).join(" · ")}
+          </p>
+        </div>
+        <div className="overflow-y-auto overscroll-contain pb-[env(safe-area-inset-bottom)]">
           {query.data === null ? (
             <Notice>Detail belum tersedia untuk model ini.</Notice>
           ) : query.data !== undefined ? (
@@ -160,7 +163,7 @@ export function ModelDetailDialog({
           ) : !showError ? (
             <DetailSkeleton />
           ) : (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2" role="alert">
+            <div className="m-4 flex flex-wrap items-center justify-between gap-3 border border-[var(--line)] px-3 py-2 sm:m-6" role="alert">
               <p className="text-[13px] text-[var(--ink)]">Detail model gagal dimuat.</p>
               <button
                 type="button"
@@ -168,7 +171,7 @@ export function ModelDetailDialog({
                   if (!query.isFetching) void query.refetch();
                 }}
                 aria-disabled={query.isFetching}
-                className={`min-h-[44px] rounded-lg border border-[var(--line)] bg-[var(--paper)] px-4 text-[13px] font-medium text-[var(--ink)] transition-colors hover:border-[var(--line-strong)] aria-disabled:opacity-60 ${FOCUS}`}
+                className={`min-h-[44px] border border-[var(--line)] bg-[var(--paper)] px-4 font-mono text-[13px] text-[var(--ink)] transition-colors hover:border-[var(--line-strong)] aria-disabled:opacity-60 ${FOCUS}`}
               >
                 {query.isFetching ? "Memuat…" : "Coba lagi"}
               </button>
@@ -183,29 +186,17 @@ export function ModelDetailDialog({
 
 function DetailSkeleton() {
   return (
-    <div aria-busy="true">
-      <div className="grid min-h-[320px] place-items-center">
-        <TkLoader label="Memuat detail model" />
-      </div>
+    <div aria-busy="true" className="grid min-h-[320px] place-items-center">
+      <TkLoader label="Memuat detail model" />
     </div>
   );
 }
 
 function Notice({ children }: { children: string }) {
   return (
-    <p className="rounded-lg border border-dashed border-[var(--line-strong)] px-3 py-4 text-center text-[13px] text-[var(--muted)]">
+    <p className="m-4 border border-dashed border-[var(--line-strong)] px-3 py-4 text-center text-[13px] text-[var(--muted)] sm:m-6">
       {children}
     </p>
-  );
-}
-
-function Stat({ label, value, note, wide }: { label: string; value: string; note?: string; wide?: boolean }) {
-  return (
-    <div className={`min-w-0 rounded-lg border border-[var(--line)] px-3 py-2.5 ${wide ? "col-span-2" : ""}`}>
-      <p className="text-[12px] text-[var(--muted)]">{label}</p>
-      <p className="mt-0.5 tk-display text-[18px] tabular-nums">{value}</p>
-      {note && <p className="text-[12px] text-[var(--muted)]">{note}</p>}
-    </div>
   );
 }
 
@@ -213,84 +204,90 @@ function DetailBody({ data }: { data: PublicModelDetail }) {
   const state = detailState(data);
   const best = data.best;
   const routes = data.performance?.routes ?? [];
-  const showMedian = state === "ok" && best != null;
+  const median = state === "ok" && data.median_discount_pct != null
+    ? `median ${fmtPct(data.median_discount_pct)}${data.offer_count != null ? ` dari ${fmtCount(data.offer_count)} penawaran` : ""}`
+    : null;
 
   return (
     <>
-      {state === "unavailable" ? (
+      {state === "unavailable" || best == null ? (
         <Notice>Data pasar sedang tidak tersedia</Notice>
       ) : state === "no-offers" ? (
         <Notice>Belum ada penawaran trusted saat ini</Notice>
-      ) : best == null ? (
-        <Notice>Data pasar sedang tidak tersedia</Notice>
       ) : (
-        <div className="rounded-lg bg-[var(--tag-bg)] px-4 py-3 text-[var(--tag-ink)]">
-          <p className="text-[12px] font-medium">Diskon terbaik dari harga resmi</p>
-          <p className="tk-display text-[33px] leading-tight tabular-nums">{fmtPct(best.discount_pct)}</p>
-          <p className="font-mono text-[12px] tabular-nums">
-            Input {fmtRate(best.input_per_m)} · Output {fmtRate(best.output_per_m)} per 1M token
-          </p>
+        <div className="grid grid-cols-1 border-b border-[var(--line)] sm:grid-cols-2">
+          <div className="px-4 py-5 sm:px-6">
+            <p className="font-mono text-[12px] text-[var(--muted)]">hemat hingga</p>
+            <p className="tk-display mt-1 text-[40px] leading-none tabular-nums">
+              {best.discount_pct != null ? `${fmtPct(best.discount_pct)} OFF` : "-"}
+            </p>
+            {median && <p className="mt-2 font-mono text-[12px] text-[var(--muted)]">{median}</p>}
+          </div>
+          <div className="border-t border-[var(--line)] px-4 py-5 sm:border-l sm:border-t-0 sm:px-6">
+            <p className="font-mono text-[12px] text-[var(--muted)]">mulai dari, per 1M token</p>
+            <dl className="mt-2 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1 font-mono tabular-nums">
+              <dt className="text-[12px] text-[var(--muted)]">input</dt>
+              <dd className="text-right text-[16px]">{fmtRate(best.input_per_m)}</dd>
+              <dt className="text-[12px] text-[var(--muted)]">output</dt>
+              <dd className="text-right text-[16px]">{fmtRate(best.output_per_m)}</dd>
+            </dl>
+          </div>
         </div>
       )}
-      <div className="mt-3 grid grid-cols-2 gap-3">
-        {showMedian && (
-          <Stat
-            label="Diskon median"
-            value={fmtPct(data.median_discount_pct)}
-            note={data.offer_count != null ? `dari ${fmtCount(data.offer_count)} penawaran` : undefined}
-          />
-        )}
-        <Stat label="Request 24 jam terakhir" value={fmtCount(data.requests_24h)} wide={!showMedian} />
-      </div>
-      {routes.length > 0 && <ProviderTable routes={routes} />}
+      {routes.length > 0 && <ProviderList routes={routes} />}
     </>
   );
 }
 
-// The provider column stays pinned while the numbers scroll on narrow screens.
-const PINNED = "sticky left-0 z-[1] bg-[var(--paper)]";
+type Route = NonNullable<PublicModelDetail["performance"]>["routes"][number];
 
-function ProviderTable({ routes }: { routes: NonNullable<PublicModelDetail["performance"]>["routes"] }) {
+// One ruled row per provider, cheapest first. The block bar under each row,
+// in the theme accent like the portal's bars, is the share of the official
+// price the customer saves there.
+function ProviderList({ routes }: { routes: Route[] }) {
   const titleId = useId();
-  const noteId = useId();
+  const cheapest = routes.findIndex((r) => r.input_per_m != null);
   return (
-    <section className="mt-5">
-      <h3 id={titleId} className="text-[13px] font-semibold">Harga & performa per provider</h3>
-      <p id={noteId} className="mt-0.5 text-[12px] text-[var(--muted)]">
-        Harga per 1M token dari penawaran termurah tiap provider. Performa dihitung dari 24 jam terakhir.
-      </p>
-      <div
-        className={`mt-2 overflow-x-auto rounded-lg border border-[var(--line)] ${FOCUS}`}
-        tabIndex={0}
-        role="region"
-        aria-labelledby={titleId}
-        aria-describedby={noteId}
-      >
-        <table className="w-full min-w-[560px] whitespace-nowrap text-left text-[12.5px]">
-          <thead className="text-[12px] text-[var(--muted)]">
-            <tr>
-              <th scope="col" className={`px-3 py-2 font-medium ${PINNED}`}>Provider</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">Input / Output</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">Diskon</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">Latensi p50</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">Latensi p95</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">Kecepatan</th>
-            </tr>
-          </thead>
-          <tbody className="font-mono tabular-nums">
-            {routes.map((r, i) => (
-              <tr key={`${r.name}-${i}`} className="border-t border-[var(--line)]">
-                <th scope="row" className={`px-3 py-2 font-sans font-medium ${PINNED}`}>{r.name}</th>
-                <td className="px-3 py-2 text-right">{fmtPricePair(r.input_per_m, r.output_per_m)}</td>
-                <td className="px-3 py-2 text-right">{fmtPct(r.discount_pct)}</td>
-                <td className="px-3 py-2 text-right">{fmtLatency(r.p50_latency_ms)}</td>
-                <td className="px-3 py-2 text-right">{fmtLatency(r.p95_latency_ms)}</td>
-                <td className="px-3 py-2 text-right">{fmtTps(r.tokens_per_sec)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <section aria-labelledby={titleId} className="pb-2">
+      <div className="flex items-baseline justify-between px-4 pb-2 pt-5 sm:px-6">
+        <h3 id={titleId} className="font-mono text-[12px] text-[var(--muted)]">
+          $ provider · {routes.length}
+        </h3>
+        <p className="font-mono text-[11px] text-[var(--muted)]">harga per 1M · performa 24 jam</p>
       </div>
+      <ol>
+        {routes.map((r, i) => (
+          <ProviderRow key={`${r.name}-${i}`} route={r} n={i + 1} cheapest={i === cheapest && routes.length > 1} />
+        ))}
+      </ol>
     </section>
+  );
+}
+
+function ProviderRow({ route: r, n, cheapest }: { route: Route; n: number; cheapest: boolean }) {
+  const perf = [
+    r.p50_latency_ms != null ? `p50 ${fmtLatency(r.p50_latency_ms)}` : null,
+    r.p95_latency_ms != null ? `p95 ${fmtLatency(r.p95_latency_ms)}` : null,
+    r.tokens_per_sec != null ? fmtTps(r.tokens_per_sec) : null,
+  ].filter(Boolean);
+  const saved = Math.min(100, Math.max(0, r.discount_pct ?? 0));
+  return (
+    <li className="border-t border-[var(--line)] px-4 py-3 sm:px-6">
+      {/* Phones: name and discount on one line, the price below. Wider:
+          all on one line. */}
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <span aria-hidden="true" className="w-5 font-mono text-[12px] text-[var(--muted)]">{String(n).padStart(2, "0")}</span>
+        <span className="min-w-0 flex-1 text-[14px] font-medium">
+          {r.name}
+          {cheapest && <span className="ml-2 whitespace-nowrap font-mono text-[11px] font-normal text-[var(--muted)]">[ termurah ]</span>}
+        </span>
+        <span className="order-last w-full pl-9 font-mono text-[13px] tabular-nums sm:order-none sm:w-auto sm:pl-0">{fmtPricePair(r.input_per_m, r.output_per_m)}</span>
+        <span className="w-12 text-right font-mono text-[13px] tabular-nums">{fmtPct(r.discount_pct)}</span>
+      </div>
+      {r.discount_pct != null && (
+        <AsciiBar pct={saved} color="text-[var(--green)]" fill="bg-[var(--bg)]" className="ml-9 mt-2" />
+      )}
+      {perf.length > 0 && <p className="ml-9 mt-1.5 font-mono text-[11.5px] text-[var(--muted)]">{perf.join(" · ")}</p>}
+    </li>
   );
 }
