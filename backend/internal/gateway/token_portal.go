@@ -86,7 +86,8 @@ func (s *Server) handlePortalTokenPackages(w http.ResponseWriter, r *http.Reques
 // active or disabled, its expiry, token usage against the limit and the
 // key's models.
 // used_tokens counts the key's whole history; a new period raises the limit
-// past the old usage, so limit - used is what is left.
+// past the old usage, so limit - used is what is left. period_tokens is what
+// the current period was granted, or 0 when expired or unknown.
 func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request) {
 	sessionSub, ok := s.portalSubject(r)
 	if !ok {
@@ -106,7 +107,7 @@ func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request)
 	}
 	out := map[string]any{
 		"active": false, "exists": false, "disabled": false, "expires_at": "", "used_tokens": int64(0),
-		"limit_tokens": int64(0), "key_display": "", "models": tokenPlanModels(plan),
+		"limit_tokens": int64(0), "period_tokens": int64(0), "key_display": "", "models": tokenPlanModels(plan),
 	}
 	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, portalGoogleSub(sessionSub))
 	if errors.Is(err, store.ErrNotFound) {
@@ -143,7 +144,48 @@ func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request)
 	out["used_tokens"] = used
 	out["limit_tokens"] = limit
 	out["key_display"] = key.Display
+	if now.Before(sub.ExpiresAt) {
+		period, err := s.tokenPeriodTokens(ctx, sub, limit, used)
+		if err != nil {
+			// Only a progress bar needs it; the balance above still stands.
+			s.log.Error("token: period tokens failed", "key", sub.KeyID, "err", err)
+		}
+		out["period_tokens"] = period
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// tokenPeriodTokens returns the tokens granted in the subscription's current
+// period, or 0 when its orders and adjustments do not add up.
+func (s *Server) tokenPeriodTokens(ctx context.Context, sub store.TokenSubscription, limit, used int64) (int64, error) {
+	orders, err := s.db.PaymentOrders().ListTokenOrdersBySub(ctx, sub.GoogleSub)
+	if err != nil {
+		return 0, err
+	}
+	var purchases []tokenpkg.Purchase
+	for _, o := range orders {
+		// markTokenOrderPaid grants nothing for an order it leaves to refund.
+		granted := o.Status == store.PaymentCompleted || o.Status == store.PaymentManual
+		if !granted || strings.HasPrefix(o.Reason, "refund_required") {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, o.PaidAt)
+		if err != nil {
+			return 0, err
+		}
+		purchases = append(purchases, tokenpkg.Purchase{
+			At: at, Kind: store.TokenPackageKind(o.TokenKind), Tokens: o.TokenAmount, Days: o.TokenDays,
+		})
+	}
+	records, err := s.db.TokenAdjustments().ListByKey(ctx, sub.KeyID)
+	if err != nil {
+		return 0, err
+	}
+	adjustments := make([]tokenpkg.Adjustment, 0, len(records))
+	for _, a := range records {
+		adjustments = append(adjustments, tokenpkg.Adjustment{At: a.CreatedAt, Tokens: a.DeltaTokens})
+	}
+	return tokenpkg.PeriodTokens(purchases, adjustments, sub.ExpiresAt, limit, used), nil
 }
 
 // tokenUsage returns the tokens a key has used over its whole history and
