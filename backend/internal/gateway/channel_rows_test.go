@@ -3,6 +3,8 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -94,4 +96,66 @@ func TestProviderHeaderNamesTheServingChannel(t *testing.T) {
 	require.Equal(t, "Wegoo Native", got)
 	got = gw.publicProviderHeader(context.Background(), store.DefaultTenantID, rowsProvider, c.ID, "acc-lite")
 	require.Equal(t, "Wegoo Lite", got)
+}
+
+// storedChannelChain stores the two-channel chain with an official price of
+// $1/$4, so the catalog can compute discounts.
+func storedChannelChain(t *testing.T) (*Server, store.Chain) {
+	t.Helper()
+	gw, c := channelChain(t)
+	in, out := 1.0, 4.0
+	c.TenantID, c.OfficialInputPerM, c.OfficialOutputPerM = store.DefaultTenantID, &in, &out
+	require.NoError(t, gw.chains.Create(context.Background(), c))
+	return gw, c
+}
+
+func TestCatalogShowsChannelRange(t *testing.T) {
+	gw, _ := storedChannelChain(t)
+	rows, err := gw.publicModelRows(context.Background())
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	r := rows[0]
+	require.Equal(t, "live", r.PriceBasis)
+	require.InDelta(t, 0.1, r.InputPerM, 1e-9)
+	require.InDelta(t, 0.4, r.OutputPerM, 1e-9)
+	require.InDelta(t, 0.5, r.MaxInputPerM, 1e-9)
+	require.InDelta(t, 2.0, r.MaxOutputPerM, 1e-9)
+	require.Equal(t, 90, r.UpToDiscountPct)
+	require.True(t, r.HasDetail)
+}
+
+func TestCatalogSingleStaticStepStaysFixed(t *testing.T) {
+	gw, c := channelChain(t)
+	c.TenantID, c.Steps = store.DefaultTenantID, c.Steps[:1]
+	require.NoError(t, gw.chains.Create(context.Background(), c))
+	rows, err := gw.publicModelRows(context.Background())
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "fixed", rows[0].PriceBasis)
+	require.Zero(t, rows[0].MaxInputPerM)
+	require.False(t, rows[0].HasDetail)
+}
+
+func TestModelDetailListsStaticChannels(t *testing.T) {
+	gw, _ := storedChannelChain(t)
+	rec := httptest.NewRecorder()
+	gw.publicModelDetail(rec, httptest.NewRequest(http.MethodGet, "/v1/public/model-detail?model=ds", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var d struct {
+		Best *struct {
+			InputPerM float64 `json:"input_per_m"`
+		} `json:"best"`
+		Performance *struct {
+			Routes []struct {
+				Name      string   `json:"name"`
+				InputPerM *float64 `json:"input_per_m"`
+			} `json:"routes"`
+		} `json:"performance"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &d))
+	require.NotNil(t, d.Performance)
+	require.Len(t, d.Performance.Routes, 2)
+	require.Equal(t, "Wegoo Lite", d.Performance.Routes[0].Name)
+	require.Equal(t, "Wegoo Native", d.Performance.Routes[1].Name)
+	require.InDelta(t, 0.1, d.Best.InputPerM, 1e-9)
 }
