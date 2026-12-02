@@ -311,13 +311,15 @@ export function AsciiSparkline({ values, className = "" }: { values: number[]; c
 // Wider than any bar; the box clips the rest.
 const BAR_CELLS = 320;
 
-/** A bar of block characters, `pct` percent full, as wide as its container. */
-export function AsciiBar({ pct, color = "text-link", className = "" }: { pct: number; color?: string; className?: string }) {
+/** A bar of block characters, `pct` percent full, as wide as its container.
+ * `fill` is the background under the filled part; it must match the surface
+ * the bar sits on so the track does not show through. */
+export function AsciiBar({ pct, color = "text-link", className = "", fill = "bg-surface" }: { pct: number; color?: string; className?: string; fill?: string }) {
   return (
     <div aria-hidden="true" className={`relative h-[1em] min-w-0 overflow-hidden whitespace-pre font-mono text-[12px] leading-none ${className}`}>
       <span className="absolute inset-y-0 left-0 text-line-strong">{"░".repeat(BAR_CELLS)}</span>
       <span
-        className={`absolute inset-y-0 left-0 overflow-hidden bg-surface ${color}`}
+        className={`absolute inset-y-0 left-0 overflow-hidden ${fill} ${color}`}
         style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
       >
         {"█".repeat(BAR_CELLS)}

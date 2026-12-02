@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { TkLoader } from "./tk/TkSpinner";
+import { AsciiBar } from "./tk/AsciiCharts";
 import { fetchPublicModelDetail, type PublicModelDetail } from "../lib/publicApi";
 import { agoLabel, detailState, fmtLatency, fmtPct, fmtPricePair, fmtTps } from "../lib/modelDetail";
 import { fmtCount, fmtRate } from "../lib/format";
@@ -217,7 +218,7 @@ function DetailBody({ data }: { data: PublicModelDetail }) {
         <div className="grid grid-cols-1 border-b border-[var(--line)] sm:grid-cols-2">
           <div className="px-4 py-5 sm:px-6">
             <p className="font-mono text-[12px] text-[var(--muted)]">hemat hingga</p>
-            <p className="tk-display mt-1 text-[40px] leading-none tabular-nums text-[var(--ok)]">
+            <p className="tk-display mt-1 text-[40px] leading-none tabular-nums">
               {best.discount_pct != null ? `${fmtPct(best.discount_pct)} OFF` : "-"}
             </p>
             {median && <p className="mt-2 font-mono text-[12px] text-[var(--muted)]">{median}</p>}
@@ -240,8 +241,9 @@ function DetailBody({ data }: { data: PublicModelDetail }) {
 
 type Route = NonNullable<PublicModelDetail["performance"]>["routes"][number];
 
-// One ruled row per provider, cheapest first. The green rule under each row
-// is the share of the official price the customer saves there.
+// One ruled row per provider, cheapest first. The block bar under each row,
+// in the theme accent like the portal's bars, is the share of the official
+// price the customer saves there.
 function ProviderList({ routes }: { routes: Route[] }) {
   const titleId = useId();
   const cheapest = routes.findIndex((r) => r.input_per_m != null);
@@ -270,7 +272,7 @@ function ProviderRow({ route: r, n, cheapest }: { route: Route; n: number; cheap
   ].filter(Boolean);
   const saved = Math.min(100, Math.max(0, r.discount_pct ?? 0));
   return (
-    <li className="border-t border-[var(--line)] px-4 py-3 transition-colors hover:bg-[var(--paper)] sm:px-6">
+    <li className="border-t border-[var(--line)] px-4 py-3 sm:px-6">
       {/* Phones: name and discount on one line, the price below. Wider:
           all on one line. */}
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
@@ -280,12 +282,10 @@ function ProviderRow({ route: r, n, cheapest }: { route: Route; n: number; cheap
           {cheapest && <span className="ml-2 whitespace-nowrap font-mono text-[11px] font-normal text-[var(--muted)]">[ termurah ]</span>}
         </span>
         <span className="order-last w-full pl-9 font-mono text-[13px] tabular-nums sm:order-none sm:w-auto sm:pl-0">{fmtPricePair(r.input_per_m, r.output_per_m)}</span>
-        <span className="w-12 text-right font-mono text-[13px] tabular-nums text-[var(--ok)]">{fmtPct(r.discount_pct)}</span>
+        <span className="w-12 text-right font-mono text-[13px] tabular-nums">{fmtPct(r.discount_pct)}</span>
       </div>
       {r.discount_pct != null && (
-        <div aria-hidden="true" className="ml-9 mt-2 h-px bg-[var(--line)]">
-          <div className="h-px bg-[var(--ok)]" style={{ width: `${saved}%` }} />
-        </div>
+        <AsciiBar pct={saved} color="text-[var(--green)]" fill="bg-[var(--bg)]" className="ml-9 mt-2" />
       )}
       {perf.length > 0 && <p className="ml-9 mt-1.5 font-mono text-[11.5px] text-[var(--muted)]">{perf.join(" · ")}</p>}
     </li>
