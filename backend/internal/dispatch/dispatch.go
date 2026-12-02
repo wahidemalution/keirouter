@@ -90,6 +90,9 @@ const maxRecentFailureEntries = 4096
 type Target struct {
 	Provider string
 	Model    string
+	// AccountID pins the target to one account of Provider; empty lets the
+	// account routing strategy pick any of them.
+	AccountID string
 
 	// Optional chain price carried from the source chain. All zero means the
 	// meter must resolve the catalog price instead.
@@ -525,7 +528,10 @@ func (d *Dispatcher) PlanWith(ctx context.Context, tenantID string, targets []Ta
 			lastReason = fmt.Sprintf("model %q lacks required capabilities", target.Model)
 			continue
 		}
-		if remaining := d.providerCircuitRemaining(target.Provider, now); remaining > 0 {
+		// A pinned target only ever uses its own account, so only that
+		// account's circuit applies: one failing channel must not close the
+		// provider's other channels.
+		if remaining := d.providerCircuitRemaining(target.RouteKey(), now); remaining > 0 {
 			retryAt := now.Add(remaining)
 			if earliestRetryAt.IsZero() || retryAt.Before(earliestRetryAt) {
 				earliestRetryAt = retryAt
@@ -566,6 +572,10 @@ func (d *Dispatcher) PlanWith(ctx context.Context, tenantID string, targets []Ta
 			key := AttemptKey{Provider: target.Provider, Model: target.Model, MarketSlug: target.MarketSlug, AccountID: acc.ID}
 			if _, excluded := opts.ExcludedAttempts[key]; excluded {
 				lastReason = fmt.Sprintf("account %s already attempted for model %s", acc.ID, target.Model)
+				continue
+			}
+			if target.AccountID != "" && acc.ID != target.AccountID {
+				lastReason = fmt.Sprintf("account %s is not the account pinned to this step", acc.ID)
 				continue
 			}
 			if _, excluded := opts.ExcludedAccountIDs[acc.ID]; excluded {
@@ -788,6 +798,9 @@ func (d *Dispatcher) NoteFailure(ctx context.Context, accountID string, err *cor
 	if (scope == core.FailureScopeProvider || scope == core.FailureScopeNetwork) &&
 		(err.Kind == core.ErrUpstream || err.Kind == core.ErrTimeout) {
 		d.recordProviderFailure(err.Provider)
+		if accountID != "" {
+			d.recordProviderFailure(RouteKey(err.Provider, accountID))
+		}
 	}
 
 	if scope == core.FailureScopeModel {
@@ -955,6 +968,9 @@ func (d *Dispatcher) NoteSuccessAt(ctx context.Context, provider, accountID, mod
 		_ = d.health.MarkHealthy(ctx, accountID, model)
 	}
 	d.recordProviderSuccess(provider)
+	if accountID != "" {
+		d.recordProviderSuccess(RouteKey(provider, accountID))
+	}
 }
 
 // dirtySince reports whether key carries state written by this process that
@@ -1365,13 +1381,38 @@ func advanceRotationState(length, lastIndex, hitCount, stickyLimit int) (cursor 
 	return cursor, nextCursor, nextHitCount
 }
 
+// RouteKey names the channel a target routes through: the provider, plus the
+// pinned account when there is one. Display code lists one row per route key.
+func (t Target) RouteKey() string {
+	return RouteKey(t.Provider, t.AccountID)
+}
+
+// RouteKey joins a provider and an optional pinned account id.
+func RouteKey(provider, accountID string) string {
+	if accountID == "" {
+		return provider
+	}
+	return provider + "@" + accountID
+}
+
 // TargetsFromChain flattens a stored chain into ordered targets. The chain's
 // price applies to every candidate, so all emitted targets carry the same rates.
+//
+// A step on a CNY provider stores its static prices in CNY; they are divided
+// by the provider's effective rate here, so every caller sees USD. Without a
+// rate the step cannot be priced and is left out.
 func TargetsFromChain(chain store.Chain) []Target {
 	out := make([]Target, 0, len(chain.Steps))
 	for _, s := range chain.Steps {
+		rate, isCNY := connectors.CNYRate(s.Provider)
+		if isCNY && rate <= 0 {
+			continue
+		}
+		if isCNY {
+			s = cnyStepToUSD(s, rate)
+		}
 		t := Target{
-			Provider: s.Provider, Model: s.Model, MarketSlug: s.MarketSlug,
+			Provider: s.Provider, Model: s.Model, MarketSlug: s.MarketSlug, AccountID: s.AccountID,
 			InputPerM: chain.InputPerM, OutputPerM: chain.OutputPerM,
 			CacheWritePerM: chain.CacheWritePerM, CacheReadPerM: chain.CacheReadPerM,
 			StaticInputPerM: s.StaticInputPerM, StaticOutputPerM: s.StaticOutputPerM,
@@ -1398,4 +1439,24 @@ func TargetsFromChain(chain store.Chain) []Target {
 		out = append(out, t)
 	}
 	return out
+}
+
+// cnyStepToUSD returns a copy of s with every static price divided by rate
+// (CNY per USD). Pointer fields get fresh values so the stored chain keeps
+// its CNY prices.
+func cnyStepToUSD(s store.ChainStep, rate float64) store.ChainStep {
+	conv := func(p *float64) *float64 {
+		if p == nil {
+			return nil
+		}
+		v := *p / rate
+		return &v
+	}
+	s.StaticInputPerM /= rate
+	s.StaticOutputPerM /= rate
+	s.StaticCacheReadPerM = conv(s.StaticCacheReadPerM)
+	s.StaticCacheWritePerM = conv(s.StaticCacheWritePerM)
+	s.StaticPerImage /= rate
+	s.StaticPerImage2K = conv(s.StaticPerImage2K)
+	return s
 }
