@@ -65,10 +65,10 @@ func TestPublicProviderHeader(t *testing.T) {
 		},
 		CreatedAt: now, UpdatedAt: now,
 	}))
-	require.Equal(t, "Alpha", s.publicProviderHeader(ctx, store.DefaultTenantID, "custom-openai-a6api", "c-media"))
-	require.Equal(t, "Provider 2", s.publicProviderHeader(ctx, store.DefaultTenantID, "custom-openai-go-llm", "c-media"))
-	require.Equal(t, "Provider", s.publicProviderHeader(ctx, store.DefaultTenantID, "custom-openai-x", ""))
-	require.Equal(t, "", s.publicProviderHeader(ctx, store.DefaultTenantID, "", "c-media"))
+	require.Equal(t, "Alpha", s.publicProviderHeader(ctx, store.DefaultTenantID, "custom-openai-a6api", "c-media", ""))
+	require.Equal(t, "Provider 2", s.publicProviderHeader(ctx, store.DefaultTenantID, "custom-openai-go-llm", "c-media", ""))
+	require.Equal(t, "Provider", s.publicProviderHeader(ctx, store.DefaultTenantID, "custom-openai-x", "", ""))
+	require.Equal(t, "", s.publicProviderHeader(ctx, store.DefaultTenantID, "", "c-media", ""))
 }
 
 func TestMediaOptionsCarryChainID(t *testing.T) {

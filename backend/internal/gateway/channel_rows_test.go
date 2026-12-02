@@ -25,6 +25,7 @@ func channelChain(t *testing.T) (*Server, store.Chain) {
 	db, err := store.Open(context.Background(), config.DatabaseConfig{Driver: "sqlite", DSN: ":memory:"}, t.TempDir())
 	require.NoError(t, err)
 	require.NoError(t, db.Migrate(context.Background()))
+	require.NoError(t, db.Tenants().EnsureDefault(context.Background()))
 	t.Cleanup(func() { _ = db.Close() })
 	gw := New(Deps{Config: config.Default(), DB: db, Usage: db.Usage(), Settings: db.Settings(), Chains: db.Chains(), Identity: identity.New(db.APIKeys())})
 	zero := 0.0
@@ -83,4 +84,14 @@ func TestFilterStepsDropsOnlyDisabledChannel(t *testing.T) {
 	key.ModelDisabledProviders = map[string][]string{"ds": {rowsProvider}}
 	kept, _ = filterStepsForKey(dispatch.TargetsFromChain(c), key, "ds")
 	require.Empty(t, kept)
+}
+
+func TestProviderHeaderNamesTheServingChannel(t *testing.T) {
+	gw, c := channelChain(t)
+	c.TenantID = store.DefaultTenantID
+	require.NoError(t, gw.chains.Create(context.Background(), c))
+	got := gw.publicProviderHeader(context.Background(), store.DefaultTenantID, rowsProvider, c.ID, "acc-native")
+	require.Equal(t, "Wegoo Native", got)
+	got = gw.publicProviderHeader(context.Background(), store.DefaultTenantID, rowsProvider, c.ID, "acc-lite")
+	require.Equal(t, "Wegoo Lite", got)
 }

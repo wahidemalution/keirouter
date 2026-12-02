@@ -324,7 +324,7 @@ func (s *Server) unaryChat(w http.ResponseWriter, r *http.Request, codec transfo
 		fallbacks:  req.Metadata.FallbackCount,
 	})
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-KeiRouter-Provider", s.publicProviderHeader(r.Context(), req.Metadata.TenantID, result.Provider, req.Metadata.ChainID))
+	w.Header().Set("X-KeiRouter-Provider", s.publicProviderHeader(r.Context(), req.Metadata.TenantID, result.Provider, req.Metadata.ChainID, result.AccountID))
 	w.Header().Set("X-KeiRouter-Model", requested)
 	if result.CacheHit {
 		w.Header().Set("X-KeiRouter-Cache", "hit")
@@ -392,7 +392,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, codec transf
 		} else {
 			setStreamHeaders(w, "text/event-stream")
 		}
-		w.Header().Set("X-KeiRouter-Provider", s.publicProviderHeader(r.Context(), req.Metadata.TenantID, result.Provider, req.Metadata.ChainID))
+		w.Header().Set("X-KeiRouter-Provider", s.publicProviderHeader(r.Context(), req.Metadata.TenantID, result.Provider, req.Metadata.ChainID, result.AccountID))
 		w.Header().Set("X-KeiRouter-Model", requested)
 		w.WriteHeader(http.StatusOK)
 		flusher.Flush()
