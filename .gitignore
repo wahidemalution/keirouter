@@ -60,3 +60,12 @@ node_modules/
 # Local design notes
 DESIGN.md
 anti-slop/
+.hallmark/
+
+# Local-only: production business numbers and host names, incident notes,
+# agent worktrees and dev compose overrides
+presentasi/
+Keirouter — *.md
+.claude/worktrees/
+compose.*.local.yaml
+__pycache__/
