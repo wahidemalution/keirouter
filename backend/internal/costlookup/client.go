@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -19,6 +20,17 @@ const DefaultBaseURL = "https://subrouter.ai"
 
 // QuotaNanos converts Subrouter quota to USD nanos: USD = quota / 500000.
 const QuotaNanos = 2000
+
+// UpstreamNanos is what quota cost the operator, in USD nanos. On a USD
+// provider (cnyRate <= 0) one balance unit (500000 quota) is $1. On a CNY
+// provider such as Wegoo it is ¥1, so the CNY amount is divided by cnyRate
+// (CNY per USD) and rounded up, never under-billing.
+func UpstreamNanos(quota int64, cnyRate float64) int64 {
+	if cnyRate <= 0 {
+		return quota * QuotaNanos
+	}
+	return int64(math.Ceil(float64(quota*QuotaNanos) / cnyRate))
+}
 
 var (
 	// ErrUnauthorized means Subrouter rejected the access token (401/403).

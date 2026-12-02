@@ -192,7 +192,7 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 
 	candidates := mergeRecent(st.recent, items)
 	pairs, unmatched := Match(rows, candidates)
-	if err := s.settle(ctx, pairs); err != nil {
+	if err := s.settle(ctx, pairs, p.EffectiveCNYRate()); err != nil {
 		s.d.Log.Warn("cost lookup: settle failed", "provider", p.ID, "err", err)
 		return
 	}
@@ -252,7 +252,7 @@ func (s *Sweeper) checkYesterday(ctx context.Context, p store.CustomProvider, st
 		return
 	}
 	st.reportedDay = day
-	r, err := BuildReport(ctx, p.ID, yesterday, c.StatQuota, s.d.Usage)
+	r, err := BuildReport(ctx, p.ID, yesterday, c.StatQuota, s.d.Usage, p.EffectiveCNYRate())
 	if err != nil {
 		s.d.Log.Warn("cost lookup: daily report failed", "provider", p.ID, "day", day, "err", err)
 		return
@@ -359,14 +359,14 @@ func (c *Client) readRange(ctx context.Context, w window, budget int) (items []L
 	return items, &window{w.start, oldest}, used, nil
 }
 
-func (s *Sweeper) settle(ctx context.Context, pairs []Pair) error {
+func (s *Sweeper) settle(ctx context.Context, pairs []Pair, cnyRate float64) error {
 	if len(pairs) == 0 {
 		return nil
 	}
 	settlements := make([]store.ReconcileSettlement, 0, len(pairs))
 	rows := make(map[string]store.ReconcileRow, len(pairs))
 	for _, pr := range pairs {
-		st, _ := Settle(pr.Row, pr.Item.Quota)
+		st, _ := Settle(pr.Row, pr.Item.Quota, cnyRate)
 		st.UpstreamRequestID = pr.Item.RequestID
 		settlements = append(settlements, st)
 		rows[pr.Row.ID] = pr.Row

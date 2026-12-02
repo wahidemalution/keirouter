@@ -12,8 +12,10 @@ import (
 // markup, rounded up. When the provisional upstream cost is 0 the markup is
 // unknown: the row becomes unverified and is billed at no less than the
 // provider's charge. ok is always true; it is kept for callers' clarity.
-func Settle(row store.ReconcileRow, quota int64) (store.ReconcileSettlement, bool) {
-	upstream := quota * QuotaNanos
+//
+// cnyRate is the provider's effective CNY per USD rate, 0 for a USD provider.
+func Settle(row store.ReconcileRow, quota int64, cnyRate float64) (store.ReconcileSettlement, bool) {
+	upstream := UpstreamNanos(quota, cnyRate)
 	if row.UpstreamCostNanos <= 0 {
 		s := store.ReconcileSettlement{ID: row.ID, Status: "unverified", UpstreamCostNanos: upstream,
 			CostNanos: max(row.CostNanos, upstream)}

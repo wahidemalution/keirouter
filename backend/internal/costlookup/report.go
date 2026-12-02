@@ -34,7 +34,7 @@ type StatFunc func(ctx context.Context, start, end int64) (int64, error)
 // BuildReport builds the report for the UTC day containing day. GapPct is
 // the provider's charge keirouter did not record, as a percent of the
 // charge; Warn is set above warnGapPct.
-func BuildReport(ctx context.Context, provider string, day time.Time, stat StatFunc, usage *store.UsageRepo) (Report, error) {
+func BuildReport(ctx context.Context, provider string, day time.Time, stat StatFunc, usage *store.UsageRepo, cnyRate float64) (Report, error) {
 	from := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
 	to := from.Add(24 * time.Hour)
 	quota, err := stat(ctx, from.Unix(), to.Unix()-1)
@@ -47,17 +47,17 @@ func BuildReport(ctx context.Context, provider string, day time.Time, stat StatF
 	}
 	r := Report{
 		Day:                  from.Format("2006-01-02"),
-		SubrouterUSD:         float64(quota*QuotaNanos) / 1e9,
+		SubrouterUSD:         float64(UpstreamNanos(quota, cnyRate)) / 1e9,
 		KeirouterUpstreamUSD: float64(sum.UpstreamCostNanos) / 1e9,
 		Pending:              sum.Pending,
 		Reconciled:           sum.Reconciled,
 		Unverified:           sum.Unverified,
 		OrphanCount:          sum.OrphanCount,
-		OrphanUSD:            float64(sum.OrphanQuota*QuotaNanos) / 1e9,
+		OrphanUSD:            float64(UpstreamNanos(sum.OrphanQuota, cnyRate)) / 1e9,
 		OverCeiling:          sum.OverCeiling,
 	}
 	if quota > 0 {
-		r.GapPct = float64(quota*QuotaNanos-sum.UpstreamCostNanos) / float64(quota*QuotaNanos) * 100
+		r.GapPct = float64(UpstreamNanos(quota, cnyRate)-sum.UpstreamCostNanos) / float64(UpstreamNanos(quota, cnyRate)) * 100
 	}
 	r.Warn = r.GapPct > warnGapPct
 	return r, nil

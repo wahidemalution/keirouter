@@ -23,7 +23,7 @@ func TestBuildReportGap(t *testing.T) {
 		return 50_000, nil // $0.10
 	}
 
-	r, err := BuildReport(ctx, provID, day, stat, h.db.Usage())
+	r, err := BuildReport(ctx, provID, day, stat, h.db.Usage(), 0)
 	require.NoError(t, err)
 	require.Equal(t, "2026-10-30", r.Day)
 	require.Equal(t, day.Unix(), gotStart)
@@ -41,11 +41,11 @@ func TestBuildReportNoWarnWithinOnePercent(t *testing.T) {
 	day := time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC)
 	require.NoError(t, h.db.Usage().Record(ctx, store.UsageRecord{ID: "a", TenantID: store.DefaultTenantID, Provider: provID,
 		Model: "m", Status: "success", ReconcileStatus: "reconciled", UpstreamCostNanos: 99_500_000, CreatedAt: day.Add(time.Hour)}))
-	r, err := BuildReport(ctx, provID, day, func(context.Context, int64, int64) (int64, error) { return 50_000, nil }, h.db.Usage())
+	r, err := BuildReport(ctx, provID, day, func(context.Context, int64, int64) (int64, error) { return 50_000, nil }, h.db.Usage(), 0)
 	require.NoError(t, err)
 	require.False(t, r.Warn)
 
-	r, err = BuildReport(ctx, provID, day.Add(-24*time.Hour), func(context.Context, int64, int64) (int64, error) { return 0, nil }, h.db.Usage())
+	r, err = BuildReport(ctx, provID, day.Add(-24*time.Hour), func(context.Context, int64, int64) (int64, error) { return 0, nil }, h.db.Usage(), 0)
 	require.NoError(t, err)
 	require.Equal(t, 0.0, r.GapPct, "no usage on either side")
 	require.False(t, r.Warn)
@@ -57,7 +57,7 @@ func TestBuildReportCountsOrphans(t *testing.T) {
 	day := time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC)
 	_, err := h.db.Usage().InsertCostLookupOrphans(ctx, []store.CostLookupOrphan{{Provider: provID, RequestID: "o1", Quota: 500, CreatedAt: day.Add(time.Hour)}})
 	require.NoError(t, err)
-	r, err := BuildReport(ctx, provID, day, func(context.Context, int64, int64) (int64, error) { return 500, nil }, h.db.Usage())
+	r, err := BuildReport(ctx, provID, day, func(context.Context, int64, int64) (int64, error) { return 500, nil }, h.db.Usage(), 0)
 	require.NoError(t, err)
 	require.Equal(t, 1, r.OrphanCount)
 	require.InDelta(t, 0.001, r.OrphanUSD, 1e-12)
