@@ -26,8 +26,8 @@ import (
 	"github.com/mydisha/keirouter/backend/internal/backupjob"
 	"github.com/mydisha/keirouter/backend/internal/budget"
 	"github.com/mydisha/keirouter/backend/internal/cache"
-	"github.com/mydisha/keirouter/backend/internal/config"
 	"github.com/mydisha/keirouter/backend/internal/cnyrate"
+	"github.com/mydisha/keirouter/backend/internal/config"
 	"github.com/mydisha/keirouter/backend/internal/connectors"
 	"github.com/mydisha/keirouter/backend/internal/consolelog"
 	"github.com/mydisha/keirouter/backend/internal/core"
@@ -544,6 +544,7 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, version str
 		SyncMarketPrices:       app.syncChainMarketPrices,
 		MarketCache:            app.MarketCache(),
 		References:             references,
+		CNYRates:               cnyRates,
 		Guardrails:             guardrailEngine,
 		GuardrailRepo:          db.Guardrails(),
 		GuardrailLogs:          db.GuardrailLogs(),

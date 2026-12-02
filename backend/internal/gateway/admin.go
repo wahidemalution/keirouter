@@ -2218,6 +2218,14 @@ func (s *Server) adminCreateChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	if msg, err := s.channelProblem(r.Context(), chain); err != nil || msg != "" {
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+			return
+		}
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
 	if err := s.chains.Create(r.Context(), chain); err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
@@ -2399,6 +2407,14 @@ func (s *Server) adminUpdateChain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if msg, err := s.channelProblem(r.Context(), existing); err != nil || msg != "" {
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+			return
+		}
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
 	if err := s.chains.Update(r.Context(), existing); err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return

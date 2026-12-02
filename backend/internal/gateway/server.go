@@ -25,6 +25,7 @@ import (
 	"github.com/mydisha/keirouter/backend/internal/backupjob"
 	"github.com/mydisha/keirouter/backend/internal/budget"
 	"github.com/mydisha/keirouter/backend/internal/clitools"
+	"github.com/mydisha/keirouter/backend/internal/cnyrate"
 	"github.com/mydisha/keirouter/backend/internal/config"
 	"github.com/mydisha/keirouter/backend/internal/connectors"
 	"github.com/mydisha/keirouter/backend/internal/consolelog"
@@ -110,9 +111,11 @@ type Server struct {
 	syncMarketPrices func(context.Context) (int, error)
 	marketCache      *market.SnapshotCache
 	references       *market.ReferenceCache
-	version          string
-	updates          *update.Checker
-	insightsCache    *ttlCache
+	// cnyRates fetches a CNY provider's rate when the operator saves it.
+	cnyRates      *cnyrate.Refresher
+	version       string
+	updates       *update.Checker
+	insightsCache *ttlCache
 	// pricing caches the live Surplus price list behind /v1/pricing.
 	pricing pricingCache
 	// publicPrices caches the all-chain list behind /v1/public/pricing.
@@ -210,6 +213,7 @@ type Deps struct {
 	SyncMarketPrices     func(context.Context) (int, error)
 	MarketCache          *market.SnapshotCache
 	References           *market.ReferenceCache // models.dev official prices and context windows
+	CNYRates             *cnyrate.Refresher
 	Guardrails           *guardrails.Engine
 	GuardrailRepo        *store.GuardrailRepo
 	GuardrailLogs        *store.GuardrailLogRepo
@@ -291,6 +295,7 @@ func New(d Deps) *Server {
 		syncMarketPrices:    d.SyncMarketPrices,
 		marketCache:         d.MarketCache,
 		references:          d.References,
+		cnyRates:            d.CNYRates,
 		version:             d.Version,
 		updates:             d.Updates,
 		insightsCache:       newTTLCache(insightsCacheTTL),
