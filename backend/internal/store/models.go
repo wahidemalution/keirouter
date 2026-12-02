@@ -309,7 +309,10 @@ type ChainStep struct {
 	// StaticPerImage2K overrides it for 2K output; nil = same as StaticPerImage.
 	StaticPerImage   float64
 	StaticPerImage2K *float64
-	CreatedAt        time.Time
+	// AccountID pins the step to one account (API key) of Provider; empty
+	// lets dispatch pick any of the provider's accounts.
+	AccountID string
+	CreatedAt time.Time
 }
 
 // HasImagePrice reports whether the step is billed per generated image.

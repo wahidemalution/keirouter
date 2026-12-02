@@ -35,12 +35,43 @@ type CustomProvider struct {
 	CostLookupToken     string
 	CostLookupTokenName string
 	CostLookupStatus    string
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	// BalanceCurrency is the currency the provider's balance and usage log
+	// are kept in: "USD" (default) or "CNY". On a CNY provider, chain step
+	// static prices are entered in CNY and converted with EffectiveCNYRate.
+	BalanceCurrency string
+	// CNYRate is the stored CNY per USD rate fetched from the provider;
+	// 0 = never fetched. CNYRateOverride, when set, replaces it.
+	CNYRate              float64
+	CNYRateFetchedAt     *time.Time
+	CNYRateBufferPercent float64
+	CNYRateOverride      *float64
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
 }
 
 // CostLookupSubrouter is the only supported CustomProvider.CostLookup kind.
 const CostLookupSubrouter = "subrouter"
+
+// BalanceCNY marks a custom provider whose balance is kept in CNY.
+const BalanceCNY = "CNY"
+
+// EffectiveCNYRate is the CNY per USD rate prices and costs are converted
+// with: the override, else the fetched rate, lowered by the buffer so a
+// weaker yuan still leaves the operator covered. 0 when the provider is not
+// a CNY provider or has no rate yet.
+func (p CustomProvider) EffectiveCNYRate() float64 {
+	if p.BalanceCurrency != BalanceCNY {
+		return 0
+	}
+	rate := p.CNYRate
+	if p.CNYRateOverride != nil && *p.CNYRateOverride > 0 {
+		rate = *p.CNYRateOverride
+	}
+	if rate <= 0 {
+		return 0
+	}
+	return rate * (1 - p.CNYRateBufferPercent/100)
+}
 
 // CustomModel is a user-registered model on a provider (custom or built-in).
 type CustomModel struct {
@@ -60,6 +91,7 @@ type CustomModel struct {
 
 const customProviderColumns = `id, tenant_id, display_name, alias, dialect, base_url,
 	cost_lookup, cost_lookup_base_url, cost_lookup_user_id, cost_lookup_token, cost_lookup_token_name, cost_lookup_status,
+	balance_currency, cny_rate, cny_rate_fetched_at, cny_rate_buffer_percent, cny_rate_override,
 	created_at, updated_at`
 
 // ListProviders returns all custom provider instances for a tenant.
@@ -99,10 +131,11 @@ func (r *CustomProviderRepo) GetProvider(ctx context.Context, id string) (Custom
 func (r *CustomProviderRepo) CreateProvider(ctx context.Context, p CustomProvider) error {
 	now := formatTime(time.Now())
 	q := r.db.rebind(`INSERT INTO custom_providers (` + customProviderColumns + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	_, err := r.db.sql.ExecContext(ctx, q,
 		p.ID, p.TenantID, p.DisplayName, p.Alias, p.Dialect, p.BaseURL,
 		p.CostLookup, p.CostLookupBaseURL, p.CostLookupUserID, p.CostLookupToken, p.CostLookupTokenName, p.CostLookupStatus,
+		balanceCurrency(p.BalanceCurrency), p.CNYRate, nullableTimeText(p.CNYRateFetchedAt), p.CNYRateBufferPercent, nullableFloat(p.CNYRateOverride),
 		now, now)
 	if err != nil {
 		return fmt.Errorf("store: create custom provider: %w", err)
@@ -115,12 +148,14 @@ func (r *CustomProviderRepo) UpdateProvider(ctx context.Context, p CustomProvide
 	q := r.db.rebind(`UPDATE custom_providers
 		SET display_name = ?, alias = ?, base_url = ?,
 		cost_lookup = ?, cost_lookup_base_url = ?, cost_lookup_user_id = ?, cost_lookup_token = ?,
-		cost_lookup_token_name = ?, cost_lookup_status = ?, updated_at = ?
+		cost_lookup_token_name = ?, cost_lookup_status = ?,
+		balance_currency = ?, cny_rate_buffer_percent = ?, cny_rate_override = ?, updated_at = ?
 		WHERE id = ?`)
 	res, err := r.db.sql.ExecContext(ctx, q,
 		p.DisplayName, p.Alias, p.BaseURL,
 		p.CostLookup, p.CostLookupBaseURL, p.CostLookupUserID, p.CostLookupToken,
-		p.CostLookupTokenName, p.CostLookupStatus, formatTime(time.Now()), p.ID)
+		p.CostLookupTokenName, p.CostLookupStatus,
+		balanceCurrency(p.BalanceCurrency), p.CNYRateBufferPercent, nullableFloat(p.CNYRateOverride), formatTime(time.Now()), p.ID)
 	if err != nil {
 		return fmt.Errorf("store: update custom provider: %w", err)
 	}
@@ -128,6 +163,30 @@ func (r *CustomProviderRepo) UpdateProvider(ctx context.Context, p CustomProvide
 		return ErrNotFound
 	}
 	return nil
+}
+
+// UpdateCNYRate stores a freshly fetched CNY rate without touching
+// updated_at, which marks operator edits to the settings.
+func (r *CustomProviderRepo) UpdateCNYRate(ctx context.Context, id string, rate float64, fetchedAt time.Time) error {
+	q := r.db.rebind(`UPDATE custom_providers SET cny_rate = ?, cny_rate_fetched_at = ? WHERE id = ?`)
+	if _, err := r.db.sql.ExecContext(ctx, q, rate, formatTime(fetchedAt), id); err != nil {
+		return fmt.Errorf("store: update cny rate: %w", err)
+	}
+	return nil
+}
+
+func balanceCurrency(c string) string {
+	if c == BalanceCNY {
+		return BalanceCNY
+	}
+	return "USD"
+}
+
+func nullableTimeText(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return formatTime(*t)
 }
 
 // UpdateCostLookupStatus records the sweeper's last outcome without touching
@@ -298,11 +357,19 @@ type scanner interface {
 func scanCustomProvider(s scanner) (CustomProvider, error) {
 	var p CustomProvider
 	var created, updated string
+	var fetchedAt sql.NullString
+	var override sql.NullFloat64
 	if err := s.Scan(&p.ID, &p.TenantID, &p.DisplayName, &p.Alias, &p.Dialect, &p.BaseURL,
 		&p.CostLookup, &p.CostLookupBaseURL, &p.CostLookupUserID, &p.CostLookupToken, &p.CostLookupTokenName, &p.CostLookupStatus,
+		&p.BalanceCurrency, &p.CNYRate, &fetchedAt, &p.CNYRateBufferPercent, &override,
 		&created, &updated); err != nil {
 		return CustomProvider{}, err
 	}
+	if fetchedAt.Valid && fetchedAt.String != "" {
+		ts := parseTime(fetchedAt.String)
+		p.CNYRateFetchedAt = &ts
+	}
+	p.CNYRateOverride = floatPtr(override)
 	p.CreatedAt = parseTime(created)
 	p.UpdatedAt = parseTime(updated)
 	return p, nil
