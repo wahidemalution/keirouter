@@ -4,7 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Tokenizer</title>
+    <!-- Icon set and link preview: sources in assets/brand/tokenizer. -->
+    <!-- The SVG stays first: BrandingContext swaps the first icon link for a custom favicon. -->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Tokenizer" />
+    <meta property="og:title" content="Tokenizer" />
+    <meta property="og:description" content="Banyak model AI, satu API key." />
+    <meta property="og:image" content="https://tokenizer.id/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
     <meta name="color-scheme" content="light dark" />
     <!-- Apply the saved theme before first paint so dark mode never flashes
          white while the app bundle downloads. Mirrors ThemeProvider. -->
@@ -14,7 +27,7 @@
         var dark = function (t) { return t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches); };
         // Public pages (PublicLayout) and the portal keep their own theme and
         // default to dark; the dashboard defaults to light.
-        var on = /^\/(bansos|model|ketentuan(\/hosting-9router)?)?\/?$/.test(path)
+        var on = /^\/(bansos|model|token-pack|9router|hosting-9router|ketentuan(\/hosting-9router)?)?\/?$/.test(path)
           ? localStorage.getItem("keirouter-public-theme") !== "light"
           : /^\/portal(\/|$)/.test(path)
             ? (function (t) { return t ? dark(t) : true; })(localStorage.getItem("keirouter-portal-theme"))

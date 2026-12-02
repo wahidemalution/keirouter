@@ -1,80 +1,85 @@
-import { useEffect, useId, useState } from "react";
-import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Link, NavLink, Outlet, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
-  BarChart3, Bell, BookOpen, Coins, ImagePlus, Key, Layers, LayoutGrid, LogOut, Menu, Monitor, Moon, Server, ShoppingCart, SlidersHorizontal, Sun, Wallet, X,
-  type LucideIcon,
+  Coins, KeyRound, LayoutDashboard, LogOut, Menu, Monitor, Moon, Sun, Wallet, X, type LucideIcon,
 } from "lucide-react";
-import { fetchPortalStatus, PORTAL_DEV_EMAIL, portalLogout, type LandingNotification } from "../../lib/api";
+import {
+  fetchPortalStatus, fetchPortalTopups, getPortalTokenStatus, PORTAL_DEV_EMAIL, portalLogout,
+} from "../../lib/api";
+import { formatCostUSD, formatTokens } from "../../lib/format";
 import { takePortalReturn } from "../../lib/portalReturn";
-import { fetchPublicNotifications } from "../../lib/publicApi";
 import { useBranding } from "../../contexts/BrandingContext";
 import { useTheme, type Theme } from "../../components/ThemeProvider";
-import { BrandMark } from "../../components/BrandMark";
+import { TkLogo } from "../../components/tk/TkLogo";
+import { NotificationPopup } from "../../components/NotificationPopup";
+import { NotificationTicker } from "../../components/NotificationTicker";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
   DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu";
 import { Sheet, SheetClose, SheetContent, SheetTitle } from "../../components/ui/sheet";
-import { cn } from "@/lib/utils";
 import { portal } from "../../lib/portalRoutes";
+import { SHOW_HOSTING } from "../../lib/publicFlags";
+import { TOKEN_STATUS_QK } from "./tokenPackage";
 
-const MAX_NOTIFICATIONS = 5;
-const MOBILE_NAV_ID = "portal-mobile-navigation";
-
-type Tone = "blue" | "violet" | "teal" | "orange" | "slate";
-interface NavItem { to: string; label: string; icon: LucideIcon; end?: boolean }
+interface NavItem { to: string; label: string; end?: boolean }
 // product: the heading names a product and prefixes its page titles, since
 // both products have a "Usage" page.
-interface NavGroup { heading?: string; product?: boolean; tone: Tone; items: NavItem[] }
+interface NavGroup { heading?: string; product?: boolean; items: NavItem[] }
+
+// No trailing slash: NavLink's `end` would not match the /portal URL.
+const HOME = portal("");
 
 const NAV_GROUPS: NavGroup[] = [
   {
-    tone: "blue",
-    items: [{ to: portal("/"), label: "Dashboard", icon: LayoutGrid, end: true }],
+    items: [{ to: HOME, label: "Dashboard", end: true }],
   },
   {
     heading: "AI PAYG",
     product: true,
-    tone: "orange",
     items: [
-      { to: portal("/key"), label: "API Key", icon: Key },
-      { to: portal("/usage"), label: "Usage", icon: BarChart3 },
-      { to: portal("/images"), label: "Buat Gambar", icon: ImagePlus },
-      { to: portal("/models"), label: "Models", icon: Layers },
-      { to: portal("/model-settings"), label: "Model Settings", icon: SlidersHorizontal },
-      { to: portal("/topup"), label: "Topup", icon: Wallet },
+      { to: portal("/key"), label: "Overview" },
+      { to: portal("/usage"), label: "Usage" },
+      { to: portal("/models"), label: "Models" },
+      { to: portal("/topup"), label: "Topup" },
     ],
   },
   {
     heading: "Token Package",
     product: true,
-    tone: "teal",
     items: [
-      { to: portal("/token"), label: "Overview", icon: Coins, end: true },
-      { to: portal("/token/usage"), label: "Usage", icon: BarChart3 },
-      { to: portal("/token/buy"), label: "Buy Package", icon: ShoppingCart },
+      { to: portal("/token"), label: "Overview", end: true },
+      { to: portal("/token/usage"), label: "Usage" },
+      { to: portal("/token/buy"), label: "Buy Package" },
     ],
   },
   {
-    heading: "Hosting",
-    tone: "violet",
-    items: [{ to: portal("/hosting"), label: "9router", icon: Server }],
+    heading: "Tools",
+    items: [{ to: portal("/images"), label: "Buat Gambar" }],
   },
+  ...(SHOW_HOSTING ? [{ heading: "Hosting", items: [{ to: portal("/hosting"), label: "9router" }] }] : []),
   {
     heading: "Help",
-    tone: "slate",
-    items: [{ to: portal("/docs"), label: "Docs", icon: BookOpen }],
+    items: [{ to: portal("/docs"), label: "Docs" }],
   },
+];
+
+// The phone and tablet menu; its last cell opens the full one.
+const DOCK: (NavItem & { icon: LucideIcon })[] = [
+  { to: HOME, label: "Dashboard", icon: LayoutDashboard, end: true },
+  { to: portal("/key"), label: "PAYG", icon: KeyRound },
+  { to: portal("/topup"), label: "Topup", icon: Wallet },
+  { to: portal("/token"), label: "Token", icon: Coins },
 ];
 
 const TITLES: Record<string, string> = {
   "/portal": "Dashboard",
-  "/portal/key": "API Key",
+  "/portal/key": "Overview",
   "/portal/usage": "Usage",
   "/portal/images": "Buat Gambar",
   "/portal/models": "Models",
-  "/portal/model-settings": "Model Settings",
+  "/portal/models/settings": "Model Settings",
   "/portal/topup": "Topup",
   "/portal/token": "Overview",
   "/portal/token/buy": "Buy Package",
@@ -83,13 +88,21 @@ const TITLES: Record<string, string> = {
   "/portal/docs": "Docs",
 };
 
-// The nav group that owns a path lends its tone to the page, like the dashboard.
-function groupForPath(pathname: string): NavGroup | undefined {
-  const path = pathname.replace(/\/+$/, "") || "/portal";
-  return NAV_GROUPS.find((g) =>
-    g.items.some((item) => (item.end ? path === item.to.replace(/\/+$/, "") : path.startsWith(item.to))),
-  );
+function ownsPath(item: NavItem, pathname: string): boolean {
+  const path = pathname.replace(/\/+$/, "") || HOME;
+  return item.end ? path === item.to : path === item.to || path.startsWith(`${item.to}/`);
 }
+
+// The nav group that owns a path.
+function groupForPath(pathname: string): NavGroup | undefined {
+  return NAV_GROUPS.find((g) => g.items.some((item) => ownsPath(item, pathname)));
+}
+
+// Cells touch the lines around them, so the focus ring is drawn inside them.
+const CELL_FOCUS = "focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-500";
+const CELL = `flex h-14 w-14 shrink-0 items-center justify-center border-l border-line text-fg-muted transition-colors hover:bg-hover hover:text-fg active:bg-subtle ${CELL_FOCUS}`;
+const DOCK_CELL = `flex min-w-0 flex-col items-center gap-1 border-t-2 px-0.5 py-2 text-[10.5px] tracking-[-0.3px] active:bg-subtle ${CELL_FOCUS}`;
+const dockTone = (active: boolean) => (active ? "border-link font-semibold text-fg" : "border-transparent text-fg-muted");
 
 function Brand() {
   const { branding } = useBranding();
@@ -98,100 +111,133 @@ function Brand() {
     <img src={branding.logo_url} alt={name} className="h-7 max-w-[150px] object-contain object-left" />
   ) : (
     <>
-      <BrandMark />
-      <span className="truncate text-[14px] font-semibold tracking-[-0.01em] text-fg">{name}</span>
+      <TkLogo size={32} className="text-fg" />
+      <span className="tk-display truncate text-[15px] text-fg sm:text-[17px]">{name}</span>
     </>
   );
 }
 
-function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
-  const navId = useId();
+/** A page's place under its heading, drawn as a branch of a directory tree. */
+function Branch({ last }: { last: boolean }) {
   return (
-    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-line bg-surface">
-      <Link
-        to={portal("/")}
-        onClick={onNavigate}
-        className="flex h-14 shrink-0 items-center gap-2.5 border-b border-line px-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-500"
-      >
-        <Brand />
-        <span className="ml-auto rounded-md border border-line bg-subtle px-1.5 py-px text-[11px] font-medium text-fg-muted">Portal</span>
-      </Link>
-      <nav aria-label="Portal" className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-4 pt-2">
-        {NAV_GROUPS.map((group, gi) => (
-          <div key={gi} data-tone={group.tone} className={gi > 0 ? "mt-4" : undefined}>
-            {group.heading && (
-              <h2 id={`${navId}-g${gi}`} className="px-2.5 pb-1.5 text-[11.5px] font-medium text-fg-faint">
-                {group.heading}
-              </h2>
-            )}
-            <ul className="space-y-px" aria-labelledby={group.heading ? `${navId}-g${gi}` : undefined}>
-              {group.items.map((item) => (
-                <li key={item.to}>
-                  <NavLink
-                    to={item.to}
-                    end={item.end}
-                    onClick={onNavigate}
-                    className={({ isActive }) =>
-                      cn(
-                        "group flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors [@media(pointer:coarse)]:h-10 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500",
-                        isActive ? "bg-tone-soft text-fg" : "text-fg-muted hover:bg-hover hover:text-fg",
-                      )
-                    }
-                  >
-                    {({ isActive }) => (
-                      <>
-                        <item.icon
-                          className={cn("h-4 w-4 shrink-0 transition-colors", isActive ? "text-tone" : "text-fg-faint group-hover:text-tone")}
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{item.label}</span>
-                      </>
-                    )}
-                  </NavLink>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </nav>
-    </aside>
+    <span aria-hidden="true" className="relative w-5 shrink-0 self-stretch text-line-strong">
+      <span className={`absolute left-1 top-0 border-l border-current ${last ? "h-1/2" : "h-full"}`} />
+      <span className="absolute left-1 top-1/2 w-2.5 border-t border-current" />
+    </span>
   );
 }
 
-function NotificationsPanel({ items }: { items: LandingNotification[] }) {
-  const list = items.slice(0, MAX_NOTIFICATIONS);
+// Short screens get tighter rows, so the menu fits without a scrollbar. Touch
+// screens keep their 44px.
+const SHORT_ROW = "[@media(max-height:46rem)_and_(pointer:fine)]:h-8 [@media(max-height:46rem)_and_(pointer:fine)]:min-h-8";
+
+// As tall as the announcements beside it, so one line runs under both.
+const TICKER_ROW = "h-11";
+
+/** Every page, grouped by product. */
+function PortalNav({ onNavigate }: { onNavigate?: () => void }) {
+  const navId = useId();
   return (
-    <div className="absolute right-0 top-full z-40 mt-2 w-[min(340px,calc(100vw-32px))] overflow-hidden rounded-2xl border border-line bg-surface shadow-[var(--shadow-pop)]">
-      <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
-        <p className="text-[13px] font-semibold text-fg">Notifications</p>
-        <span className="rounded-md bg-subtle px-1.5 py-px text-[11.5px] font-medium tabular-nums text-fg-muted">{list.length}</span>
-      </div>
-      <div className="max-h-[min(400px,60dvh)] overflow-y-auto p-1">
-        {list.length === 0 ? (
-          <p className="px-3 py-8 text-center text-[12.5px] text-fg-muted">No notifications yet.</p>
-        ) : (
-          <ul className="divide-y divide-line">
-            {list.map((item) => (
-              <li key={item.id} className="flex items-start gap-2.5 px-3 py-2.5">
-                <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent-500" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <p className="truncate text-[13px] font-medium text-fg">{item.title}</p>
-                    {item.tag && (
-                      <span className="shrink-0 rounded-md border border-accent-500/20 bg-accent-500/10 px-1.5 py-px text-[11px] font-medium text-link">
-                        {item.tag}
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-0.5 text-[12px] leading-relaxed text-fg-muted">{item.body}</p>
-                </div>
+    <nav aria-label="Portal" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      {NAV_GROUPS.map((group, gi) => (
+        <div key={gi} className="border-b border-line">
+          {/* A filled band in the text font, so it does not pass for a page. */}
+          {group.heading && (
+            <div id={`${navId}-g${gi}`} className={`flex h-9 items-center gap-2 border-b border-line bg-subtle px-4 lg:px-6 ${SHORT_ROW}`}>
+              <span className="font-mono text-[13px] text-link" aria-hidden="true">$</span>
+              <span className="text-[13px] font-semibold text-fg">{group.heading}</span>
+            </div>
+          )}
+          <ul aria-labelledby={group.heading ? `${navId}-g${gi}` : undefined}>
+            {group.items.map((item, i) => (
+              <li key={item.to}>
+                <NavLink
+                  to={item.to}
+                  end={item.end}
+                  onClick={onNavigate}
+                  className={({ isActive }) =>
+                    `flex items-center px-4 font-mono text-[13px] transition-colors lg:px-6 ${
+                      group.heading ? `min-h-10 [@media(pointer:coarse)]:min-h-11 ${SHORT_ROW}` : TICKER_ROW
+                    } ${CELL_FOCUS} ${
+                      isActive ? "bg-fg font-semibold text-canvas" : "text-fg-muted hover:bg-hover hover:text-fg active:bg-subtle"
+                    }`
+                  }
+                >
+                  {group.heading && <Branch last={i === group.items.length - 1} />}
+                  <span className="truncate">{item.label}</span>
+                </NavLink>
               </li>
             ))}
           </ul>
-        )}
-      </div>
-    </div>
+        </div>
+      ))}
+    </nav>
+  );
+}
+
+/** Label and amount joined by dots, like TkFacts. `problem` replaces the amount. */
+function BalanceRow({ to, label, amount, problem, onNavigate }: {
+  to: string;
+  label: string;
+  amount: string;
+  problem?: string;
+  onNavigate?: () => void;
+}) {
+  return (
+    <Link
+      to={to}
+      onClick={onNavigate}
+      className={`flex h-11 items-center gap-2 border-t border-line px-4 transition-colors hover:bg-hover active:bg-subtle lg:px-6 [@media(max-height:46rem)_and_(pointer:fine)]:h-9 ${CELL_FOCUS}`}
+    >
+      <span className="shrink-0 text-[13px] text-fg-muted">{label}</span>
+      <span className="mt-2 min-w-2 flex-1 border-b border-dotted border-line-strong" aria-hidden="true" />
+      <span className={`truncate text-[15px] font-semibold tabular-nums ${problem ? "text-bad" : "text-fg"}`}>
+        {problem ?? amount}
+      </span>
+    </Link>
+  );
+}
+
+/**
+ * What is left to spend, at the foot of the menu. It reads the same queries as
+ * the Dashboard, Topup and Token Package pages, so opening one of them or a
+ * payment updates it too. It does not poll: the token status is costly to
+ * compute. A key with no USD limit has no PAYG row, and a user without an
+ * active package has no token row.
+ */
+function Balances({ hasKey, onNavigate }: { hasKey: boolean; onNavigate?: () => void }) {
+  const options = { retry: false, enabled: hasKey };
+  const payg = useQuery({ queryKey: ["portal-topups"], queryFn: fetchPortalTopups, ...options });
+  const token = useQuery({ queryKey: TOKEN_STATUS_QK, queryFn: getPortalTokenStatus, ...options });
+
+  const balance = payg.data?.balance;
+  const showPayg = hasKey && (payg.data ? !!balance && balance.limit_usd > 0 : true);
+  const left = balance?.usd_remaining ?? 0;
+  const pack = token.data?.active ? token.data : null;
+  const tokensLeft = pack ? Math.max(0, pack.limit_tokens - pack.used_tokens) : 0;
+  if (!showPayg && !pack) return null;
+
+  return (
+    <section aria-label="Balance" className="shrink-0">
+      {showPayg && (
+        <BalanceRow
+          to={portal("/topup")}
+          label="PAYG credit"
+          amount={payg.data ? formatCostUSD(left) : "…"}
+          problem={payg.data ? (left <= 0 ? "Used up" : undefined) : payg.isError ? "Not available" : undefined}
+          onNavigate={onNavigate}
+        />
+      )}
+      {pack && (
+        <BalanceRow
+          to={portal("/token")}
+          label="Tokens left"
+          amount={formatTokens(tokensLeft)}
+          problem={pack.disabled ? "Disabled" : tokensLeft === 0 ? "Used up" : undefined}
+          onNavigate={onNavigate}
+        />
+      )}
+    </section>
   );
 }
 
@@ -209,9 +255,9 @@ function AccountMenu({ email, onLogout }: { email?: string; onLogout: () => void
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label="Account and theme"
-        className="flex h-8 w-8 items-center justify-center rounded-full border border-line bg-subtle text-[12px] font-semibold text-fg transition-colors hover:border-line-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
+        className={`${CELL} w-(--tk-end)!`}
       >
-        <span aria-hidden="true">{initial}</span>
+        <span className="font-mono text-[13px] font-semibold text-fg" aria-hidden="true">[{initial}]</span>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
         <DropdownMenuLabel>
@@ -242,35 +288,15 @@ export function PortalLayoutPage() {
   const location = useLocation();
   const { branding } = useBranding();
   const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLButtonElement>(null);
   const [notifOpen, setNotifOpen] = useState(false);
 
   // Same cached query PortalRoot already resolved; read here for the email.
   const status = useQuery({ queryKey: ["portal-status"], queryFn: fetchPortalStatus, retry: false });
 
-  const notif = useQuery({
-    queryKey: ["public-notifications"],
-    queryFn: fetchPublicNotifications,
-    staleTime: 5 * 60 * 1000,
-  });
-  const notifCount = notif.data?.length ?? 0;
   const title = TITLES[location.pathname.replace(/\/+$/, "") || "/portal"] ?? "Portal";
   const group = groupForPath(location.pathname);
   const section = group?.product ? group.heading : undefined;
-  const tone = group?.tone ?? "blue";
-
-  useEffect(() => {
-    if (!notifOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setNotifOpen(false); };
-    const onDown = (e: MouseEvent) => {
-      if (!(e.target as Element | null)?.closest?.("[data-portal-notif]")) setNotifOpen(false);
-    };
-    document.addEventListener("keydown", onKey);
-    document.addEventListener("mousedown", onDown);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.removeEventListener("mousedown", onDown);
-    };
-  }, [notifOpen]);
 
   useEffect(() => {
     document.title = `${branding.name || "KeiRouter"} - ${section ? `${section} ${title}` : title}`;
@@ -285,97 +311,124 @@ export function PortalLayoutPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A link opens its page at the top; Back and Forward keep their position.
+  const navigation = useNavigationType();
+  useLayoutEffect(() => {
+    if (navigation !== "POP") window.scrollTo(0, 0);
+    // Only when the page changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.pathname]);
+
+  const inDock = DOCK.some((item) => ownsPath(item, location.pathname));
+
   const handleLogout = async () => {
     await portalLogout();
     window.location.href = "/portal";
   };
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-canvas text-fg">
-      <div className="hidden lg:flex">
-        <Sidebar />
-      </div>
-
-      <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent id={MOBILE_NAV_ID} side="left" className="w-60 lg:hidden" aria-describedby={undefined}>
-          <SheetTitle className="sr-only">Navigation</SheetTitle>
-          <SheetClose
-            aria-label="Close navigation"
-            className="absolute right-2 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-lg text-fg-muted hover:bg-hover hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </SheetClose>
-          <Sidebar onNavigate={() => setOpen(false)} />
-        </SheetContent>
-      </Sheet>
-
-      <div className="flex min-w-0 flex-1 flex-col">
+    <div className="tk-portal flex min-h-dvh flex-col bg-canvas text-fg">
+      <header className="sticky top-0 z-30 shrink-0 bg-canvas pt-[env(safe-area-inset-top)]">
         {status.data?.email === PORTAL_DEV_EMAIL && (
-          <div
-            className="shrink-0 border-b border-warn/25 bg-warn/12 px-4 py-1 text-center text-[12px] font-medium text-warn sm:px-6 lg:px-8"
-          >
+          <p className="tk-dev-note truncate bg-warn/12 px-4 text-center text-[12px] font-medium text-warn">
             Development sign-in. Not for production.
-          </div>
+          </p>
         )}
-        <header className="flex h-[calc(3.5rem+env(safe-area-inset-top))] shrink-0 items-center gap-2 border-b border-line bg-surface px-4 pt-[env(safe-area-inset-top)] sm:gap-3 sm:px-6 lg:px-8">
-          <button
-            type="button"
-            onClick={() => setOpen(true)}
-            aria-label="Open navigation"
-            aria-expanded={open}
-            aria-controls={MOBILE_NAV_ID}
-            className="-ml-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-hover hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 lg:hidden"
-          >
-            <Menu className="h-[18px] w-[18px]" aria-hidden="true" />
-          </button>
-          <Link to={portal("/")} className="flex min-w-0 items-center gap-2 rounded-lg sm:hidden">
+        <div className="relative flex border-b border-line">
+          <Link to={HOME} className={`flex h-14 min-w-0 flex-1 items-center gap-2.5 px-4 lg:w-(--tk-rail) lg:flex-none lg:px-6 ${CELL_FOCUS}`}>
             <Brand />
           </Link>
-          <nav aria-label="Breadcrumb" className="hidden min-w-0 items-center gap-1.5 text-[13px] sm:flex">
-            <span className="text-fg-muted">Portal</span>
-            <span className="text-fg-faint" aria-hidden="true">/</span>
-            {section && (
-              <>
-                <span className="shrink-0 text-fg-muted">{section}</span>
-                <span className="text-fg-faint" aria-hidden="true">/</span>
-              </>
-            )}
-            <span className="truncate font-medium text-fg" aria-current="page">{title}</span>
-          </nav>
-
-          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <div className="hidden min-w-0 flex-1 items-center justify-between gap-6 border-l border-line px-6 lg:flex">
+            <nav aria-label="Breadcrumb" className="flex shrink-0 items-center gap-2 font-mono text-[13px] text-fg-muted">
+              <span aria-hidden="true">$</span>
+              {section && (
+                <>
+                  <span>{section}</span>
+                  <span aria-hidden="true">/</span>
+                </>
+              )}
+              <span className="text-fg" aria-current="page">{title}</span>
+            </nav>
             {status.data?.email && (
-              <span className="mr-1 hidden max-w-[220px] truncate text-[12.5px] text-fg-muted md:inline">{status.data.email}</span>
+              <span className="min-w-0 truncate text-[13px] text-fg-muted">{status.data.email}</span>
             )}
-            <div className="relative" data-portal-notif>
-              <button
-                type="button"
-                onClick={() => setNotifOpen((v) => !v)}
-                aria-haspopup="dialog"
-                aria-expanded={notifOpen}
-                aria-label="Notifications"
-                title="Notifications"
-                className="relative flex h-9 w-9 items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-hover hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
-              >
-                <Bell className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                {notifCount > 0 && (
-                  <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-bad px-1 text-[9.5px] font-semibold text-white">
-                    {notifCount > 9 ? "9+" : notifCount}
-                  </span>
-                )}
-              </button>
-              {notifOpen && <NotificationsPanel items={notif.data ?? []} />}
-            </div>
-            <AccountMenu email={status.data?.email} onLogout={handleLogout} />
           </div>
-        </header>
+          <AccountMenu email={status.data?.email} onLogout={handleLogout} />
+        </div>
+      </header>
 
-        <main data-tone={tone} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          <div className="mx-auto w-full max-w-[1200px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-            <Outlet />
+      <div className="grid flex-1 lg:grid-cols-[var(--tk-rail)_minmax(0,1fr)]">
+        <div className="sticky top-(--tk-header) hidden h-[calc(100dvh-var(--tk-header))] flex-col self-start lg:flex">
+          <PortalNav />
+          <Balances hasKey={!!status.data?.has_key} />
+        </div>
+        <div className="min-w-0 pb-[calc(72px+env(safe-area-inset-bottom))] lg:border-l lg:border-line lg:pb-0">
+          {/* Beside the menu, not over it, so the menu keeps its height. */}
+          <div className="sticky top-(--tk-header) z-20 bg-canvas">
+            <NotificationTicker
+              label="Announcements"
+              closeLabel="Close announcements"
+              framed={false}
+              onOpen={() => setNotifOpen(true)}
+            />
+            <div className="relative">
+              <NotificationPopup title="Announcements" open={notifOpen} onClose={() => setNotifOpen(false)} />
+            </div>
           </div>
-        </main>
+          <main>
+            <Outlet />
+          </main>
+        </div>
       </div>
+
+      <nav
+        aria-label="Main pages"
+        className="fixed inset-x-0 bottom-0 z-30 grid auto-cols-fr grid-flow-col border-t border-line bg-canvas pb-[env(safe-area-inset-bottom)] lg:hidden"
+      >
+        {DOCK.map((item) => (
+          <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => `${DOCK_CELL} ${dockTone(isActive)}`}>
+            <item.icon className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+            {item.label}
+          </NavLink>
+        ))}
+        {/* Marked while the current page is one of those it holds. */}
+        <button
+          ref={menuRef}
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          className={`${DOCK_CELL} ${dockTone(!inDock)}`}
+        >
+          <Menu className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+          Menu
+        </button>
+      </nav>
+
+      <Sheet open={open} onOpenChange={setOpen}>
+        <SheetContent
+          side="left"
+          className="w-72 border-line bg-canvas lg:hidden"
+          aria-describedby={undefined}
+          // There is no SheetTrigger for Radix to give the focus back to.
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            menuRef.current?.focus({ preventScroll: true });
+          }}
+        >
+          <SheetTitle className="sr-only">Navigation</SheetTitle>
+          <div className="flex shrink-0 border-b border-line">
+            <div className="flex h-14 min-w-0 flex-1 items-center gap-2.5 px-4">
+              <Brand />
+            </div>
+            <SheetClose aria-label="Close navigation" className={CELL}>
+              <X className="h-4 w-4" aria-hidden="true" />
+            </SheetClose>
+          </div>
+          <PortalNav onNavigate={() => setOpen(false)} />
+          <Balances hasKey={!!status.data?.has_key} onNavigate={() => setOpen(false)} />
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }

@@ -1,0 +1,478 @@
+@import "@fontsource-variable/hanken-grotesk";
+@import "@fontsource/commit-mono/400.css";
+@import "@fontsource/commit-mono/600.css";
+
+/*
+  Style of the public pages and the customer portal. useTkScope puts .tk-root
+  on <body> while one of them is mounted; the dashboard never has the class.
+
+  Public pages carry their own light/dark switch on .landing-root, so colours
+  are declared there a second time. The body. prefix outranks the
+  .landing-root[data-theme="dark"] rule in index.css.
+*/
+
+/* Text clears 4.5:1 and input borders 3:1 on all four surfaces, per theme. */
+body.tk-root,
+body.tk-root .landing-root {
+  --tk-paper: #f5f3ec;
+  --tk-raised: #faf9f4;
+  --tk-sunken: #eeebe1;
+  --tk-hover: #e8e4d8;
+  --tk-ink: #1a1915;
+  --tk-muted: #5f5c53;
+  --tk-faint: #66635a;
+  --tk-rule: #d8d4c8;
+  --tk-rule-strong: #b9b4a5;
+  --tk-input: #85816f;
+  --tk-accent: var(--color-accent-600);
+}
+
+.dark body.tk-root,
+body.tk-root .landing-root[data-theme="dark"] {
+  --tk-paper: #0f0f0e;
+  --tk-raised: #151513;
+  --tk-sunken: #1b1b19;
+  --tk-hover: #22221f;
+  --tk-ink: #ecebe5;
+  --tk-muted: #a19e94;
+  --tk-faint: #918e84;
+  --tk-rule: #2c2b28;
+  --tk-rule-strong: #45433e;
+  --tk-input: #75726a;
+  --tk-accent: var(--color-accent-300);
+}
+
+body.tk-root {
+  /* Sans for reading; mono for what is technical: labels, nav, IDs, prices,
+     code. Commit Mono lacks one box-drawing glyph; the system mono fills it. */
+  --tk-sans: "Hanken Grotesk Variable", "Hanken Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --tk-mono: "Commit Mono", ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
+
+  --font-sans: var(--tk-sans);
+  --font-mono: var(--tk-mono);
+  /* Tailwind resolves this on :root, so <code> and <pre> need it again here. */
+  --default-mono-font-family: var(--tk-mono);
+
+  --radius-xs: 0;
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --radius-3xl: 0;
+  --radius-4xl: 0;
+  --radius-card: 0;
+  --shadow-card: none;
+
+  --bg: var(--tk-paper);
+  --bg-elevated: var(--tk-raised);
+  --bg-subtle: var(--tk-sunken);
+  --bg-hover: var(--tk-hover);
+  --border: var(--tk-rule);
+  --border-strong: var(--tk-rule-strong);
+  --border-input: var(--tk-input);
+  --text: var(--tk-ink);
+  --text-muted: var(--tk-muted);
+  --text-faint: var(--tk-faint);
+  --primary: var(--tk-ink);
+  --primary-fg: var(--tk-paper);
+  --track: var(--tk-rule);
+  --link: var(--tk-accent);
+  --code-bg: var(--tk-raised);
+  --code-fg: var(--tk-ink);
+
+  min-height: 100dvh;
+}
+
+body.tk-root .landing-root {
+  font-feature-settings: normal;
+
+  --bg: var(--tk-paper);
+  --paper: var(--tk-raised);
+  --soft: var(--tk-sunken);
+  --ink: var(--tk-ink);
+  --muted: var(--tk-muted);
+  --line: var(--tk-rule);
+  --line-strong: var(--tk-rule-strong);
+  --green: var(--tk-accent);
+  --action: var(--color-accent-600);
+  --action-fg: #ffffff;
+  --nav-surface: var(--tk-paper);
+}
+
+body.tk-root .skeleton {
+  border-radius: 0;
+}
+
+/* Headings and large numbers. */
+body.tk-root .tk-display {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+/* Short screens get a shorter hero. --below is the header, the title row, the
+   first price on /token-pack and, under 1024px, the bottom dock. */
+.tk-hero {
+  --below: 540px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  container-type: inline-size;
+  height: clamp(240px, 100svh - var(--below), clamp(420px, 40vw, 460px));
+  background: var(--tk-paper);
+}
+
+@media (min-width: 64rem) {
+  .tk-hero {
+    --below: 360px;
+  }
+}
+
+/* An ascii-things scene sizes itself to its canvas and uses its font. */
+.tk-scene-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  font-family: var(--tk-mono);
+}
+
+/* Some scenes shade their background. The contrast pushes the shading past
+   the paper's colour, so blending drops it and no box shows around the
+   letters. It also fades the dog scene's own labels ("TEST 04"). */
+.tk-hero .tk-scene-canvas {
+  filter: contrast(1.15);
+  mix-blend-mode: lighten;
+}
+
+[data-theme="light"] .tk-hero .tk-scene-canvas {
+  mix-blend-mode: darken;
+}
+
+/* A scene always drawn on black; light paper gets it inverted. */
+.tk-hero[data-on-black] .tk-scene-canvas {
+  filter: grayscale(1) contrast(1.25) brightness(3);
+}
+
+[data-theme="light"] .tk-hero[data-on-black] .tk-scene-canvas {
+  filter: grayscale(1) contrast(1.25) brightness(3) invert(1);
+}
+
+/* The scene passes behind the letters; pointers go through to it. Commit Mono
+   is 0.6em wide. Twice that as line height makes a 1:2 cell. --cols columns
+   take --share of the hero. Letters are the same size in every hero: that of
+   TOKENIZER (87 columns), or on phones of TOKEN (53), where a word wider than
+   that (--width) gets smaller letters. */
+.tk-letters {
+  --cols: max(53, var(--width));
+  --share: 72cqw;
+  position: relative;
+  box-sizing: content-box;
+  padding: 2cqw 2.5cqw;
+  overflow: hidden;
+  background: var(--tk-paper);
+  color: var(--tk-ink);
+  font-family: var(--tk-mono);
+  font-size: calc(var(--share) / (var(--cols) * 0.6));
+  line-height: 1.2;
+  user-select: none;
+  pointer-events: none;
+}
+
+@media (min-width: 40rem) {
+  .tk-letters {
+    --cols: 87;
+    --share: 62cqw;
+  }
+}
+
+/* index.css pads every `main > div` on phones; these pages pad their own. */
+@media (max-width: 639px) {
+  body.tk-root :is(.landing-root, .tk-portal) main > div {
+    padding: revert-layer;
+  }
+}
+
+/* One accent instead of the dashboard's colour per menu section. */
+body.tk-root,
+body.tk-root [data-tone] {
+  --tone-fg: var(--tk-accent);
+  --tone-soft: color-mix(in srgb, var(--tone-fg) 12%, var(--tk-raised));
+  --tone-ring: color-mix(in srgb, var(--tone-fg) 28%, transparent);
+}
+
+/* The shared controls are compact; a finger needs 44px. */
+@media (pointer: coarse) {
+  body.tk-root :is(button, select, [role="radio"], [role="tab"]):not([role="switch"], [role="checkbox"]),
+  body.tk-root input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]) {
+    min-height: 44px;
+  }
+
+  body.tk-root button:not([role="switch"], [role="checkbox"]):has(> svg:only-child) {
+    min-width: 44px;
+  }
+}
+
+/* The frame of the public pages and the portal's sign-in page: every part
+   shares its side lines. The signed-in portal fills the screen. */
+.tk-frame {
+  width: 100%;
+  max-width: 1100px;
+  margin-inline: auto;
+}
+
+@media (min-width: 1148px) {
+  .tk-frame {
+    border-inline: 1px solid var(--tk-rule);
+  }
+}
+
+/* --tk-rail: width of the left column, the same in every row so its line runs
+   straight down the page. The line is the left border of what follows it.
+   --tk-header: the sticky header's height, for whatever sticks or scrolls to
+   below it: the nav row, plus the announcement row while there is one. */
+.landing-root,
+.tk-portal {
+  --tk-rail: 230px;
+  --tk-header: 57px;
+}
+
+/* --tk-end: width of the header's last cell and of the announcements' close
+   button under it, so their lines meet. */
+.landing-root {
+  --tk-end: 96px;
+}
+
+@media (min-width: 40rem) {
+  .landing-root {
+    --tk-end: 112px;
+  }
+}
+
+.tk-portal {
+  --tk-header: calc(57px + env(safe-area-inset-top));
+  --tk-end: 56px;
+}
+
+/* The public pages' names for these colours, for the announcements. */
+.tk-portal {
+  --paper: var(--tk-raised);
+  --soft: var(--tk-sunken);
+  --ink: var(--tk-ink);
+  --muted: var(--tk-muted);
+  --line: var(--tk-rule);
+  --line-strong: var(--tk-rule-strong);
+  --green: var(--tk-accent);
+  --tag-bg: var(--color-accent-50);
+  --tag-ink: var(--color-accent-700);
+}
+
+.dark .tk-portal {
+  --tag-bg: color-mix(in srgb, var(--color-accent-500) 16%, transparent);
+  --tag-ink: var(--color-accent-200);
+}
+
+/* The note over the header while signed in for development. */
+.tk-dev-note {
+  height: 26px;
+  line-height: 26px;
+}
+
+.tk-portal:has(.tk-dev-note) {
+  --tk-header: calc(83px + env(safe-area-inset-top));
+}
+
+.landing-root:has(.tk-ticker-row) {
+  --tk-header: 102px;
+}
+
+.tk-ticker-row {
+  height: 45px;
+  border-top: 1px solid var(--tk-rule);
+}
+
+/* In the portal it hangs under the header, which has its own bottom line. */
+.tk-portal .tk-ticker-row {
+  border-top-width: 0;
+  border-bottom: 1px solid var(--tk-rule);
+}
+
+/* Running text. NotificationTicker sets --run, the width of one copy, and
+   --seconds, the time it takes to pass. */
+.tk-ticker {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tk-ticker-track {
+  display: flex;
+  width: max-content;
+  animation: tk-ticker var(--seconds) linear infinite;
+}
+
+.tk-ticker:hover .tk-ticker-track {
+  animation-play-state: paused;
+}
+
+/* Only for the keyboard: a mouse press must not move the item under it. */
+.tk-ticker:has(:focus-visible) .tk-ticker-track {
+  animation: none;
+}
+
+@keyframes tk-ticker {
+  to {
+    transform: translateX(calc(-1 * var(--run)));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tk-ticker {
+    overflow-x: auto;
+  }
+
+  .tk-ticker-track {
+    animation: none;
+  }
+
+  .tk-ticker-track [data-copy] {
+    display: none;
+  }
+}
+
+/* A full-width rule across the frame. */
+.tk-row {
+  border-top: 1px solid var(--tk-rule);
+}
+
+/* A portal page: full-width rows, with one line between them and no boxes
+   around them. .tk-split puts panels side by side in a row. */
+.tk-page {
+  --bg-elevated: var(--tk-paper);
+  border-bottom: 1px solid var(--tk-rule);
+}
+
+.tk-page > *,
+.tk-split > * {
+  border: 0 solid var(--tk-rule);
+}
+
+.tk-page > * + * {
+  border-top-width: 1px;
+}
+
+.tk-split {
+  display: grid;
+  gap: 1px;
+  background: var(--tk-rule);
+}
+
+/* PanelCard and the shared figures, which admin pages use as they are. */
+.tk-page .tk-panel-head {
+  border-bottom-width: 0;
+  padding: 24px 16px 16px;
+}
+
+.tk-page .tk-panel-head h2 {
+  font-size: 18px;
+}
+
+.tk-page .tk-panel-head p {
+  max-width: 48rem;
+  font-size: 13px;
+  text-wrap: pretty;
+}
+
+.tk-page > dl > div {
+  padding-block: 20px;
+}
+
+@media (min-width: 64rem) {
+  .tk-page .tk-panel-head,
+  .tk-page > dl > div {
+    padding-inline: 24px;
+  }
+}
+
+/* Chart colours, told apart by colour-blind readers and 3:1 on the paper. */
+.tk-page {
+  --tk-chart-1: var(--color-chart-1);
+  --tk-chart-2: #c2611f;
+}
+
+.dark .tk-page {
+  --tk-chart-2: #ea7a3a;
+}
+
+/* A new chart is drawn once from left to right, as its days run. */
+@media (prefers-reduced-motion: no-preference) {
+  .tk-chart-draw {
+    animation: tk-chart-draw 0.5s ease-out;
+  }
+}
+
+@keyframes tk-chart-draw {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
+/* A field drawn as a prompt ("$ cari ___"): in focus, its line thickens and
+   its label lights up, in place of a box around it. Unlayered, so it also
+   beats the global focus outline in index.css. */
+.tk-prompt-field {
+  border-bottom: 1px solid var(--tk-input);
+  transition: border-color 120ms, box-shadow 120ms;
+}
+
+.tk-prompt:hover .tk-prompt-field {
+  border-bottom-color: var(--tk-muted);
+}
+
+.tk-prompt-field:focus,
+.tk-prompt-field:focus-visible {
+  outline: none;
+}
+
+.tk-prompt:focus-within .tk-prompt-field {
+  border-bottom-color: var(--tk-accent);
+  box-shadow: 0 1px 0 var(--tk-accent);
+}
+
+.tk-prompt:focus-within > p {
+  color: var(--tk-accent);
+}
+
+/* What is chosen is inverted, like the current page in the menu. */
+.tk-page [role="radiogroup"] {
+  padding: 0;
+}
+
+.tk-page [role="radio"] {
+  font-family: var(--tk-mono);
+}
+
+.tk-page [role="radio"][aria-checked="true"] {
+  background: var(--tk-ink);
+  color: var(--tk-paper);
+}
+
+/* Keyboard focus and scrolling stay clear of the portal's sticky header, the
+   announcements under it and the phone menu. */
+html:has(.tk-portal) {
+  scroll-padding-block: calc(118px + env(safe-area-inset-top)) calc(80px + env(safe-area-inset-bottom));
+}
+
+html:has(.tk-dev-note) {
+  scroll-padding-top: calc(144px + env(safe-area-inset-top));
+}
+
+@media (max-width: 639px) {
+  body.tk-root [data-toast-region] {
+    bottom: calc(80px + env(safe-area-inset-bottom));
+  }
+}

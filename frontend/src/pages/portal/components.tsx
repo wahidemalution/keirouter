@@ -1,20 +1,22 @@
 import { createContext, useContext, useId, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { NavLink } from "react-router-dom";
 import {
-  Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
-  CartesianGrid, PieChart, Pie, Cell, ComposedChart, Line, Area,
-} from "recharts";
-import {
-  AlertTriangle, ArrowDownRight, ArrowUpRight, DollarSign, Layers,
-  TrendingUp, Coins, Trophy, Infinity as InfinityIcon, Clock,
-  Copy, Check, Activity, KeyRound, Gauge, type LucideIcon,
+  AlertTriangle, ArrowDownRight, ArrowUpRight, Copy, Check,
+  type LucideIcon,
 } from "lucide-react";
 import {
-  Button, Badge, Input, SegmentedControl, IconTile, Kpi, KpiGrid,
+  Button, Badge, ErrorBanner, Input, SegmentedControl, Kpi, KpiGrid,
   SectionTitle as DsSectionTitle, TablePagination, useClientPagination,
 } from "../../components/ui";
+import { AsciiAreaChart, AsciiBar, AsciiPieChart, AsciiSparkline, type ChartSeries } from "../../components/tk/AsciiCharts";
+import { TkLabel } from "../../components/tk/TkLabel";
+import { TkSpinner } from "../../components/tk/TkSpinner";
 import { claimPortalKey, type KeyUsageData, type PortalRecentRequest } from "../../lib/api";
-import { formatCostUSD, formatSpendUSD } from "../../lib/format";
+import { formatCostUSD, formatShareLeft } from "../../lib/format";
+import { portal } from "../../lib/portalRoutes";
+import { vendorOf } from "../../lib/modelVendor";
+import { fillDays } from "../../lib/tk/asciiCharts";
 
 // Token-package usage is not priced in USD for the customer, so the shared
 // report sections drop every cost value, column and chart series when false.
@@ -22,32 +24,139 @@ const ShowCostContext = createContext(true);
 export const ShowCostProvider = ShowCostContext.Provider;
 const useShowCost = () => useContext(ShowCostContext);
 
-// ─── Layout primitives (mirror the dashboard's page header and panel card) ──
+// ─── Layout primitives ─────────────────────────────────────────────────────
 
+/** Padding of a panel body that does not meet the lines around it. */
+export const BODY = "px-4 pb-6 lg:px-6";
+/** A form with its order summary at the right (below it on smaller screens). */
+export const ORDER = "grid grid-cols-1 border-t border-line lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_380px]";
+export const SUMMARY = "flex min-w-0 flex-col border-t border-line px-4 py-6 lg:border-l lg:border-t-0 lg:px-6";
+export const TEXT_LINK =
+  "font-medium text-link underline-offset-4 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500";
+
+/** A page's headline figures, for Kpi's valueClassName. */
+export const FIGURE = "tk-display text-[24px]!";
+
+/** A page's main button, as large as the public pages' buttons. */
+export const CTA = "min-h-11 px-5 text-[14px] font-semibold";
+
+/** The first row of a portal page, like the public pages' title row. */
 export function PageHeader({
-  title, subtitle, icon, action,
+  title, subtitle, action,
 }: {
   title: string;
   subtitle?: ReactNode;
-  icon?: LucideIcon;
   action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-      <div className="flex min-w-0 items-center gap-3">
-        {icon && <IconTile icon={icon} size="lg" />}
-        <div className="min-w-0">
-          <h1 className="truncate text-[22px] font-semibold tracking-[-0.015em] text-fg">{title}</h1>
-          {subtitle && <p className="mt-0.5 text-[13px] text-fg-muted">{subtitle}</p>}
-        </div>
+    <div className="flex flex-col gap-5 px-4 py-6 sm:flex-row sm:items-center sm:justify-between sm:gap-8 lg:px-6 lg:py-8">
+      <div className="min-w-0 max-w-2xl">
+        <h1 className="tk-display text-[26px] leading-tight text-fg lg:text-[30px]">{title}</h1>
+        {subtitle && <p className="mt-2 text-pretty text-[14px] leading-relaxed text-fg-muted [overflow-wrap:anywhere]">{subtitle}</p>}
       </div>
-      {action && <div className="flex flex-wrap items-center gap-2">{action}</div>}
+      {action && <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div>}
     </div>
   );
 }
 
-// PanelCard is the dashboard's bordered section: a header row with a tone
-// icon and title, then the body (rows, a table or a chart).
+/** A state with nothing to show: what is missing and what to do about it. */
+export function Empty({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
+  return (
+    <div className="px-4 py-6 lg:px-6">
+      <p className="text-[15px] font-semibold text-fg">{title}</p>
+      {hint && <p className="mt-1.5 max-w-xl text-[14px] leading-relaxed text-fg-muted">{hint}</p>}
+      {action && <div className="mt-5 flex">{action}</div>}
+    </div>
+  );
+}
+
+/** A failed load as a row of a page or as a panel's body. */
+export function LoadError({ message, action }: { message: string; action?: ReactNode }) {
+  return (
+    <div className="px-4 py-6 lg:px-6">
+      <ErrorBanner message={message} action={action} />
+    </div>
+  );
+}
+
+const NOTICE_TONE = {
+  ok: { row: "bg-ok/10", icon: "text-ok" },
+  warn: { row: "bg-warn/10", icon: "text-warn" },
+  neutral: { row: "bg-subtle", icon: "text-fg-muted" },
+};
+
+/** One full-width row of news, such as the result of a payment. */
+export function Notice({ tone, icon: Icon, children }: { tone: keyof typeof NOTICE_TONE; icon: LucideIcon; children: ReactNode }) {
+  return (
+    <div role="status" className={`flex items-start gap-3 px-4 py-4 lg:px-6 ${NOTICE_TONE[tone].row}`}>
+      <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${NOTICE_TONE[tone].icon}`} strokeWidth={1.75} aria-hidden="true" />
+      <p className="text-[14px] leading-relaxed text-fg">{children}</p>
+    </div>
+  );
+}
+
+// The focus look is in styles/tk.css (.tk-prompt).
+const PROMPT = "tk-prompt flex min-h-14 items-center gap-3 px-4 lg:px-6";
+const PROMPT_FIELD = "tk-prompt-field h-11 min-w-0 flex-1 bg-transparent text-[16px] text-fg placeholder:text-fg-muted lg:text-[14px]";
+
+/** A filter drawn like a prompt ("$ provider ..."), as on the public /model page. */
+export function PromptSelect({ label, value, onChange, children }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  children: ReactNode;
+}) {
+  return (
+    <label className={PROMPT}>
+      <TkLabel>{label}</TkLabel>
+      <select value={value} onChange={(e) => onChange(e.target.value)} className={`${PROMPT_FIELD} bg-surface`}>
+        {children}
+      </select>
+    </label>
+  );
+}
+
+export function PromptSearch({ label, value, onChange, placeholder }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+}) {
+  return (
+    <label className={PROMPT}>
+      <TkLabel>{label}</TkLabel>
+      <input type="search" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} className={PROMPT_FIELD} />
+    </label>
+  );
+}
+
+/** One choice in a list or grid of cells, marked the way a terminal would. */
+export function ChoiceCell({ selected, onSelect, className = "", children }: {
+  selected: boolean;
+  onSelect: () => void;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onSelect}
+      className={`flex min-w-0 items-start gap-3 px-4 py-4 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-500 lg:px-6 ${
+        selected ? "bg-subtle" : "bg-surface hover:bg-hover active:bg-subtle"
+      } ${className}`}
+    >
+      <span className={`whitespace-pre font-mono text-[14px] leading-5 ${selected ? "text-link" : "text-fg-muted"}`} aria-hidden="true">
+        {selected ? "[x]" : "[ ]"}
+      </span>
+      {children}
+    </button>
+  );
+}
+
+// PanelCard is a titled section: a header row, then the body (rows, a table
+// or a chart). Portal pages draw it as a ruled row (.tk-page in styles/tk.css).
+// The admin key page uses it as a card, so the classes here are the card's.
 export function PanelCard({
   icon, title, subtitle, count, action, children, footer, className = "",
 }: {
@@ -63,12 +172,12 @@ export function PanelCard({
   const headingId = useId();
   return (
     <section aria-labelledby={headingId} className={`overflow-hidden rounded-2xl border border-line bg-surface shadow-[var(--shadow-card)] ${className}`}>
-      <div className="border-b border-line px-4 py-3 sm:px-5">
+      <div className="tk-panel-head border-b border-line px-4 py-3 sm:px-5">
         <DsSectionTitle
           icon={icon}
           id={headingId}
           title={
-            <span className="inline-flex items-center gap-2">
+            <span className="tk-display inline-flex items-center gap-2">
               {title}
               {count != null && (
                 <span className="rounded-md bg-subtle px-1.5 py-px text-[11.5px] font-medium tabular-nums text-fg-muted">{count}</span>
@@ -85,18 +194,6 @@ export function PanelCard({
   );
 }
 
-// PanelRow is one label/description-left, value-right line inside a panel.
-export function PanelRow({ label, hint, children }: { label: ReactNode; hint?: ReactNode; children?: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-5">
-      <div className="min-w-0">
-        <div className="text-[13px] font-medium text-fg">{label}</div>
-        {hint && <div className="mt-0.5 text-[12px] text-fg-muted">{hint}</div>}
-      </div>
-      {children != null && <div className="min-w-0 text-[13px] text-fg sm:text-right">{children}</div>}
-    </div>
-  );
-}
 
 // IdField shows a monospace identifier with copy (and optional extra) controls.
 export function IdField({ value, children }: { value: string; children?: ReactNode }) {
@@ -105,6 +202,84 @@ export function IdField({ value, children }: { value: string; children?: ReactNo
       <code className="min-w-0 flex-1 break-all py-1 font-mono text-[13px] text-fg">{value}</code>
       {children}
       <CopyButton value={value} />
+    </div>
+  );
+}
+
+const LOW_PCT = 20;
+
+/** How much is left of a balance: tokens of a package, or PAYG credit. */
+export function LeftBar({ label, left, total, format }: {
+  label: string;
+  left: number;
+  total: number;
+  format: (n: number) => string;
+}) {
+  const pct = Math.min(100, (Math.max(0, left) / total) * 100);
+  const share = formatShareLeft(left, total);
+  const amounts = `${format(Math.max(0, left))} of ${format(total)}`;
+  const color = left <= 0 ? "text-bad" : pct <= LOW_PCT ? "text-warn" : "text-link";
+  return (
+    <div className="mt-3">
+      <div
+        role="progressbar"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.floor(pct)}
+        aria-valuetext={`${share}, ${amounts}`}
+      >
+        <AsciiBar pct={pct} color={color} className="text-[14px]!" />
+      </div>
+      <p className="mt-2 flex justify-between gap-3 font-mono text-[13px] tabular-nums text-fg-muted" aria-hidden="true">
+        <span><span className="font-semibold text-fg">{share}</span> left</span>
+        <span>{amounts}</span>
+      </p>
+    </div>
+  );
+}
+
+/** Pages that share one menu entry, as tabs under the page title. */
+export function SectionTabs({ label, tabs }: { label: string; tabs: { to: string; label: string }[] }) {
+  return (
+    // Part of the title row (no line above); the current tab is underlined on
+    // the line below it.
+    <nav aria-label={label} className="-mt-2 flex gap-6 overflow-x-auto border-t-0! px-4 lg:-mt-4 lg:px-6">
+      {tabs.map((tab) => (
+        <NavLink
+          key={tab.to}
+          to={tab.to}
+          end
+          className={({ isActive }) =>
+            `flex min-h-11 shrink-0 items-center border-b-2 text-[14px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-500 ${
+              isActive ? "border-[var(--tk-ink)] font-semibold text-fg" : "border-transparent text-fg-muted hover:border-line-strong hover:text-fg"
+            }`
+          }
+        >
+          {tab.label}
+        </NavLink>
+      ))}
+    </nav>
+  );
+}
+
+/** Prices and Settings, the two pages under Models. */
+export function ModelTabs() {
+  return (
+    <SectionTabs
+      label="Models"
+      tabs={[
+        { to: portal("/models"), label: "Prices" },
+        { to: portal("/models/settings"), label: "Settings" },
+      ]}
+    />
+  );
+}
+
+export function Spinner({ label = "Loading" }: { label?: string }) {
+  return (
+    <div className="flex justify-center py-10 text-fg-muted">
+      <TkSpinner label={label} />
     </div>
   );
 }
@@ -123,18 +298,14 @@ export function RevealPanel({
   doneLabel?: string;
 }) {
   return (
-    <div className="mx-auto w-full max-w-lg rounded-2xl border border-line bg-surface shadow-[var(--shadow-card)]">
-      <div className="flex items-center gap-3 border-b border-line px-5 py-4">
-        <IconTile icon={KeyRound} size="md" />
-        <h1 className="text-[15px] font-semibold text-fg">Your API key is ready</h1>
-      </div>
-      <div className="space-y-4 p-5">
-        <p className="text-[13px] text-fg-muted">
-          Copy this key now and store it securely. For your protection it is shown
-          only once and cannot be retrieved later.
-        </p>
+    <div className="tk-page">
+      <PageHeader
+        title="Your API key is ready"
+        subtitle="Copy this key now and store it securely. For your protection it is shown only once and cannot be retrieved later."
+      />
+      <div className="space-y-4 px-4 py-6 lg:px-6">
         <IdField value={value} />
-        <Button onClick={onDone} className="w-full">{doneLabel}</Button>
+        <Button onClick={onDone} className={CTA}>{doneLabel}</Button>
       </div>
     </div>
   );
@@ -192,7 +363,6 @@ export function ClaimForm({
 
 // SetupCard is the onboarding surface for a signed-in user without a binding.
 export function SetupCard({
-  email,
   provisioning,
   description = "Generate an API key on your plan and start monitoring your usage.",
   claimLabel,
@@ -201,7 +371,6 @@ export function SetupCard({
   creating,
   createError,
 }: {
-  email?: string;
   provisioning: boolean;
   description?: string;
   claimLabel?: string;
@@ -211,48 +380,33 @@ export function SetupCard({
   createError: string;
 }) {
   return (
-    <div className="mx-auto w-full max-w-lg rounded-2xl border border-line bg-surface shadow-[var(--shadow-card)]">
-      <div className="flex items-center gap-3 border-b border-line px-5 py-4">
-        <IconTile icon={KeyRound} size="md" />
-        <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold text-fg">Set up your API key</h2>
-          {email && (
-            <p className="mt-0.5 truncate text-[12.5px] text-fg-muted">
-              Signed in as <span className="font-medium text-fg">{email}</span>
-            </p>
-          )}
-        </div>
-      </div>
-
-      <div className="space-y-4 p-5">
+    <PanelCard title="Set up your API key">
+      <div className={`space-y-4 ${BODY}`}>
         {provisioning ? (
           <>
-            <p className="text-[13px] text-fg-muted">{description}</p>
+            <p className="text-[14px] text-fg-muted">{description}</p>
             {createError && <p role="alert" className="text-[12.5px] text-bad">{createError}</p>}
-            <Button onClick={onCreate} disabled={creating} className="w-full">
+            <Button onClick={onCreate} disabled={creating} className={CTA}>
               {creating ? "Creating…" : "Create API key"}
             </Button>
           </>
         ) : (
-          <p className="text-[13px] text-fg-muted">
+          <p className="text-[14px] text-fg-muted">
             Automatic key provisioning is disabled. Contact an administrator to set up your key.
           </p>
         )}
       </div>
 
-      <div className="border-t border-line bg-subtle/60 p-5">
+      <div className="border-t border-line px-4 py-6 lg:px-6">
         <ClaimForm label={claimLabel} submitLabel={claimSubmitLabel} />
       </div>
-    </div>
+    </PanelCard>
   );
 }
 
-// Chart palette pulled from the design-system CSS variables so the portal
-// matches the admin dashboard in both light and dark themes.
-export const C_INPUT = "var(--color-chart-1)";
-export const C_OUTPUT = "var(--color-chart-2)";
-export const C_COST = "var(--color-chart-3)";
-export const C_REQ = "var(--color-chart-5)";
+// Set per theme in styles/tk.css. A chart with one series uses the first.
+const C_INPUT = "var(--tk-chart-1)";
+const C_OUTPUT = "var(--tk-chart-2)";
 
 export const DATE_RANGES = [
   { value: 7, label: "7D" },
@@ -274,130 +428,133 @@ export function DateFilter({ days, onChange }: { days: number; onChange: (v: num
 }
 
 // ─── Overview: KPI strip + limits ──────────────────────────────────────────
-export function OverviewSection({ d }: { d: KeyUsageData }) {
-  const daily = d.daily ?? [];
-  const t = useMemo(() => aggregate(daily), [daily]);
+
+/** A headline figure over its daily trend. */
+function Trended({ value, trend }: { value: string; trend: number[] }) {
+  return (
+    <>
+      {value}
+      {trend.some((v) => v > 0) && (
+        <AsciiSparkline values={trend} className="mt-2 block text-[14px] font-normal leading-none tracking-normal text-link" />
+      )}
+    </>
+  );
+}
+
+export function OverviewSection({ d, days }: { d: KeyUsageData; days: number }) {
+  // The filled window is for the sparklines only. Totals come from the days
+  // the server returned, so a skewed browser clock cannot drop one.
+  const daily = useMemo(() => fillDays(d.daily ?? [], days, Date.now(), emptyDay), [d.daily, days]);
+  const t = useMemo(() => aggregate(d.daily ?? []), [d.daily]);
   const totalTokens = t.prompt + t.completion;
   const inputPct = totalTokens ? Math.round((t.prompt / totalTokens) * 100) : 0;
-  const activeDays = daily.filter((x) => x.requests > 0).length;
+  const activeDays = (d.daily ?? []).filter((x) => x.requests > 0).length;
   const avgPerReq = t.requests ? Math.round(totalTokens / t.requests) : 0;
-  const budgets = d.budgets ?? [];
+  // A lone all-time USD limit is the PAYG credit, already shown above this
+  // section. With several limits the credit panel shows only the first, so
+  // every one is listed.
+  const allBudgets = d.budgets ?? [];
+  const onlyCredit = allBudgets.length === 1 && allBudgets[0].period === "total" && !(allBudgets[0].limit_tokens > 0);
+  const budgets = onlyCredit ? [] : allBudgets;
   const showCost = useShowCost();
+  const monthCost = formatCostUSD(d.current_period.cost_usd ?? 0);
 
   return (
-    <div className="space-y-6">
+    <>
       <KpiGrid cols={showCost ? 4 : 3} label="Period summary">
         <Kpi
-          icon={Activity}
-          tone="blue"
           label="Requests"
-          value={formatNumber(t.requests)}
-          hint={`${avgPerReq ? formatTokens(avgPerReq) : 0} tokens / req`}
-          trend={daily.map((x) => x.requests)}
+          valueClassName={FIGURE}
+          value={<Trended value={formatNumber(t.requests)} trend={daily.map((x) => x.requests)} />}
+          hint={`${avgPerReq ? formatTokens(avgPerReq) : 0} tokens / req · ${activeDays} active day${activeDays === 1 ? "" : "s"}`}
         />
         {showCost && (
           <Kpi
-            icon={DollarSign}
-            tone="orange"
             label="Total cost"
-            value={formatCostUSD(t.cost)}
-            hint={activeDays ? `~${formatCostUSD(t.cost / activeDays)} / day` : "no spend yet"}
-            trend={daily.map((x) => x.cost_usd ?? 0)}
+            valueClassName={FIGURE}
+            value={<Trended value={formatCostUSD(t.cost)} trend={daily.map((x) => x.cost_usd ?? 0)} />}
+            hint={`${activeDays ? `~${formatCostUSD(t.cost / activeDays)} / day` : "no spend yet"} · ${monthCost} this month`}
           />
         )}
         <Kpi
-          icon={ArrowDownRight}
-          tone="violet"
           label="Input tokens"
-          value={formatTokens(t.prompt)}
+          valueClassName={FIGURE}
+          value={<Trended value={formatTokens(t.prompt)} trend={daily.map((x) => x.prompt_tokens)} />}
           hint={`${inputPct}% of tokens`}
-          trend={daily.map((x) => x.prompt_tokens)}
         />
         <Kpi
-          icon={ArrowUpRight}
-          tone="teal"
           label="Output tokens"
-          value={formatTokens(t.completion)}
-          hint={`${100 - inputPct}% of tokens`}
-          trend={daily.map((x) => x.completion_tokens)}
+          valueClassName={FIGURE}
+          value={<Trended value={formatTokens(t.completion)} trend={daily.map((x) => x.completion_tokens)} />}
+          hint={`${totalTokens ? 100 - inputPct : 0}% of tokens`}
         />
       </KpiGrid>
 
-      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-5">
+      {budgets.length > 0 && (
         <PanelCard
-          icon={Gauge}
-          title="Allocations"
-          className="lg:col-span-3"
+          title="Limits"
           action={
-            budgets.length > 0 ? (
-              <Badge tone={budgets.some((b) => b.alert) ? "danger" : "neutral"}>
-                {budgets.length} limit{budgets.length === 1 ? "" : "s"}
-              </Badge>
-            ) : undefined
+            <Badge tone={budgets.some((b) => b.alert) ? "danger" : "neutral"}>
+              {budgets.length} limit{budgets.length === 1 ? "" : "s"}
+            </Badge>
           }
         >
-          {budgets.length > 0 ? (
-            <div className="divide-y divide-line">
-              {budgets.map((b, i) => (
-                <div key={i} className="space-y-4 px-4 py-4 sm:px-5">
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-[13px] font-medium text-fg">
-                      {b.period === "total" ? "All-time" : b.period.charAt(0).toUpperCase() + b.period.slice(1)} limit
-                    </p>
-                    {b.alert && (
-                      <Badge tone="danger">
-                        <span className="inline-flex items-center gap-1"><AlertTriangle className="h-3 w-3" aria-hidden="true" /> Exceeded</span>
-                      </Badge>
-                    )}
-                  </div>
-                  {b.limit_tokens > 0 && (
-                    <BudgetProgress label="Tokens" used={b.tokens_used} limit={b.limit_tokens} pct={b.tokens_pct_used} alert={b.alert} remaining={b.tokens_remaining} format={formatTokens} />
-                  )}
-                  {showCost && b.limit_usd > 0 && (
-                    <BudgetProgress label="Spend" used={b.spent_usd} limit={b.limit_usd} pct={b.usd_pct_used} alert={b.alert} remaining={b.usd_remaining} format={formatSpendUSD} />
+          <div className="divide-y divide-line border-t border-line">
+            {budgets.map((b, i) => (
+              <div key={i} className="space-y-4 px-4 py-4 lg:px-6">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-[13px] font-medium text-fg">
+                    {b.period === "total" ? "All-time" : b.period.charAt(0).toUpperCase() + b.period.slice(1)} limit
+                  </p>
+                  {b.alert && (
+                    <Badge tone="danger">
+                      <span className="inline-flex items-center gap-1"><AlertTriangle className="h-3 w-3" aria-hidden="true" /> Exceeded</span>
+                    </Badge>
                   )}
                 </div>
-              ))}
-            </div>
-          ) : (
-            <div className="flex items-center gap-3 px-4 py-4 sm:px-5">
-              <IconTile icon={InfinityIcon} size="md" tone="ok" />
-              <div>
-                <p className="text-[13px] font-medium text-fg">Unrestricted</p>
-                <p className="mt-0.5 text-[12px] text-fg-muted">This key has no configured budget limits and can be used indefinitely.</p>
+                {b.limit_tokens > 0 && (
+                  <BudgetProgress label="Tokens" used={b.tokens_used} limit={b.limit_tokens} pct={b.tokens_pct_used} alert={b.alert} remaining={b.tokens_remaining} format={formatTokens} />
+                )}
+                {showCost && b.limit_usd > 0 && (
+                  <BudgetProgress label="Spend" used={b.spent_usd} limit={b.limit_usd} pct={b.usd_pct_used} alert={b.alert} remaining={b.usd_remaining} format={formatCostUSD} />
+                )}
               </div>
-            </div>
-          )}
-        </PanelCard>
-
-        <PanelCard icon={Clock} title="Period summary" className="lg:col-span-2">
-          <div className="divide-y divide-line">
-            <PanelRow label="Active days" hint="Days with at least one request">
-              <span className="tabular-nums">{activeDays}</span>
-            </PanelRow>
-            {showCost && (
-              <PanelRow label="This month so far" hint={`${formatNumber(d.current_period.total_requests)} requests`}>
-                <span className="font-semibold tabular-nums">{formatCostUSD(d.current_period.cost_usd ?? 0)}</span>
-              </PanelRow>
-            )}
-            <PanelRow label="Total tokens" hint={`${formatTokens(t.prompt)} in · ${formatTokens(t.completion)} out`}>
-              <span className="tabular-nums">{formatTokens(totalTokens)}</span>
-            </PanelRow>
+            ))}
           </div>
         </PanelCard>
-      </div>
-    </div>
+      )}
+    </>
   );
 }
 
 // ─── Usage trend chart with metric toggle ─────────────────────────────────
 export type Metric = "tokens" | "requests" | "cost";
 
+const METRIC_LABEL: Record<Metric, string> = { tokens: "Tokens", requests: "Requests", cost: "Cost" };
+const METRIC_FORMAT: Record<Metric, (value: number) => string> = {
+  tokens: formatTokens,
+  requests: formatNumber,
+  cost: formatCostUSD,
+};
+
+const emptyDay = (date: string) => ({ date, requests: 0, prompt_tokens: 0, completion_tokens: 0, cost_usd: 0 });
+
 export function TrendSection({ daily, days }: { daily: NonNullable<KeyUsageData["daily"]>; days: number }) {
   const [metric, setMetric] = useState<Metric>("tokens");
-  const chartData = useMemo(() => daily.map((dp) => ({ ...dp, label: dp.date.slice(5) })), [daily]);
   const t = useMemo(() => aggregate(daily), [daily]);
   const showCost = useShowCost();
+  const { labels, series } = useMemo(() => {
+    const all = fillDays(daily, days, Date.now(), emptyDay);
+    const bySeries: Record<Metric, ChartSeries[]> = {
+      tokens: [
+        { label: "Input", data: all.map((d) => d.prompt_tokens), color: C_INPUT },
+        { label: "Output", data: all.map((d) => d.completion_tokens), color: C_OUTPUT },
+      ],
+      requests: [{ label: "Requests", data: all.map((d) => d.requests), color: C_INPUT }],
+      cost: [{ label: "Cost", data: all.map((d) => d.cost_usd ?? 0), color: C_INPUT }],
+    };
+    return { labels: all.map((d) => d.date.slice(5)), series: bySeries[metric] };
+  }, [daily, days, metric]);
 
   const headline =
     metric === "tokens" ? formatTokens(t.prompt + t.completion) + " tokens"
@@ -406,7 +563,6 @@ export function TrendSection({ daily, days }: { daily: NonNullable<KeyUsageData[
 
   return (
     <PanelCard
-      icon={TrendingUp}
       title="Usage trend"
       action={
         <SegmentedControl<Metric>
@@ -421,105 +577,64 @@ export function TrendSection({ daily, days }: { daily: NonNullable<KeyUsageData[
         />
       }
     >
-      <div className="p-4 sm:p-5">
-        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="text-[12px] text-fg-muted">{days}-day total</p>
-            <p className="mt-0.5 text-[20px] font-semibold tabular-nums tracking-[-0.01em] text-fg">{headline}</p>
-          </div>
-          <div className="flex items-center gap-4 text-[12px]">
-            {metric === "tokens" && (<><LegendDot color={C_INPUT} label="Input" /><LegendDot color={C_OUTPUT} label="Output" /><LegendDot color={C_REQ} label="Requests" /></>)}
-            {metric === "requests" && (<><LegendDot color={C_REQ} label="Requests" />{showCost && <LegendDot color={C_COST} label="Cost" />}</>)}
-            {metric === "cost" && (<><LegendDot color={C_COST} label="Cost" /><LegendDot color={C_REQ} label="Requests" /></>)}
-          </div>
+      <div className={BODY}>
+        <div className="mb-5">
+          <p className="text-[12px] text-fg-muted">{days}-day total</p>
+          <p className="mt-0.5 tk-display text-[22px] tabular-nums text-fg">{headline}</p>
         </div>
-
-        <div className="h-[260px] w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            {metric === "requests" ? (
-              <ComposedChart data={chartData} margin={{ top: 10, right: 8, left: -18, bottom: 0 }}>
-                <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 3" />
-                <XAxis dataKey="label" tick={axisTick} tickLine={false} axisLine={false} dy={10} minTickGap={24} />
-                <YAxis yAxisId="left" tick={axisTick} tickLine={false} axisLine={false} tickFormatter={formatNumber} width={56} />
-                {showCost && <YAxis yAxisId="right" orientation="right" tick={axisTick} tickLine={false} axisLine={false} tickFormatter={(v) => `$${v}`} width={52} />}
-                <Tooltip cursor={{ fill: "var(--bg-subtle)", opacity: 0.6 }} content={<ChartTooltip metric={metric} />} />
-                <Bar yAxisId="left" dataKey="requests" fill={C_REQ} fillOpacity={0.85} radius={[3, 3, 0, 0]} maxBarSize={32} name="Requests" />
-                {showCost && <Line yAxisId="right" type="monotone" dataKey="cost_usd" stroke={C_COST} strokeWidth={2} dot={false} name="Cost" />}
-              </ComposedChart>
-            ) : metric === "cost" && showCost ? (
-              <ComposedChart data={chartData} margin={{ top: 10, right: 8, left: -8, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="costFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor={C_COST} stopOpacity={0.25} />
-                    <stop offset="95%" stopColor={C_COST} stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 3" />
-                <XAxis dataKey="label" tick={axisTick} tickLine={false} axisLine={false} dy={10} minTickGap={24} />
-                <YAxis yAxisId="left" tick={axisTick} tickLine={false} axisLine={false} tickFormatter={(v) => `$${v}`} width={56} />
-                <YAxis yAxisId="right" orientation="right" tick={axisTick} tickLine={false} axisLine={false} tickFormatter={formatNumber} width={52} />
-                <Tooltip content={<ChartTooltip metric={metric} />} />
-                <Area yAxisId="left" type="monotone" dataKey="cost_usd" stroke={C_COST} strokeWidth={2} fill="url(#costFill)" name="Cost" />
-                <Line yAxisId="right" type="monotone" dataKey="requests" stroke={C_REQ} strokeWidth={1.75} strokeDasharray="4 3" dot={false} name="Requests" />
-              </ComposedChart>
-            ) : (
-              <ComposedChart data={chartData} margin={{ top: 10, right: 8, left: -18, bottom: 0 }}>
-                <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 3" />
-                <XAxis dataKey="label" tick={axisTick} tickLine={false} axisLine={false} dy={10} minTickGap={24} />
-                <YAxis yAxisId="left" tick={axisTick} tickLine={false} axisLine={false} tickFormatter={formatTokens} width={56} />
-                <YAxis yAxisId="right" orientation="right" tick={axisTick} tickLine={false} axisLine={false} tickFormatter={formatNumber} width={52} />
-                <Tooltip cursor={{ fill: "var(--bg-subtle)", opacity: 0.6 }} content={<ChartTooltip metric={metric} />} />
-                <Bar yAxisId="left" dataKey="prompt_tokens" stackId="tok" fill={C_INPUT} fillOpacity={0.9} radius={[0, 0, 0, 0]} maxBarSize={32} name="Input" />
-                <Bar yAxisId="left" dataKey="completion_tokens" stackId="tok" fill={C_OUTPUT} fillOpacity={0.9} radius={[3, 3, 0, 0]} maxBarSize={32} name="Output" />
-                <Line yAxisId="right" type="monotone" dataKey="requests" stroke={C_REQ} strokeWidth={2} dot={false} name="Requests" />
-              </ComposedChart>
-            )}
-          </ResponsiveContainer>
-        </div>
+        {/* The key draws the chart again for another metric or range. */}
+        <AsciiAreaChart
+          key={`${metric}-${days}`}
+          label={`${METRIC_LABEL[metric]} per day, last ${days} days`}
+          labels={labels}
+          series={series}
+          format={METRIC_FORMAT[metric]}
+        />
       </div>
     </PanelCard>
   );
 }
 
 // Dashboard table chrome, shared by every portal table.
-export const THEAD = "border-b border-line bg-subtle text-[12px] text-fg-muted";
-export const TH = "px-4 py-2.5 font-medium whitespace-nowrap";
-export const TD = "px-4 py-2.5";
+// Its first and last columns line up with the titles around it.
+const EDGES = "px-4 lg:first:pl-6 lg:last:pr-6";
+export const THEAD = "border-y border-line text-[12px] text-fg-muted";
+export const TH = `${EDGES} py-2.5 font-medium whitespace-nowrap`;
+export const TD = `${EDGES} py-3`;
 
 // ─── Recent Requests table ─────────────────────────────────────────────────
-export function RecentRequestsSection({ recent, days: _days }: { recent: PortalRecentRequest[]; days: number }) {
+export function RecentRequestsSection({ recent, showProvider = true }: {
+  recent: PortalRecentRequest[];
+  /** False hides who served each request; icons then show the model's maker. */
+  showProvider?: boolean;
+}) {
   const { page, pages, paged, setPage, total } = useClientPagination(recent, 15);
   const showCost = useShowCost();
 
   return (
     <PanelCard
-      icon={Clock}
       title="Request log"
       count={recent.length}
       footer={
-        pages > 1 ? (
-          <div className="border-t border-line px-4 py-2.5 sm:px-5">
-            <TablePagination page={page} pages={pages} total={total} onPage={setPage} label="Request log pages" />
-          </div>
-        ) : undefined
+        <TablePagination page={page} pages={pages} total={total} onPage={setPage} label="Request log pages" />
       }
     >
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[860px] text-[13px]">
+        <table className={`w-full text-[13px] ${showProvider ? "min-w-[860px]" : "min-w-[640px]"}`}>
           <thead className={THEAD}>
             <tr>
               <th scope="col" className={`${TH} text-left`}>Model</th>
               <th scope="col" className={`${TH} text-right`}>
                 <span className="inline-flex items-center justify-end gap-1">
-                  <ArrowDownRight className="h-3 w-3 text-[var(--color-chart-1)]" aria-hidden="true" /> In
+                  <ArrowDownRight className="h-3 w-3 text-[var(--tk-chart-1)]" aria-hidden="true" /> In
                 </span>
               </th>
               <th scope="col" className={`${TH} text-right`}>
                 <span className="inline-flex items-center justify-end gap-1">
-                  <ArrowUpRight className="h-3 w-3 text-[var(--color-chart-2)]" aria-hidden="true" /> Out
+                  <ArrowUpRight className="h-3 w-3 text-[var(--tk-chart-2)]" aria-hidden="true" /> Out
                 </span>
               </th>
-              <th scope="col" className={`${TH} text-left`}>Provider</th>
+              {showProvider && <th scope="col" className={`${TH} text-left`}>Provider</th>}
               {showCost && <th scope="col" className={`${TH} text-right`}>Cost</th>}
               {showCost && <th scope="col" className={`${TH} text-right`}>Discount</th>}
               <th scope="col" className={`${TH} text-right`}>Latency</th>
@@ -532,7 +647,7 @@ export function RecentRequestsSection({ recent, days: _days }: { recent: PortalR
                 <tr key={r.id} className="transition-colors hover:bg-hover">
                   <td className={TD}>
                     <div className="flex items-center gap-2.5">
-                      <ProviderIcon provider={r.provider} className="h-7 w-7" />
+                      <ProviderIcon provider={showProvider ? r.provider : vendorOf({ name: r.model }).id} className="h-7 w-7" />
                       <span className="truncate font-mono text-[12.5px] text-fg">{r.model}</span>
                     </div>
                   </td>
@@ -544,9 +659,11 @@ export function RecentRequestsSection({ recent, days: _days }: { recent: PortalR
                       <td className={`${TD} text-right font-mono text-[12.5px] tabular-nums text-fg`}>{formatTokens(r.completion_tokens)}</td>
                     </>
                   )}
-                  <td className={`${TD} max-w-48 truncate text-fg`} title={r.provider_name || r.provider}>
-                    {r.provider_name || r.provider}
-                  </td>
+                  {showProvider && (
+                    <td className={`${TD} max-w-48 truncate text-fg`} title={r.provider_name || r.provider}>
+                      {r.provider_name || r.provider}
+                    </td>
+                  )}
                   {showCost && <td className={`${TD} text-right tabular-nums text-fg`}>{formatCostUSD(r.cost_usd ?? 0)}</td>}
                   {showCost && (
                   <td className={`${TD} text-right tabular-nums`}>
@@ -564,7 +681,7 @@ export function RecentRequestsSection({ recent, days: _days }: { recent: PortalR
                   </td>
                   )}
                   <td className={`${TD} text-right tabular-nums text-fg-muted`}>
-                    {r.latency_ms > 0 ? `${r.latency_ms}ms` : r.cache_hit ? "cache" : "—"}
+                    {r.latency_ms > 0 ? `${r.latency_ms}ms` : r.cache_hit ? "cache" : "-"}
                   </td>
                   <td className={`${TD} whitespace-nowrap text-right`}>
                     <div className="flex flex-col items-end leading-tight">
@@ -587,55 +704,35 @@ export function InsightsSection({ d }: { d: KeyUsageData }) {
   const daily = d.daily ?? [];
   const t = aggregate(daily);
   const totalTokens = t.prompt + t.completion;
-  const inputPct = totalTokens ? Math.round((t.prompt / totalTokens) * 100) : 0;
   const busiest = daily.reduce<null | NonNullable<KeyUsageData["daily"]>[number]>(
     (max, dp) => (dp.requests > (max?.requests ?? -1) ? dp : max), null,
   );
   const avgPerReq = t.requests ? Math.round(totalTokens / t.requests) : 0;
   const showCost = useShowCost();
   const monthTokens = (d.current_period?.prompt_tokens ?? 0) + (d.current_period?.completion_tokens ?? 0);
-  const pieData = [
-    { name: "Input", value: t.prompt, color: C_INPUT },
-    { name: "Output", value: t.completion, color: C_OUTPUT },
-  ];
+  const composition = useMemo(
+    () => [
+      { label: "Input", value: t.prompt, color: C_INPUT },
+      { label: "Output", value: t.completion, color: C_OUTPUT },
+    ],
+    [t.prompt, t.completion],
+  );
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-      <PanelCard icon={Coins} title="Token composition">
-        <div className="p-4 sm:p-5">
+    <div className="tk-split lg:grid-cols-2">
+      <PanelCard title="Token composition">
+        <div className={BODY}>
           {totalTokens > 0 ? (
-            <div className="flex items-center gap-6">
-              <div className="relative h-[136px] w-[136px] shrink-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie data={pieData} dataKey="value" nameKey="name" innerRadius={48} outerRadius={66} paddingAngle={2} stroke="none">
-                      {pieData.map((entry) => <Cell key={entry.name} fill={entry.color} />)}
-                    </Pie>
-                    <Tooltip content={<ChartTooltip metric="tokens" simple />} />
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="text-[16px] font-semibold tabular-nums text-fg">{formatTokens(totalTokens)}</span>
-                  <span className="text-[11px] text-fg-muted">tokens</span>
-                </div>
-              </div>
-              <div className="flex-1 space-y-4">
-                <CompositionRow color={C_INPUT} label="Input" value={formatTokens(t.prompt)} pct={inputPct} />
-                <CompositionRow color={C_OUTPUT} label="Output" value={formatTokens(t.completion)} pct={100 - inputPct} />
-                <div className="border-t border-line pt-3 text-[12px] text-fg-muted">
-                  Avg <span className="font-medium tabular-nums text-fg">{formatTokens(avgPerReq)}</span> tokens per request
-                </div>
-              </div>
-            </div>
+            <AsciiPieChart label="Token composition" unit="tokens" data={composition} format={formatTokens} />
           ) : (
-            <p className="py-8 text-center text-[13px] text-fg-muted">No token usage recorded yet.</p>
+            <p className="text-[14px] text-fg-muted">No token usage recorded yet.</p>
           )}
         </div>
       </PanelCard>
 
-      <PanelCard icon={Trophy} title="Highlights">
-        <dl className="grid grid-cols-2 gap-px bg-line">
-          <Highlight label="Busiest day" value={busiest && busiest.requests > 0 ? busiest.date.slice(5) : "—"} sub={busiest && busiest.requests > 0 ? `${formatNumber(busiest.requests)} requests` : "no activity"} />
+      <PanelCard title="Highlights">
+        <dl className="grid grid-cols-2 gap-px border-t border-line bg-line">
+          <Highlight label="Busiest day" value={busiest && busiest.requests > 0 ? busiest.date.slice(5) : "-"} sub={busiest && busiest.requests > 0 ? `${formatNumber(busiest.requests)} requests` : "no activity"} />
           <Highlight label="Models used" value={String(d.models?.length ?? 0)} sub="in period" />
           <Highlight label="Avg / request" value={formatTokens(avgPerReq)} sub="tokens" />
           <Highlight
@@ -650,7 +747,11 @@ export function InsightsSection({ d }: { d: KeyUsageData }) {
 }
 
 // ─── Per-model breakdown ──────────────────────────────────────────────────
-export function ModelSection({ models }: { models: NonNullable<KeyUsageData["models"]> }) {
+export function ModelSection({ models, showProvider = true }: {
+  models: NonNullable<KeyUsageData["models"]>;
+  /** False for token packages, whose reports never name the provider. */
+  showProvider?: boolean;
+}) {
   const showCost = useShowCost();
   const sorted = useMemo(() => [...models].sort((a, b) => b.total_requests - a.total_requests), [models]);
   const totals = useMemo(() => sorted.reduce(
@@ -664,7 +765,7 @@ export function ModelSection({ models }: { models: NonNullable<KeyUsageData["mod
   ), [sorted]);
 
   return (
-    <PanelCard icon={Layers} title="Model breakdown" count={sorted.length}>
+    <PanelCard title="Model breakdown" count={sorted.length}>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[720px] text-[13px]">
           <thead className={THEAD}>
@@ -685,7 +786,7 @@ export function ModelSection({ models }: { models: NonNullable<KeyUsageData["mod
                 <tr key={i} className="transition-colors hover:bg-hover">
                   <td className={TD}>
                     <div className="flex items-center gap-2.5">
-                      <ProviderIcon provider={m.provider} className="h-7 w-7" />
+                      {showProvider && <ProviderIcon provider={m.provider} className="h-7 w-7" />}
                       <span className="truncate font-mono text-[12.5px] text-fg">{m.model}</span>
                       {i === 0 && totals.requests > 0 && <Badge tone="accent" title="Most used model">Top</Badge>}
                     </div>
@@ -693,9 +794,7 @@ export function ModelSection({ models }: { models: NonNullable<KeyUsageData["mod
                   <td className={TD}>
                     <div className="flex items-center gap-3">
                       <span className="w-12 font-medium tabular-nums text-fg">{formatNumber(m.total_requests)}</span>
-                      <div className="h-1.5 min-w-[48px] flex-1 overflow-hidden rounded-full bg-subtle">
-                        <div className="h-full rounded-full bg-accent-500" style={{ width: `${Math.max(share, 2)}%` }} />
-                      </div>
+                      <AsciiBar pct={share} className="min-w-[48px] flex-1" />
                       <span className="w-9 text-right text-[12px] tabular-nums text-fg-muted">{share.toFixed(0)}%</span>
                     </div>
                   </td>
@@ -708,7 +807,7 @@ export function ModelSection({ models }: { models: NonNullable<KeyUsageData["mod
             })}
           </tbody>
           {sorted.length > 1 && (
-            <tfoot className="border-t border-line bg-subtle">
+            <tfoot className="border-t border-line">
               <tr>
                 <td className={`${TD} font-medium text-fg`}>Total · {sorted.length} models</td>
                 <td className={`${TD} font-medium tabular-nums text-fg`}>{formatNumber(totals.requests)}</td>
@@ -757,7 +856,7 @@ export function BudgetProgress({ label, used, limit, pct, alert, remaining, form
   if (limit <= 0) return null;
   const safePct = Math.min(Math.max(pct, 0), 100);
   const isWarning = safePct > 80 && !alert;
-  const barColor = alert ? "bg-bad" : isWarning ? "bg-warn" : "bg-accent-500";
+  const barColor = alert ? "text-bad" : isWarning ? "text-warn" : "text-link";
   return (
     <div>
       <div className="mb-1.5 flex items-baseline justify-between gap-3 text-[13px]">
@@ -768,14 +867,13 @@ export function BudgetProgress({ label, used, limit, pct, alert, remaining, form
         </span>
       </div>
       <div
-        className="h-1.5 w-full overflow-hidden rounded-full bg-subtle"
         role="progressbar"
         aria-label={`${label} used`}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(safePct)}
       >
-        <div className={`h-full rounded-full ${barColor} transition-[width] duration-700 ease-out`} style={{ width: `${safePct}%` }} />
+        <AsciiBar pct={safePct} color={barColor} />
       </div>
       <div className="mt-1.5 flex items-center justify-between text-[12px] tabular-nums text-fg-muted">
         <span>{safePct.toFixed(1)}% used</span>
@@ -785,65 +883,12 @@ export function BudgetProgress({ label, used, limit, pct, alert, remaining, form
   );
 }
 
-export function CompositionRow({ color, label, value, pct }: { color: string; label: string; value: string; pct: number }) {
-  return (
-    <div>
-      <div className="mb-1.5 flex items-center justify-between text-[13px]">
-        <span className="flex items-center gap-2 font-medium text-fg">
-          <span className="h-2 w-2 rounded-sm" style={{ background: color }} aria-hidden="true" />
-          {label}
-        </span>
-        <span className="tabular-nums text-fg-muted"><span className="font-medium text-fg">{value}</span> · {pct}%</span>
-      </div>
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
-        <div className="h-full rounded-full" style={{ width: `${pct}%`, background: color }} />
-      </div>
-    </div>
-  );
-}
-
 export function Highlight({ label, value, sub }: { label: string; value: string; sub: string }) {
   return (
-    <div className="bg-surface px-4 py-3.5 sm:px-5">
+    <div className="bg-surface px-4 py-3.5 lg:px-6">
       <dt className="text-[12px] font-medium text-fg-muted">{label}</dt>
-      <dd className="mt-0.5 text-[18px] font-semibold tabular-nums tracking-[-0.01em] text-fg">{value}</dd>
+      <dd className="mt-0.5 tk-display text-[18px] tabular-nums text-fg">{value}</dd>
       <dd className="mt-0.5 text-[12px] text-fg-faint">{sub}</dd>
-    </div>
-  );
-}
-
-export function LegendDot({ color, label }: { color: string; label: string }) {
-  return (
-    <span className="flex items-center gap-1.5 text-fg-muted">
-      <span className="h-2 w-2 rounded-full" style={{ background: color }} aria-hidden="true" />
-      {label}
-    </span>
-  );
-}
-
-const isCostSeries = (key: string) => key === "cost_usd" || key === "Cost";
-
-export function ChartTooltip({ active, payload, label, metric: _metric, simple }: any) {
-  const showCost = useShowCost();
-  if (!active || !payload?.length) return null;
-  const fmtVal = (key: string, v: number) => {
-    if (key === "requests" || key === "Requests") return formatNumber(v);
-    if (key === "cost_usd" || key === "Cost") return formatCostUSD(v);
-    return formatTokens(v);
-  };
-  const nameOf = (key: string) => (key === "prompt_tokens" || key === "Input" ? "Input" : key === "completion_tokens" || key === "Output" ? "Output" : key === "requests" ? "Requests" : key === "cost_usd" ? "Cost" : key);
-  return (
-    <div className="rounded-lg border border-line bg-surface px-3 py-2 shadow-[var(--shadow-pop)]">
-      {!simple && label && <p className="mb-1 text-[12px] text-fg-muted">{label}</p>}
-      <div className="space-y-0.5">
-        {payload.filter((p: any) => showCost || !isCostSeries(p.dataKey ?? p.name)).map((p: any, i: number) => (
-          <div key={i} className="flex items-center gap-2 text-[12.5px]">
-            <span className="h-2 w-2 rounded-full" style={{ background: p.color || p.payload?.color }} />
-            <span className="text-fg-muted">{nameOf(p.name ?? p.dataKey)}</span>
-            <span className="ml-auto pl-3 font-medium tabular-nums text-fg">{fmtVal(p.dataKey ?? p.name, p.value)}</span>
-          </div>
-        ))}
-      </div>
     </div>
   );
 }
@@ -854,7 +899,7 @@ export function ProviderIcon({ provider, className }: { provider: string; classN
   if (errored) {
     return (
       <div className={`flex shrink-0 items-center justify-center rounded-lg border border-line bg-subtle font-mono text-[10.5px] font-medium uppercase text-fg-muted ${sizeClass}`}>
-        {provider ? provider.slice(0, 2) : "—"}
+        {provider ? provider.slice(0, 2) : "-"}
       </div>
     );
   }
@@ -866,8 +911,6 @@ export function ProviderIcon({ provider, className }: { provider: string; classN
 }
 
 // ─── Utilities ────────────────────────────────────────────────────────────
-
-export const axisTick = { fontSize: 11.5, fill: "var(--text-muted)", fontFamily: "var(--font-sans)" } as const;
 
 export function aggregate(daily: NonNullable<KeyUsageData["daily"]>) {
   return daily.reduce(
@@ -903,7 +946,7 @@ export function relativeTime(ts: number): string {
 
 export function relTime(iso: string): string {
   const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return "—";
+  if (Number.isNaN(t)) return "-";
   const diff = Date.now() - t;
   const s = Math.floor(diff / 1000);
   if (s < 60) return `${s}s`;
@@ -916,7 +959,7 @@ export function relTime(iso: string): string {
 
 export function formatDateTime(iso: string): string {
   const t = new Date(iso);
-  if (Number.isNaN(t.getTime())) return "—";
+  if (Number.isNaN(t.getTime())) return "-";
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())} ${pad(t.getHours())}:${pad(t.getMinutes())}`;
 }

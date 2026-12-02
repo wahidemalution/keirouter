@@ -1,6 +1,7 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CreditCard, Receipt, ShoppingCart } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import { AlertTriangle, CreditCard } from "lucide-react";
 import {
   createPortalTokenOrder,
   getPortalTokenPackages,
@@ -10,19 +11,21 @@ import {
   type PortalTokenOrder,
   type TokenPackageOffer,
 } from "../../lib/api";
-import { Badge, Button, EmptyState, ErrorCard, Spinner } from "../../components/ui";
+import { Badge, Button } from "../../components/ui";
 import { TurnstileWidget, useTurnstileSiteKey } from "../../components/TurnstileWidget";
 import { useToast } from "../../components/Toast";
 import { formatTokens } from "../../lib/format";
 import { safeHttpUrl } from "../../lib/safeUrl";
-import { PageHeader, PanelCard, TD, TH, THEAD, formatDateTime } from "./components";
+import {
+  CTA, ChoiceCell, Empty, LoadError, ORDER, PageHeader, PanelCard, SUMMARY, TD, TEXT_LINK, TH, THEAD, formatDateTime, Spinner,
+} from "./components";
 import {
   ORDER_TONE, RequireCreditKey, TOKEN_ORDERS_QK, TOKEN_PACKAGES_QK, TOKEN_STATUS_QK, discountPct, formatIDR, paidAtLabel,
 } from "./tokenPackage";
 
 const TITLE = "Buy Package";
 
-function PackageCard({
+function PackageRow({
   pkg, selected, discount, onSelect,
 }: {
   pkg: TokenPackageOffer;
@@ -32,27 +35,33 @@ function PackageCard({
 }) {
   const isDays = pkg.kind === "days";
   return (
-    <button
-      type="button"
-      aria-pressed={selected}
-      onClick={onSelect}
-      className={`flex min-w-0 flex-col items-start gap-1 rounded-xl border p-4 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 ${
-        selected
-          ? "border-accent-500 bg-accent-500/10 ring-1 ring-inset ring-accent-500"
-          : "border-line bg-surface hover:border-line-strong hover:bg-hover"
-      }`}
-    >
-      <span className="flex w-full flex-wrap items-center gap-2">
-        <span className="text-[14px] font-semibold text-fg">{pkg.name}</span>
-        {pkg.featured && <Badge tone="accent">Recommended</Badge>}
-        {discount > 0 && <Badge tone="success">Save {discount}%</Badge>}
+    <ChoiceCell selected={selected} onSelect={onSelect} className="border-b border-r border-line">
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="flex flex-wrap items-center gap-2">
+          <span className="text-[14px] leading-5 text-fg-muted">{pkg.name}</span>
+          {pkg.featured && <Badge tone="accent">Recommended</Badge>}
+          {discount > 0 && <Badge tone="success">Save {discount}%</Badge>}
+        </span>
+        <span className="tk-display text-[18px] leading-tight tabular-nums text-fg">
+          {isDays ? `+${pkg.days} days` : `${formatTokens(pkg.tokens)} tokens`}
+        </span>
+        {isDays && <span className="text-[12px] text-fg-muted">Extends your current package</span>}
       </span>
-      <span className="text-[22px] font-semibold tabular-nums tracking-[-0.015em] text-fg">
-        {isDays ? `+${pkg.days} days` : `${formatTokens(pkg.tokens)} tokens`}
-      </span>
-      <span className="text-[13px] tabular-nums text-fg-muted">{formatIDR(pkg.price_idr)}</span>
-      {isDays && <span className="text-[12px] text-fg-muted">Extends your current package</span>}
-    </button>
+      <span className="shrink-0 self-center text-[16px] font-semibold tabular-nums text-fg">{formatIDR(pkg.price_idr)}</span>
+    </ChoiceCell>
+  );
+}
+
+/** A titled list of packages to choose from. */
+function PackageGroup({ legend, children }: { legend: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <div role="group" aria-labelledby={id} className="overflow-hidden border-b border-line last:border-b-0">
+      <p id={id} className="border-b border-line px-4 py-2.5 text-[12px] font-medium text-fg-muted lg:px-6">{legend}</p>
+      {/* Each cell draws its own right and bottom line; the outer ones are
+          clipped, so an unfinished last row stays open. */}
+      <div className="-mb-px -mr-px grid grid-cols-1 xl:grid-cols-2">{children}</div>
+    </div>
   );
 }
 
@@ -72,7 +81,10 @@ function TokenBuy() {
   const offers = useQuery({ queryKey: TOKEN_PACKAGES_QK, queryFn: getPortalTokenPackages, retry: false });
   const orders = useQuery({ queryKey: TOKEN_ORDERS_QK, queryFn: listPortalTokenOrders, retry: false });
 
-  const [pickedId, setPickedId] = useState<string | null>(null);
+  // /token-pack links here with the chosen package. An ID that is not for
+  // sale selects nothing.
+  const [params] = useSearchParams();
+  const [pickedId, setPickedId] = useState<string | null>(() => params.get("package"));
   const [noActive, setNoActive] = useState(false);
   const siteKey = useTurnstileSiteKey();
   const [turnstileToken, setTurnstileToken] = useState("");
@@ -140,10 +152,10 @@ function TokenBuy() {
 
   if (tokenStatus.isLoading || offers.isLoading) return <Spinner />;
   if (tokenStatus.isError || !tokenStatus.data) {
-    return <ErrorCard message={tokenStatus.error instanceof Error ? tokenStatus.error.message : "Failed to load token package"} />;
+    return <LoadError message={tokenStatus.error instanceof Error ? tokenStatus.error.message : "Failed to load token package"} />;
   }
   if (offers.isError || !offers.data) {
-    return <ErrorCard message={offers.error instanceof Error ? offers.error.message : "Failed to load packages"} />;
+    return <LoadError message={offers.error instanceof Error ? offers.error.message : "Failed to load packages"} />;
   }
 
   const st = tokenStatus.data;
@@ -154,63 +166,55 @@ function TokenBuy() {
   const picked = [...tokenPkgs, ...daysPkgs].find((p) => p.id === pickedId) ?? null;
 
   return (
-    <div className="space-y-6">
+    <div className="tk-page">
       <PageHeader
-        icon={ShoppingCart}
         title={TITLE}
         subtitle="Tokens go to your token key, separate from your AI PAYG credit."
       />
 
       <PanelCard
-        icon={CreditCard}
         title="Buy tokens"
         subtitle={st.active && !st.disabled ? "Tokens extend the limit. Days packages extend the expiry." : undefined}
       >
         {st.disabled ? (
-          <EmptyState title="Buying is paused while your key is disabled" hint="Once the admin enables the key, you can buy here again." />
+          <Empty title="Buying is paused while your key is disabled" hint="Once the admin enables the key, you can buy here again." />
         ) : tokenPkgs.length === 0 && daysPkgs.length === 0 ? (
           onSale ? (
-            <EmptyState title="No packages for sale" />
+            <Empty title="No packages for sale" />
           ) : (
-            <EmptyState title="Token packages are not available right now" hint="Check back later." />
+            <Empty title="Token packages are not available right now" hint="Check back later." />
           )
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px]">
-            <div className="space-y-5 p-4 sm:p-5">
+          <div className={ORDER}>
+            <div className="min-w-0">
               {noActive && (
-                <p role="alert" className="rounded-lg border border-warn/30 bg-warn/10 px-3 py-2.5 text-[12.5px] text-fg">
+                <p role="alert" className="border-b border-line bg-warn/10 px-4 py-3 text-[13px] text-fg lg:px-6">
                   A days package needs an active token package. Buy a tokens package first.
                 </p>
               )}
               {tokenPkgs.length > 0 && (
-                <fieldset className="space-y-2">
-                  <legend className="mb-2 text-[12.5px] font-medium text-fg">Tokens</legend>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {tokenPkgs.map((p) => (
-                      <PackageCard
-                        key={p.id}
-                        pkg={p}
-                        selected={pickedId === p.id}
-                        discount={discountPct(p, base)}
-                        onSelect={() => setPickedId(p.id)}
-                      />
-                    ))}
-                  </div>
-                </fieldset>
+                <PackageGroup legend="Tokens">
+                  {tokenPkgs.map((p) => (
+                    <PackageRow
+                      key={p.id}
+                      pkg={p}
+                      selected={pickedId === p.id}
+                      discount={discountPct(p, base)}
+                      onSelect={() => setPickedId(p.id)}
+                    />
+                  ))}
+                </PackageGroup>
               )}
               {daysPkgs.length > 0 && (
-                <fieldset className="space-y-2">
-                  <legend className="mb-2 text-[12.5px] font-medium text-fg">Extra days</legend>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {daysPkgs.map((p) => (
-                      <PackageCard key={p.id} pkg={p} selected={pickedId === p.id} discount={0} onSelect={() => setPickedId(p.id)} />
-                    ))}
-                  </div>
-                </fieldset>
+                <PackageGroup legend="Extra days">
+                  {daysPkgs.map((p) => (
+                    <PackageRow key={p.id} pkg={p} selected={pickedId === p.id} discount={0} onSelect={() => setPickedId(p.id)} />
+                  ))}
+                </PackageGroup>
               )}
             </div>
 
-            <div className="flex flex-col border-t border-line bg-subtle p-4 sm:p-5 lg:border-l lg:border-t-0">
+            <div className={SUMMARY}>
               {!onSale && (
                 <p role="status" className="mb-4 rounded-lg border border-line bg-surface px-3 py-2.5 text-[12.5px] text-fg">
                   Payment is not available yet, so packages cannot be bought right now.
@@ -219,14 +223,14 @@ function TokenBuy() {
               <dl className="space-y-3">
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-[13px] text-fg-muted">Package</dt>
-                  <dd className="min-w-0 truncate text-[13px] font-medium text-fg">{picked ? picked.name : "—"}</dd>
+                  <dd className="min-w-0 truncate text-[13px] font-medium text-fg">{picked ? picked.name : "-"}</dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-[13px] text-fg-muted">You pay</dt>
-                  <dd className="text-[18px] font-semibold tabular-nums text-fg">{picked ? formatIDR(picked.price_idr) : "—"}</dd>
+                  <dd className="text-[18px] font-semibold tabular-nums text-fg">{picked ? formatIDR(picked.price_idr) : "-"}</dd>
                 </div>
               </dl>
-              <div className="mt-4 rounded-lg border border-line bg-surface px-3 py-2.5">
+              <div className="mt-5 border-t border-line pt-5">
                 <label htmlFor={termsId} className="flex cursor-pointer items-start gap-2.5 text-[13px] text-fg">
                   <input
                     id={termsId}
@@ -241,7 +245,7 @@ function TokenBuy() {
                   />
                   <span>
                     I have read and agree to the{" "}
-                    <a href="/ketentuan#paket-token" target="_blank" rel="noopener noreferrer" className="font-medium text-link hover:underline">
+                    <a href="/ketentuan#paket-token" target="_blank" rel="noopener noreferrer" className={TEXT_LINK}>
                       Paket Token terms
                     </a>
                     .
@@ -266,7 +270,7 @@ function TokenBuy() {
                 />
               )}
               <Button
-                className="mt-4 w-full"
+                className={`mt-5 w-full ${CTA}`}
                 onClick={() => picked && buy.mutate(picked.id)}
                 disabled={!onSale || !picked || !accepted || buy.isPending || buy.isSuccess || (!!siteKey && !turnstileToken)}
               >
@@ -285,11 +289,11 @@ function TokenBuy() {
 
 function TokenOrdersCard({ isError, orders }: { isError: boolean; orders: PortalTokenOrder[] }) {
   return (
-    <PanelCard icon={Receipt} title="Token orders" count={orders.length}>
+    <PanelCard title="Token orders" count={orders.length}>
       {isError ? (
-        <EmptyState title="Could not load token orders" />
+        <LoadError message="Could not load token orders" />
       ) : orders.length === 0 ? (
-        <EmptyState title="No token orders yet" />
+        <Empty title="No token orders yet" />
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[560px] text-[13px]">
@@ -306,7 +310,7 @@ function TokenOrdersCard({ isError, orders }: { isError: boolean; orders: Portal
               {orders.map((o) => (
                 <tr key={o.id} className="transition-colors hover:bg-hover">
                   <td className={`${TD} whitespace-nowrap tabular-nums text-fg-muted`}>{formatDateTime(o.created_at)}</td>
-                  <td className={`${TD} text-fg`}>{o.package_name || "—"}</td>
+                  <td className={`${TD} text-fg`}>{o.package_name || "-"}</td>
                   <td className={`${TD} text-right tabular-nums text-fg`}>{formatIDR(o.amount_idr)}</td>
                   <td className={TD}><Badge tone={ORDER_TONE[o.status] ?? "neutral"}>{o.status}</Badge></td>
                   <td className={`${TD} whitespace-nowrap tabular-nums text-fg-muted`}>{paidAtLabel(o.paid_at)}</td>

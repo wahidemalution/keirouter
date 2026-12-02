@@ -6,6 +6,8 @@
 
 import { useEffect } from "react";
 import { PublicLayout, TELEGRAM_URL } from "../components/PublicLayout";
+import { TkLabel } from "../components/tk/TkLabel";
+import { TkPageHead } from "../components/tk/TkSection";
 import { HOSTING_EFFECTIVE_DATE, HOSTING_SECTIONS, HOSTING_TERMS_VERSION, type TermsSection } from "./hostingTerms";
 import { TOKEN_EFFECTIVE_DATE, TOKEN_SECTIONS, TOKEN_TERMS_VERSION } from "./tokenTerms";
 
@@ -101,7 +103,9 @@ const SECTIONS: TermsSection[] = [
     body: (
       <>
         <ul className="list-disc space-y-2 pl-5">
-          <li>Saldo dalam rupiah dan diisi melalui portal dengan QRIS, mulai Rp 10.000 hingga Rp 10.000.000 per transaksi.</li>
+          <li>Saldo pay-as-you-go (PAYG) dalam USD.</li>
+          <li>Saldo diisi melalui portal dan dibayar dalam rupiah dengan QRIS, mulai Rp 10.000 hingga Rp 10.000.000 per transaksi.</li>
+          <li>Pembayaran dikonversi ke USD dengan kurs yang dikunci saat tagihan dibuat.</li>
           <li>Tagihan QRIS berlaku 24 jam. Tagihan yang lewat batas waktu batal dengan sendirinya tanpa biaya.</li>
           <li>Setiap permintaan memotong saldo sesuai harga model yang berlaku saat permintaan diproses.</li>
           <li>Saldo tidak memiliki masa berlaku selama akun Anda aktif.</li>
@@ -248,8 +252,8 @@ const AFTER_NO = FIRST_PART_NO + PARTS.length;
 
 function SectionBody({ s, no }: { s: TermsSection; no: string }) {
   return (
-    <section id={s.id} className="scroll-mt-20">
-      <h2 className="text-[18px] font-semibold tracking-[-0.3px] text-[var(--ink)]">
+    <section id={s.id} className="scroll-mt-[calc(var(--tk-header)+24px)]">
+      <h2 className="tk-display text-[18px] text-[var(--ink)]">
         <span className="mr-2 font-mono text-[var(--muted)]">{no}.</span>
         {s.title}
       </h2>
@@ -260,9 +264,9 @@ function SectionBody({ s, no }: { s: TermsSection; no: string }) {
 
 function PartBody({ part, no }: { part: TermsPart; no: number }) {
   return (
-    <section id={part.id} className="scroll-mt-20 space-y-8 rounded-xl border border-[var(--line)] bg-[var(--paper)] p-5 sm:p-6">
+    <section id={part.id} className="-mx-4 scroll-mt-(--tk-header) space-y-8 border-y border-[var(--line)] bg-[var(--paper)] px-4 py-8 lg:-mx-8 lg:px-8">
       <header>
-        <h2 className="text-[20px] font-semibold tracking-[-0.3px] text-[var(--ink)]">
+        <h2 className="tk-display text-[20px] text-[var(--ink)]">
           <span className="mr-2 font-mono text-[var(--muted)]">{no}.</span>
           {part.title}
         </h2>
@@ -271,8 +275,8 @@ function PartBody({ part, no }: { part: TermsPart; no: number }) {
         </p>
       </header>
       {part.sections.map((s, i) => (
-        <section key={s.id} id={s.id} className="scroll-mt-20">
-          <h3 className="text-[16px] font-semibold tracking-[-0.2px] text-[var(--ink)]">
+        <section key={s.id} id={s.id} className="scroll-mt-[calc(var(--tk-header)+24px)]">
+          <h3 className="tk-display text-[16px] text-[var(--ink)]">
             <span className="mr-2 font-mono text-[var(--muted)]">
               {no}.{i + 1}
             </span>
@@ -287,7 +291,7 @@ function PartBody({ part, no }: { part: TermsPart; no: number }) {
 
 function TocLink({ id, no, title, nested }: { id: string; no: string; title: string; nested?: boolean }) {
   return (
-    <a href={`#${id}`} className="flex gap-2 text-[var(--ink)] no-underline hover:underline">
+    <a href={`#${id}`} className="flex min-h-11 items-center gap-2 text-[var(--ink)] no-underline hover:underline active:text-[var(--green)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--green)] lg:min-h-8">
       <span className={`${nested ? "w-11" : "w-7"} shrink-0 font-mono text-[var(--muted)]`}>{no}</span>
       {title}
     </a>
@@ -299,22 +303,26 @@ export default function PublicTerms() {
     document.title = "Tokenizer - Ketentuan Layanan";
     // Links like /ketentuan#hosting arrive after the SPA renders, so the
     // browser has not scrolled to the anchor yet.
-    const id = decodeURIComponent(window.location.hash.slice(1));
+    let id = "";
+    try {
+      id = decodeURIComponent(window.location.hash.slice(1));
+    } catch {
+      // A malformed hash such as "#%" names no section.
+    }
     if (id) document.getElementById(id)?.scrollIntoView();
   }, []);
 
   return (
     <PublicLayout>
-      <header className="max-w-2xl">
-        <p className="font-mono text-[11px] uppercase tracking-[1.2px] text-[var(--green)]">Legal</p>
-        <h1 className="mt-2 text-[28px] font-semibold tracking-[-0.6px] text-[var(--ink)] sm:text-[34px]">Ketentuan Layanan</h1>
-        <p className="mt-2 text-[13px] text-[var(--muted)]">Berlaku sejak {EFFECTIVE_DATE}</p>
-      </header>
+      <TkPageHead title="Ketentuan Layanan" aside={`Berlaku sejak ${EFFECTIVE_DATE}`} />
 
-      <div className="mt-8 grid gap-8 lg:grid-cols-[240px_minmax(0,1fr)] lg:gap-12">
-        <nav aria-label="Daftar isi" className="lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:self-start lg:overflow-y-auto">
-          <p className="font-mono text-[11px] uppercase tracking-[1px] text-[var(--muted)]">Daftar isi</p>
-          <ol className="mt-3 space-y-1.5 text-[13px]">
+      <div className="tk-row lg:grid lg:grid-cols-[var(--tk-rail)_minmax(0,1fr)]">
+        <nav
+          aria-label="Daftar isi"
+          className="px-4 pt-8 lg:sticky lg:top-(--tk-header) lg:max-h-[calc(100dvh-var(--tk-header))] lg:self-start lg:overflow-y-auto lg:px-6 lg:pb-8"
+        >
+          <TkLabel>daftar isi</TkLabel>
+          <ol className="mt-2 text-[13px]">
             {BEFORE.map((s, i) => (
               <li key={s.id}>
                 <TocLink id={s.id} no={`${i + 1}.`} title={s.title} />
@@ -323,7 +331,7 @@ export default function PublicTerms() {
             {PARTS.map((part, p) => (
               <li key={part.id}>
                 <TocLink id={part.id} no={`${FIRST_PART_NO + p}.`} title={part.title} />
-                <ol className="mt-1.5 space-y-1.5 pl-3">
+                <ol className="pl-3">
                   {part.sections.map((s, i) => (
                     <li key={s.id}>
                       <TocLink id={s.id} no={`${FIRST_PART_NO + p}.${i + 1}`} title={s.title} nested />
@@ -340,7 +348,7 @@ export default function PublicTerms() {
           </ol>
         </nav>
 
-        <article className="max-w-2xl space-y-10">
+        <article className="space-y-10 px-4 py-8 lg:border-l lg:border-[var(--line)] lg:px-8">
           {BEFORE.map((s, i) => (
             <SectionBody key={s.id} s={s} no={String(i + 1)} />
           ))}

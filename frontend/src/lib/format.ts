@@ -41,6 +41,13 @@ export function formatTokens(n: number): string {
   return n.toLocaleString();
 }
 
+/** A share left, rounded down: "100%" only when untouched, "0%" only when empty. */
+export function formatShareLeft(left: number, total: number): string {
+  if (left <= 0 || total <= 0) return "0%";
+  const pct = Math.min(100, (left / total) * 100);
+  return pct < 1 ? "<1%" : `${Math.floor(pct)}%`;
+}
+
 export function compactNumber(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;

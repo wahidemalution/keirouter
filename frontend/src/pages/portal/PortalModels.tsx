@@ -1,58 +1,14 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { Layers, Tag } from "lucide-react";
-import { fetchPortalModels, fetchPortalStatus, fetchPortalUsage, type PortalModelPrice } from "../../lib/api";
-import { familySlug } from "../../lib/providerResolve";
-import { Badge, EmptyState, ErrorCard, Spinner } from "../../components/ui";
+import { fetchPortalModels, fetchPortalStatus, type PortalModelPrice } from "../../lib/api";
+import { groupByVendor } from "../../lib/modelVendor";
+import { Badge } from "../../components/ui";
 import { portal } from "../../lib/portalRoutes";
-import { ModelSection, PageHeader, PanelCard, ProviderIcon, TD, TH, THEAD } from "./components";
-
-// Labels for model families, used when a chain has no display provider.
-const FAMILY_LABELS: Record<string, string> = {
-  anthropic: "Anthropic",
-  openai: "OpenAI",
-  gemini: "Google",
-  deepseek: "DeepSeek",
-  kimi: "Moonshot",
-  qwen: "Qwen",
-  minimax: "MiniMax",
-  glm: "Z.ai",
-  xai: "xAI",
-  mistral: "Mistral",
-  nvidia: "NVIDIA",
-  perplexity: "Perplexity",
-  qoder: "Qoder",
-  "xiaomi-mimo": "Xiaomi",
-  cohere: "Cohere",
-};
-
-type Group = { id: string; label: string; models: PortalModelPrice[] };
-
-// A chain groups under its display provider. "combo" means none was set, so
-// the model name decides the family (gpt -> OpenAI, glm -> Z.ai).
-function groupOf(m: PortalModelPrice): { id: string; label: string } {
-  if (m.provider_id && m.provider_id !== "combo") return { id: m.provider_id, label: m.provider || m.provider_id };
-  const fam = familySlug(m.name);
-  if (fam) return { id: fam, label: FAMILY_LABELS[fam] ?? fam };
-  return { id: "other", label: "Other" };
-}
-
-function groupModels(models: PortalModelPrice[]): Group[] {
-  const map = new Map<string, Group>();
-  for (const m of models) {
-    const g = groupOf(m);
-    const entry = map.get(g.id) ?? { ...g, models: [] };
-    entry.models.push(m);
-    map.set(g.id, entry);
-  }
-  // Bigger groups first, "Other" last.
-  return [...map.values()].sort((a, b) => {
-    if (a.id === "other") return 1;
-    if (b.id === "other") return -1;
-    return b.models.length - a.models.length || a.label.localeCompare(b.label);
-  });
-}
+import {
+  Empty, LoadError, ModelTabs, PageHeader, PanelCard, PromptSelect, ProviderIcon, TD, TH, THEAD, TEXT_LINK, Spinner,
+} from "./components";
+import { LINK_BUTTON } from "./tokenPackage";
 
 const fmtPerM = (n: number) =>
   `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: n > 0 && n < 0.01 ? 6 : 4 })}`;
@@ -66,79 +22,72 @@ export function PortalModelsPage() {
   const hasKey = !!status?.has_key;
 
   const prices = useQuery({ queryKey: ["portal-models"], queryFn: fetchPortalModels, enabled: hasKey });
-  const usage = useQuery({
-    queryKey: ["portal-usage", 30],
-    queryFn: () => fetchPortalUsage(30),
-    enabled: hasKey,
-  });
 
   if (statusLoading) return <Spinner />;
-  if (!status) return <ErrorCard message="Failed to load portal status" />;
+  if (!status) return <LoadError message="Failed to load portal status" />;
 
   if (status.has_key === false) {
     return (
-      <div className="space-y-6">
-        <PageHeader icon={Layers} title="Models" />
-        <EmptyState
-          variant="card"
-          icon={Layers}
+      <div className="tk-page">
+        <PageHeader title="Models" />
+        <Empty
           title="No API key yet"
           hint="Create an API key to see your models and their prices."
-          action={<Link to={portal("/key")} className="text-[13px] font-medium text-link hover:underline">Create an API key</Link>}
+          action={<Link to={portal("/key")} className={LINK_BUTTON}>Create an API key</Link>}
         />
       </div>
     );
   }
 
-  const usedModels = usage.data?.models ?? [];
-
   return (
-    <div className="space-y-6">
-      <PageHeader icon={Layers} title="Models" subtitle="Models this key may call, their best price, and what it used in the last 30 days." />
+    <div className="tk-page">
+      <PageHeader
+        title="Models"
+        subtitle={
+          <>
+            Models this key may call and their best price. What each model used is on the{" "}
+            <Link to={portal("/usage")} className={TEXT_LINK}>Usage</Link> page.
+          </>
+        }
+      />
+      <ModelTabs />
 
       {prices.isLoading ? (
         <Spinner />
       ) : prices.isError ? (
-        <ErrorCard message={prices.error instanceof Error ? prices.error.message : "Failed to load models"} />
+        <LoadError message={prices.error instanceof Error ? prices.error.message : "Failed to load models"} />
       ) : (prices.data?.models.length ?? 0) === 0 ? (
-        <EmptyState variant="card" icon={Layers} title="No models available" hint="This key has no models it may call yet." />
+        <Empty title="No models available" hint="This key has no models it may call yet." />
       ) : (
         <PriceSection models={prices.data!.models} />
-      )}
-
-      {usage.isError ? (
-        <ErrorCard message={usage.error instanceof Error ? usage.error.message : "Failed to load usage"} />
-      ) : (
-        usedModels.length > 0 && <ModelSection models={usedModels} />
       )}
     </div>
   );
 }
 
 function PriceSection({ models }: { models: PortalModelPrice[] }) {
-  const groups = useMemo(() => groupModels(models), [models]);
+  const groups = useMemo(() => groupByVendor(models), [models]);
   const [active, setActive] = useState<string | null>(null);
   const shown = active ? groups.filter((g) => g.id === active) : groups;
 
   return (
     <PanelCard
-      icon={Tag}
       title="Models and prices"
       count={models.length}
       subtitle="Best price per 1M tokens. Market-priced models show today's cheapest offer."
     >
       {groups.length > 1 && (
-        <div className="flex flex-wrap gap-2 border-b border-line px-4 py-3 sm:px-5" role="group" aria-label="Filter by provider">
-          <FilterChip active={active === null} onClick={() => setActive(null)} count={models.length}>All</FilterChip>
-          {groups.map((g) => (
-            <FilterChip key={g.id} active={active === g.id} onClick={() => setActive(g.id)} count={g.models.length}>
-              {g.label}
-            </FilterChip>
-          ))}
+        <div className="border-t border-line">
+          <PromptSelect label="provider" value={active ?? ""} onChange={(v) => setActive(v || null)}>
+            <option value="">All ({models.length})</option>
+            {groups.map((g) => (
+              <option key={g.id} value={g.id}>{g.label} ({g.models.length})</option>
+            ))}
+          </PromptSelect>
         </div>
       )}
       {/* Phones get stacked cards: four price columns do not fit 375px. */}
-      <div className="sm:hidden">
+      <div className="border-t border-line sm:hidden">
         {shown.map((g) => (
           <section key={g.id} aria-label={g.label} className="border-b border-line last:border-b-0">
             <h3 className="bg-subtle px-4 py-2 text-[12px] font-medium text-fg-muted">
@@ -165,7 +114,7 @@ function PriceSection({ models }: { models: PortalModelPrice[] }) {
           {shown.map((g) => (
             <tbody key={g.id} className="divide-y divide-line border-b border-line last:border-b-0">
               <tr className="bg-subtle">
-                <th scope="rowgroup" colSpan={4} className="px-4 py-2 text-left text-[12px] font-medium text-fg-muted">
+                <th scope="rowgroup" colSpan={4} className="px-4 py-2 text-left text-[12px] font-medium text-fg-muted lg:px-6">
                   {g.label} <span className="tabular-nums">· {g.models.length}</span>
                 </th>
               </tr>
@@ -266,21 +215,5 @@ function PriceLines({ value, official, max }: { value: number; official: number 
         <div className="text-[11.5px] tabular-nums text-fg-muted">max {fmtPerM(max)}</div>
       )}
     </>
-  );
-}
-
-function FilterChip({ active, onClick, count, children }: { active: boolean; onClick: () => void; count: number; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      onClick={onClick}
-      className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg sm:min-h-9 border px-3 text-[13px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 ${
-        active ? "border-line-strong bg-subtle text-fg" : "border-line bg-surface text-fg-muted hover:border-line-strong hover:text-fg"
-      }`}
-    >
-      {children}
-      <span className="tabular-nums text-[11.5px] text-fg-muted">{count}</span>
-    </button>
   );
 }

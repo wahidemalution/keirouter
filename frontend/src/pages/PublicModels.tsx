@@ -1,13 +1,16 @@
-// Dedicated model catalog at `/model`. Reads the read-only public models
-// endpoint via TanStack Query and shares the searchable grid with the landing
-// page via components/ModelCatalog. Styling is scoped through `.landing-root`
-// tokens only.
+// Model price list at `/model`, grouped by vendor. Reads the read-only public
+// models endpoint via TanStack Query; the list itself is in
+// components/ModelCatalog.
 
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchPublicModels } from "../lib/publicApi";
 import { PublicLayout } from "../components/PublicLayout";
 import { ModelBrowser, fmtCount } from "../components/ModelCatalog";
+import { MODEL } from "../components/tk/heroLetters";
+import { robots } from "../components/tk/heroScenes";
+import { PageHero } from "../components/tk/PageHero";
+import { TkIntro } from "../components/tk/TkSection";
 
 export default function PublicModels() {
   const models = useQuery({
@@ -28,21 +31,18 @@ export default function PublicModels() {
 
   return (
     <PublicLayout>
-      <section>
-        <p className="font-mono text-[11px] uppercase tracking-[1.2px] text-[var(--green)]">Katalog</p>
-        <div className="mt-2 flex flex-wrap items-end justify-between gap-3">
-          <h1 className="text-[28px] font-semibold tracking-[-0.6px] text-[var(--ink)] sm:text-[34px]">Model &amp; harga</h1>
-          <p className="inline-flex items-center gap-2 text-[13px] text-[var(--muted)]">
-            <span className="landing-live-dot h-1.5 w-1.5 rounded-full bg-[var(--ok)]" aria-hidden="true" />
-            {fmtCount(available)} dari {fmtCount(modelList.length)} model tersedia
-          </p>
-        </div>
-        <p className="mt-2 max-w-2xl text-[15px] leading-relaxed text-[var(--muted)]">
-          Semua model yang bisa kamu pakai, diurutkan dari yang paling sering dipakai. Harga dalam USD per 1 juta token,
-          sesuai harga pasar terbaru. Klik ID model untuk menyalinnya.
+      <PageHero scene={robots} rows={MODEL} />
+      <TkIntro
+        title="Model &amp; harga"
+        intro="Semua model yang bisa kamu pakai, dikelompokkan per penyedia. Harga dalam USD per 1 juta token, sesuai harga pasar terbaru. Klik ID model untuk menyalinnya."
+      >
+        <p className="inline-flex items-center gap-2 text-[13px] text-[var(--muted)]">
+          <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" aria-hidden="true" />
+          {fmtCount(available)} dari {fmtCount(modelList.length)} model tersedia
         </p>
-        <ModelBrowser models={modelList} loading={models.isLoading} />
-      </section>
+      </TkIntro>
+
+      <ModelBrowser models={modelList} loading={models.isLoading} />
     </PublicLayout>
   );
 }

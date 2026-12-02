@@ -6,6 +6,7 @@ import { AdminBrandingProvider, PortalBrandingProvider } from "./contexts/Brandi
 import { PORTAL_THEME_KEY, ThemeProvider } from "./components/ThemeProvider";
 import { routeLoaders } from "./routePreload";
 import { DASHBOARD_PREFIX, dashboard } from "./lib/dashboardRoutes";
+import { SHOW_HOSTING } from "./lib/publicFlags";
 
 // Routes are code-split; loaders live in routePreload so navigation can warm
 // chunks before click without pulling page modules into the shell bundle.
@@ -75,7 +76,7 @@ export function App() {
         <Route path="/" element={<PublicLanding />} />
         <Route path="/bansos" element={<PublicBansos />} />
         <Route path="/model" element={<PublicModels />} />
-        <Route path="/9router" element={<PublicHosting />} />
+        <Route path="/9router" element={SHOW_HOSTING ? <PublicHosting /> : <Navigate to="/" replace />} />
         <Route path="/token-pack" element={<PublicTokenPackages />} />
         <Route path="/paket-token" element={<Navigate to="/token-pack" replace />} />
         {/* Old addresses still shared around: keep them working. */}
@@ -94,14 +95,16 @@ export function App() {
             <Route path="key" element={<PortalKeyPageRoute />} />
             <Route path="usage" element={<PortalUsageRoute />} />
             <Route path="models" element={<PortalModelsRoute />} />
-            <Route path="model-settings" element={<PortalModelSettingsRoute />} />
-            <Route path="discounts" element={<Navigate to="../model-settings" replace />} />
+            <Route path="models/settings" element={<PortalModelSettingsRoute />} />
+            {/* Earlier addresses of the settings tab. */}
+            <Route path="model-settings" element={<Navigate to="../models/settings" replace />} />
+            <Route path="discounts" element={<Navigate to="../models/settings" replace />} />
             <Route path="images" element={<PortalImagesRoute />} />
             <Route path="topup" element={<PortalTopupRoute />} />
             <Route path="token" element={<PortalTokensRoute />} />
             <Route path="token/buy" element={<PortalTokenBuyRoute />} />
             <Route path="token/usage" element={<PortalTokenUsageRoute />} />
-            <Route path="hosting" element={<PortalHostingRoute />} />
+            <Route path="hosting" element={SHOW_HOSTING ? <PortalHostingRoute /> : <Navigate to=".." replace />} />
             <Route path="docs" element={<PortalDocsRoute />} />
           </Route>
         </Route>

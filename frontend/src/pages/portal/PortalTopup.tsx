@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
-import { CheckCircle2, Clock, CreditCard, ExternalLink, History, Receipt, Wallet, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, CreditCard, ExternalLink, XCircle } from "lucide-react";
 import {
   createTopupOrder,
   fetchPortalPaymentConfig,
@@ -10,12 +10,16 @@ import {
   fetchPortalTopups,
   type PaymentOrder,
 } from "../../lib/api";
-import { Badge, Button, EmptyState, ErrorCard, Input, Kpi, KpiGrid, Spinner } from "../../components/ui";
+import { Badge, Button, Input, Kpi, KpiGrid } from "../../components/ui";
 import { TurnstileWidget, useTurnstileSiteKey } from "../../components/TurnstileWidget";
 import { useToast } from "../../components/Toast";
 import { formatSpendUSD, formatUSD } from "../../lib/format";
 import { portal } from "../../lib/portalRoutes";
-import { PageHeader, PanelCard, TD, TH, THEAD, formatDateTime } from "./components";
+import {
+  BODY, CTA, ChoiceCell, Empty, FIGURE, LoadError, Notice, ORDER, PageHeader, PanelCard, SUMMARY, TD, TH, THEAD,
+  formatDateTime, Spinner,
+} from "./components";
+import { LINK_BUTTON } from "./tokenPackage";
 
 function formatIDR(n: number): string {
   return new Intl.NumberFormat("id-ID", {
@@ -123,18 +127,16 @@ export function PortalTopupPage() {
   });
 
   if (statusLoading) return <Spinner />;
-  if (!status) return <ErrorCard message="Failed to load portal status" />;
+  if (!status) return <LoadError message="Failed to load portal status" />;
 
   if (status.has_key === false) {
     return (
-      <div className="space-y-6">
-        <PageHeader icon={Wallet} title="Topup" />
-        <EmptyState
-          variant="card"
-          icon={Wallet}
+      <div className="tk-page">
+        <PageHeader title="Topup" />
+        <Empty
           title="No API key yet"
           hint="Create an API key to see your top-up history."
-          action={<Link to={portal("/key")} className="text-[13px] font-medium text-link hover:underline">Create an API key</Link>}
+          action={<Link to={portal("/key")} className={LINK_BUTTON}>Create an API key</Link>}
         />
       </div>
     );
@@ -143,7 +145,7 @@ export function PortalTopupPage() {
   if (topup.isLoading) return <Spinner />;
   if (topup.isError) {
     const msg = topup.error instanceof Error ? topup.error.message : "Failed to load top-ups";
-    return <ErrorCard message={msg} />;
+    return <LoadError message={msg} />;
   }
 
   const data = topup.data;
@@ -175,71 +177,59 @@ export function PortalTopupPage() {
   const openLink = safeLink(openOrder?.payment_link_url);
 
   return (
-    <div className="space-y-6">
-      <PageHeader icon={Wallet} title="Topup" subtitle="Your balance, credit purchases and top-up history." />
+    <div className="tk-page">
+      <PageHeader title="Topup" subtitle="Your balance, credit purchases and top-up history." />
 
       {returnStatus === "success" && (
-        <div role="status" className="flex items-start gap-3 rounded-2xl border border-ok/30 bg-ok/10 px-4 py-3">
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-ok" strokeWidth={1.75} aria-hidden="true" />
-          <p className="text-[13px] text-fg">
-            Payment received. Your credit will appear here as soon as it is confirmed.
-          </p>
-        </div>
+        <Notice tone="ok" icon={CheckCircle2}>Payment received. Your credit will appear here as soon as it is confirmed.</Notice>
       )}
       {returnStatus === "cancel" && (
-        <div role="status" className="flex items-start gap-3 rounded-2xl border border-line bg-subtle px-4 py-3">
-          <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden="true" />
-          <p className="text-[13px] text-fg-muted">Payment cancelled — no charge was made.</p>
-        </div>
+        <Notice tone="neutral" icon={XCircle}>Payment cancelled. No charge was made.</Notice>
       )}
 
       {balance ? (
         <KpiGrid cols={3} label="Balance">
-          <Kpi icon={Wallet} tone="slate" label="Budget limit" value={formatSpendUSD(balance.limit_usd)} />
-          <Kpi icon={Receipt} tone="orange" label="Spent" value={formatSpendUSD(balance.spent_usd)} />
-          <Kpi icon={CreditCard} tone="teal" label="Remaining" value={formatSpendUSD(balance.usd_remaining)} />
+          <Kpi label="Budget limit" value={formatSpendUSD(balance.limit_usd)} valueClassName={FIGURE} />
+          <Kpi label="Spent" value={formatSpendUSD(balance.spent_usd)} valueClassName={FIGURE} />
+          <Kpi label="Remaining" value={formatSpendUSD(balance.usd_remaining)} valueClassName={FIGURE} />
         </KpiGrid>
       ) : (
-        <PanelCard icon={Wallet} title="Balance">
-          <p className="px-4 py-3 text-[13px] text-fg-muted sm:px-5">No budget limit configured.</p>
+        <PanelCard title="Balance">
+          <p className={`text-[14px] text-fg-muted ${BODY}`}>No budget limit configured.</p>
         </PanelCard>
       )}
 
       {showBuy && (
-        <PanelCard icon={CreditCard} title="Buy credit">
-          <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px]">
-            <div className="space-y-5 p-4 sm:p-5">
+        <PanelCard title="Buy credit">
+          <div className={ORDER}>
+            <div className="min-w-0">
               {packages.length > 0 && (
-                <fieldset className="space-y-2">
-                  <legend className="mb-2 text-[12.5px] font-medium text-fg">Packages</legend>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    {packages.map((p) => {
-                      const selected = packageId === p.id;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() => {
-                            setPackageId(p.id);
-                            setAmount("");
-                          }}
-                          className={`flex flex-col items-start rounded-lg border px-3 py-2.5 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 ${
-                            selected
-                              ? "border-accent-500 bg-accent-500/10 ring-1 ring-inset ring-accent-500"
-                              : "border-line bg-surface hover:border-line-strong hover:bg-hover"
-                          }`}
-                        >
-                          <span className="text-[13px] font-semibold text-fg">{p.label}</span>
-                          <span className="text-[12px] tabular-nums text-fg-muted">{formatIDR(p.amount_idr)}</span>
-                        </button>
-                      );
-                    })}
+                <fieldset className="min-w-0 overflow-hidden">
+                  <legend className="sr-only">Packages</legend>
+                  {/* Each cell draws its own right and bottom line, so an
+                      unfinished last row stays open. */}
+                  <div className="-mr-px grid grid-cols-2 sm:grid-cols-3">
+                    {packages.map((p) => (
+                      <ChoiceCell
+                        key={p.id}
+                        selected={packageId === p.id}
+                        onSelect={() => {
+                          setPackageId(p.id);
+                          setAmount("");
+                        }}
+                        className="border-b border-r border-line lg:px-4 lg:nth-[3n+1]:pl-6"
+                      >
+                        <span className="min-w-0">
+                          <span className="block text-[14px] font-semibold text-fg">{p.label}</span>
+                          <span className="block text-[12px] tabular-nums text-fg-muted">{formatIDR(p.amount_idr)}</span>
+                        </span>
+                      </ChoiceCell>
+                    ))}
                   </div>
                 </fieldset>
               )}
 
-              <label className="block space-y-1.5">
+              <label className="block max-w-xl space-y-1.5 px-4 py-6 lg:px-6">
                 <span className="block text-[12.5px] font-medium text-fg">Custom amount (IDR)</span>
                 <Input
                   type="number"
@@ -264,15 +254,15 @@ export function PortalTopupPage() {
               </label>
             </div>
 
-            <div className="flex flex-col border-t border-line bg-subtle p-4 sm:p-5 lg:border-l lg:border-t-0">
+            <div className={SUMMARY}>
               <dl className="space-y-3">
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-[13px] text-fg-muted">You pay</dt>
-                  <dd className="text-[18px] font-semibold tabular-nums text-fg">{amountIdr > 0 ? formatIDR(amountIdr) : "—"}</dd>
+                  <dd className="text-[18px] font-semibold tabular-nums text-fg">{amountIdr > 0 ? formatIDR(amountIdr) : "-"}</dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-[13px] text-fg-muted">Estimated credit</dt>
-                  <dd className="text-[18px] font-semibold tabular-nums text-link">{fxRate > 0 && amountIdr > 0 ? formatUSD(creditUsd) : "—"}</dd>
+                  <dd className="text-[18px] font-semibold tabular-nums text-link">{fxRate > 0 && amountIdr > 0 ? formatUSD(creditUsd) : "-"}</dd>
                 </div>
                 {config?.currency_source && (
                   <p className="text-[12px] text-fg-faint">Rate source: {config.currency_source}</p>
@@ -287,7 +277,7 @@ export function PortalTopupPage() {
                       {openOrder.expires_at ? `, or wait until it expires at ${formatDateTime(openOrder.expires_at)}` : ""}.
                     </span>
                   </p>
-                  <Button className="w-full" onClick={() => (window.location.href = openLink)}>
+                  <Button className={`w-full ${CTA}`} onClick={() => (window.location.href = openLink)}>
                     <ExternalLink aria-hidden="true" />
                     Continue payment
                   </Button>
@@ -301,7 +291,7 @@ export function PortalTopupPage() {
                     className="mt-4 flex justify-center"
                   />
                   <Button
-                    className="mt-4 w-full"
+                    className={`mt-4 w-full ${CTA}`}
                     onClick={submit}
                     disabled={!amountValid || !fxRate || buyMutation.isPending || (!!siteKey && !turnstileToken)}
                   >
@@ -316,11 +306,11 @@ export function PortalTopupPage() {
       )}
 
       {showBuy && (
-        <PanelCard icon={Receipt} title="Payment orders" count={orderList.length}>
+        <PanelCard title="Payment orders" count={orderList.length}>
           {orders.isError ? (
-            <EmptyState title="Could not load payment orders" />
+            <LoadError message="Could not load payment orders" />
           ) : orderList.length === 0 ? (
-            <EmptyState title="No payment orders yet" />
+            <Empty title="No payment orders yet" />
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[620px] text-[13px]">
@@ -375,17 +365,16 @@ export function PortalTopupPage() {
       )}
 
       <PanelCard
-        icon={History}
         title="Top-up history"
         count={topups.length}
         footer={
-          <p className="border-t border-line bg-subtle px-4 py-2.5 text-[12px] text-fg-muted sm:px-5">
+          <p className="border-t border-line px-4 py-3 text-[12px] text-fg-muted lg:px-6">
             Top-ups are applied by an administrator or automatically upon confirmed payment.
           </p>
         }
       >
         {topups.length === 0 ? (
-          <EmptyState title="No top-ups yet" />
+          <Empty title="No top-ups yet" />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[520px] text-[13px]">
@@ -401,7 +390,7 @@ export function PortalTopupPage() {
                 {topups.map((t) => (
                   <tr key={t.id} className="transition-colors hover:bg-hover">
                     <td className={`${TD} whitespace-nowrap tabular-nums text-fg-muted`}>{formatDateTime(t.created_at)}</td>
-                    <td className={`${TD} text-fg`}>{t.reason || "—"}</td>
+                    <td className={`${TD} text-fg`}>{t.reason || "-"}</td>
                     <td className={TD}>
                       <Badge tone="success">credited</Badge>
                     </td>
