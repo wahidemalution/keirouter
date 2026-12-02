@@ -215,6 +215,7 @@ func (s *Server) adminCreateCustomProvider(w http.ResponseWriter, r *http.Reques
 	connectors.RegisterDynamicProvider(connectors.DynamicProvider{
 		ID: p.ID, DisplayName: p.DisplayName, Alias: p.Alias, Dialect: dialect, BaseURL: p.BaseURL,
 		CostLookup: p.CostLookup == store.CostLookupSubrouter,
+		BalanceCNY: p.BalanceCurrency == store.BalanceCNY, CNYRate: p.EffectiveCNYRate(),
 	})
 	writeJSON(w, http.StatusCreated, customProviderJSON(p))
 }
@@ -275,6 +276,7 @@ func (s *Server) adminUpdateCustomProvider(w http.ResponseWriter, r *http.Reques
 	connectors.RegisterDynamicProvider(connectors.DynamicProvider{
 		ID: existing.ID, DisplayName: existing.DisplayName, Alias: existing.Alias, Dialect: dialect, BaseURL: existing.BaseURL,
 		CostLookup: existing.CostLookup == store.CostLookupSubrouter,
+		BalanceCNY: existing.BalanceCurrency == store.BalanceCNY, CNYRate: existing.EffectiveCNYRate(),
 	})
 	if baseURLChanged {
 		// A /min{N} segment in the base URL changes which surplus-trusted
