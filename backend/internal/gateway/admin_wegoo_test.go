@@ -12,6 +12,7 @@ import (
 
 	"github.com/mydisha/keirouter/backend/internal/cnyrate"
 	"github.com/mydisha/keirouter/backend/internal/connectors"
+	"github.com/mydisha/keirouter/backend/internal/dispatch"
 	"github.com/mydisha/keirouter/backend/internal/store"
 )
 
@@ -117,4 +118,41 @@ func TestAdminChainPinnedCNYSteps(t *testing.T) {
 	require.Equal(t, http.StatusCreated, code, body)
 	st := listChains(t, s)[0]["steps"].([]any)[0].(map[string]any)
 	require.Equal(t, "acc-lite", st["account_id"])
+}
+
+func TestAdminRefusesCurrencySwitchWhileChainsUseProvider(t *testing.T) {
+	s, db := newCustomProviderTestServer(t)
+	s.chains = db.Chains()
+	code, body := callCustomProvider(t, s.adminCreateCustomProvider, http.MethodPost, "", map[string]any{
+		"display_name": "Priced USD", "dialect": "openai", "base_url": "https://api.example.com/v1"})
+	require.Equal(t, http.StatusCreated, code, body)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(body), &out))
+	id := out["id"].(string)
+	t.Cleanup(func() { connectors.UnregisterDynamicProvider(id) })
+
+	code, _, body = postChain(t, s, `{"name":"usd-priced","steps":[{"provider":"`+id+`","model":"m","static_input_per_m":1,"static_output_per_m":4}]}`)
+	require.Equal(t, http.StatusCreated, code, body)
+
+	code, body = callCustomProvider(t, s.adminUpdateCustomProvider, http.MethodPatch, id, map[string]any{"balance_currency": "CNY"})
+	require.Equal(t, http.StatusBadRequest, code, body)
+	require.Contains(t, body, "usd-priced")
+	_, isCNY := connectors.CNYRate(id)
+	require.False(t, isCNY, "the provider must stay USD")
+
+	// Other settings still save while the currency is unchanged.
+	code, body = callCustomProvider(t, s.adminUpdateCustomProvider, http.MethodPatch, id, map[string]any{"balance_currency": "USD", "cny_rate_buffer_percent": 7})
+	require.Equal(t, http.StatusOK, code, body)
+}
+
+func TestDeclaredOrderMatchesCNYImageStep(t *testing.T) {
+	connectors.RegisterDynamicProvider(connectors.DynamicProvider{ID: "custom-openai-wegoo-img", BalanceCNY: true, CNYRate: 6.3314})
+	t.Cleanup(func() { connectors.UnregisterDynamicProvider("custom-openai-wegoo-img") })
+	c := store.Chain{Steps: []store.ChainStep{
+		{Position: 0, Provider: "custom-openai-wegoo-img", Model: "gpt-image-1", AccountID: "acc-img", StaticPerImage: 0.3},
+		{Position: 1, Provider: "openai", Model: "gpt-image-1", StaticPerImage: 0.04},
+	}}
+	ts := dispatch.TargetsFromChain(c)
+	got := declaredOrder(c, []dispatch.Target{ts[1], ts[0]})
+	require.Equal(t, "custom-openai-wegoo-img", got[0].Provider)
 }

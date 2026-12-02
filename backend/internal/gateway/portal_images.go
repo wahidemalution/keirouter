@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mydisha/keirouter/backend/internal/connectors"
 	"github.com/mydisha/keirouter/backend/internal/dispatch"
 	"github.com/mydisha/keirouter/backend/internal/imagegen"
 	"github.com/mydisha/keirouter/backend/internal/store"
@@ -218,7 +219,7 @@ func (s *Server) portalImageKey(w http.ResponseWriter, r *http.Request, u store.
 func declaredOrder(c store.Chain, ts []dispatch.Target) []dispatch.Target {
 	pos := func(t dispatch.Target) int {
 		for _, st := range c.Steps {
-			if st.Provider == t.Provider && st.Model == t.Model && st.StaticPerImage == t.ImagePrice {
+			if st.Provider == t.Provider && st.Model == t.Model && st.AccountID == t.AccountID && stepImagePriceUSD(st) == t.ImagePrice {
 				return st.Position
 			}
 		}
@@ -227,6 +228,15 @@ func declaredOrder(c store.Chain, ts []dispatch.Target) []dispatch.Target {
 	out := append([]dispatch.Target(nil), ts...)
 	sort.SliceStable(out, func(i, j int) bool { return pos(out[i]) < pos(out[j]) })
 	return out
+}
+
+// stepImagePriceUSD is st's per-image price as TargetsFromChain prices it:
+// divided by the provider's rate on a CNY provider.
+func stepImagePriceUSD(st store.ChainStep) float64 {
+	if rate, isCNY := connectors.CNYRate(st.Provider); isCNY && rate > 0 {
+		return st.StaticPerImage / rate
+	}
+	return st.StaticPerImage
 }
 
 func chainHasImageStep(c store.Chain) bool {

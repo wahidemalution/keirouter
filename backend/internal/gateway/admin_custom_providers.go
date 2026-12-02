@@ -254,9 +254,21 @@ func (s *Server) adminUpdateCustomProvider(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	currencyBefore := balanceCurrencyJSON(existing.BalanceCurrency)
 	if msg := applyBalance(&existing, body.balanceInput); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
+	}
+	if balanceCurrencyJSON(existing.BalanceCurrency) != currencyBefore {
+		msg, err := s.currencySwitchProblem(r.Context(), existing.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "update custom provider failed"))
+			return
+		}
+		if msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
 	}
 	if body.DisplayName != nil {
 		if n := strings.TrimSpace(*body.DisplayName); n != "" {
@@ -708,6 +720,33 @@ func applyBalance(p *store.CustomProvider, in balanceInput) string {
 		}
 	}
 	return ""
+}
+
+// currencySwitchProblem refuses a balance currency change while a chain
+// still routes to the provider: its stored step prices are in the old
+// currency, and reading USD prices as CNY would bill about 6x too little.
+func (s *Server) currencySwitchProblem(ctx context.Context, providerID string) (string, error) {
+	if s.chains == nil {
+		return "", nil
+	}
+	chains, err := s.chains.ListByTenant(ctx, adminTenant)
+	if err != nil {
+		return "", err
+	}
+	var names []string
+	for _, c := range chains {
+		uses := c.FallbackProvider == providerID
+		for _, st := range c.Steps {
+			uses = uses || st.Provider == providerID
+		}
+		if uses {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	return "remove this provider from these chains before changing its balance currency, then add the steps again with prices in the new currency: " + strings.Join(names, ", "), nil
 }
 
 // refreshCNYRate fetches a CNY provider's rate after a save. A failed fetch
