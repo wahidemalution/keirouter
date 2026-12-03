@@ -157,6 +157,12 @@ func (s *Server) handleImageGeneration(w http.ResponseWriter, _ *http.Request) {
 	writeError(w, http.StatusForbidden, "image generation tersedia di panel")
 }
 
+// refuseUnbilledMedia closes a media route that does not bill yet: it never
+// reserves, debits or meters, so serving it would give API keys free usage.
+func (s *Server) refuseUnbilledMedia(w http.ResponseWriter, _ *http.Request) {
+	writeError(w, http.StatusForbidden, "endpoint ini belum tersedia untuk API key")
+}
+
 // ---- Speech-to-text ---------------------------------------------------------
 
 func (s *Server) handleAudioTranscription(w http.ResponseWriter, r *http.Request) {
