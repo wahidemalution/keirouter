@@ -155,8 +155,8 @@ func TestImageOnlyChainRejectedOffImageRoutes(t *testing.T) {
 	routes := []struct{ name, path, body string }{
 		{"chat", "/v1/chat/completions", `{"model":"pics","messages":[{"role":"user","content":"hi"}]}`},
 		{"gemini", "/v1beta/models/pics:generateContent", `{"contents":[{"parts":[{"text":"hi"}]}]}`},
-		{"embeddings", "/v1/embeddings", `{"model":"pics","input":"hi"}`},
-		{"image understanding", "/v1/images/understanding", `{"model":"pics","prompt":"what is this","images":["https://example.test/a.png"]}`},
+		// Embeddings and image understanding are closed to API keys (403,
+		// TestUnbilledMediaRoutesClosedForAPIKeys) before any chain lookup.
 	}
 	for _, rt := range routes {
 		t.Run(rt.name, func(t *testing.T) {

@@ -435,15 +435,18 @@ func (s *Server) routes() chi.Router {
 		r.Post("/v1beta/models/{modelAction}", s.handleGeminiGenerate)
 
 		// Multi-capability endpoints (Phase 2).
-		r.Post("/v1/embeddings", s.handleEmbeddings)
+		// These media routes never reserve, debit or meter
+		// (SEC-MEDIA-NO-DEBIT), and image understanding falls back to a plain
+		// chat call, so they are closed to API keys until they bill like chat.
+		r.Post("/v1/embeddings", s.refuseUnbilledMedia)
 		r.Post("/v1/images/generations", s.handleImageGeneration)
-		r.Post("/v1/images/understanding", s.handleImageUnderstanding)
-		r.Post("/v1/videos/generations", s.handleVideoGeneration)
-		r.Get("/v1/videos/{id}", s.handleVideoPoll)
-		r.Post("/v1/audio/speech", s.handleAudioSpeech)
-		r.Post("/v1/audio/transcriptions", s.handleAudioTranscription)
-		r.Post("/v1/search", s.handleWebSearch)
-		r.Post("/v1/web/fetch", s.handleWebFetch)
+		r.Post("/v1/images/understanding", s.refuseUnbilledMedia)
+		r.Post("/v1/videos/generations", s.refuseUnbilledMedia)
+		r.Get("/v1/videos/{id}", s.refuseUnbilledMedia)
+		r.Post("/v1/audio/speech", s.refuseUnbilledMedia)
+		r.Post("/v1/audio/transcriptions", s.refuseUnbilledMedia)
+		r.Post("/v1/search", s.refuseUnbilledMedia)
+		r.Post("/v1/web/fetch", s.refuseUnbilledMedia)
 
 		// Model discovery.
 		r.With(s.modelsRateLimiter).Get("/v1/models", s.handleListModels)
