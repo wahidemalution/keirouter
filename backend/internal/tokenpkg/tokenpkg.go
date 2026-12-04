@@ -4,6 +4,7 @@ package tokenpkg
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,6 +73,15 @@ func Save(ctx context.Context, settings *store.SettingsRepo, s Settings) error {
 		return fmt.Errorf("tokenpkg: encode settings: %w", err)
 	}
 	return settings.Set(ctx, SettingsKey, string(b))
+}
+
+// SaveOnTx stores s within a transaction.
+func SaveOnTx(ctx context.Context, tx *sql.Tx, settings *store.SettingsRepo, s Settings) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return fmt.Errorf("tokenpkg: encode settings: %w", err)
+	}
+	return settings.SetOnTx(ctx, tx, SettingsKey, string(b))
 }
 
 // Limits are a subscription's or package's own key rate limits. A nil field

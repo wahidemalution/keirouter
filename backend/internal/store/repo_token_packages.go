@@ -124,6 +124,17 @@ func (r *TokenPackageRepo) Update(ctx context.Context, p TokenPackage) error {
 	return nil
 }
 
+// SetFamilyWhereEmptyOnTx puts every package that has no family into
+// familyID, within a transaction, and returns how many it moved.
+func (r *TokenPackageRepo) SetFamilyWhereEmptyOnTx(ctx context.Context, tx *sql.Tx, familyID string) (int64, error) {
+	res, err := tx.ExecContext(ctx, r.db.rebind(`UPDATE token_packages SET family_id = ? WHERE family_id IS NULL OR family_id = ''`), familyID)
+	if err != nil {
+		return 0, fmt.Errorf("store: set package family: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // Delete removes a package.
 func (r *TokenPackageRepo) Delete(ctx context.Context, id string) error {
 	res, err := r.db.sql.ExecContext(ctx, r.db.rebind(`DELETE FROM token_packages WHERE id = ?`), id)

@@ -134,14 +134,22 @@ func (r *TokenFamilyRepo) chainsByFamily(ctx context.Context) (map[string][]Toke
 
 // Create inserts a family and its chains atomically.
 func (r *TokenFamilyRepo) Create(ctx context.Context, f TokenFamily) error {
-	if f.TenantID == "" {
-		f.TenantID = DefaultTenantID
-	}
 	tx, err := r.db.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: create token family: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := r.CreateOnTx(ctx, tx, f); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// CreateOnTx inserts a family and its chains within a transaction.
+func (r *TokenFamilyRepo) CreateOnTx(ctx context.Context, tx *sql.Tx, f TokenFamily) error {
+	if f.TenantID == "" {
+		f.TenantID = DefaultTenantID
+	}
 	q := r.db.rebind(`INSERT INTO token_families (` + tokenFamilyCols + `) VALUES (?, ?, ?, ?, ?, ?, ?)`)
 	if _, err := tx.ExecContext(ctx, q, f.ID, f.TenantID, f.Name, boolToInt(f.Enabled), f.Sort,
 		formatTime(f.CreatedAt), formatTime(f.UpdatedAt)); err != nil {
@@ -150,10 +158,7 @@ func (r *TokenFamilyRepo) Create(ctx context.Context, f TokenFamily) error {
 		}
 		return fmt.Errorf("store: create token family: %w", err)
 	}
-	if err := r.insertChains(ctx, tx, f); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return r.insertChains(ctx, tx, f)
 }
 
 // Update rewrites a family's fields and replaces its chains.
