@@ -17,6 +17,7 @@ import (
 )
 
 func (s *Server) mountTokenPackages(r chi.Router) {
+	s.mountTokenFamilies(r)
 	r.Get("/token-packages/settings", s.adminGetTokenSettings)
 	r.Put("/token-packages/settings", s.adminPutTokenSettings)
 	r.Get("/token-packages/overview", s.adminTokenOverview)
@@ -94,6 +95,7 @@ func tokenPackageView(p store.TokenPackage) map[string]any {
 		"id": p.ID, "name": p.Name, "kind": string(p.Kind), "tokens": p.Tokens, "days": p.Days,
 		"price_idr": p.PriceIDR, "enabled": p.Enabled, "featured": p.Featured, "sort": p.Sort,
 		"rpm_limit": p.RPMLimit, "concurrency_limit": p.ConcurrencyLimit,
+		"family_id": p.FamilyID,
 	}
 }
 
@@ -131,6 +133,34 @@ type tokenPackageRequest struct {
 	// RPMLimit and ConcurrencyLimit are the package's own key limits.
 	RPMLimit         optionalLimit `json:"rpm_limit"`
 	ConcurrencyLimit optionalLimit `json:"concurrency_limit"`
+	// FamilyID is the family the package credits. Absent keeps the stored
+	// one; an empty string clears it.
+	FamilyID *string `json:"family_id"`
+}
+
+// applyFamily sets p's family from body and checks it. A package without a
+// family cannot be on sale: checkout answers it with family_not_on_sale, so
+// the admin is refused the same way up front. It writes the error response
+// itself and reports whether the package may be saved.
+func (s *Server) applyPackageFamily(ctx context.Context, w http.ResponseWriter, body tokenPackageRequest, p *store.TokenPackage) bool {
+	if body.FamilyID != nil {
+		id := strings.TrimSpace(*body.FamilyID)
+		if id != "" {
+			if _, err := s.db.TokenFamilies().Get(ctx, id); errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusBadRequest, "family not found")
+				return false
+			} else if err != nil {
+				writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+				return false
+			}
+		}
+		p.FamilyID = id
+	}
+	if p.Enabled && p.FamilyID == "" {
+		writeCodedError(w, http.StatusConflict, "family_not_on_sale", "a package needs a family before it can be on sale")
+		return false
+	}
+	return true
 }
 
 // apply validates body and writes it onto p. A days package carries no
@@ -208,6 +238,9 @@ func (s *Server) adminCreateTokenPackage(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !s.applyPackageFamily(r.Context(), w, body, &p) {
+		return
+	}
 	if err := s.db.TokenPackages().Create(r.Context(), p); err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
@@ -232,6 +265,9 @@ func (s *Server) adminUpdateTokenPackage(w http.ResponseWriter, r *http.Request)
 	}
 	if err := body.apply(&p); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !s.applyPackageFamily(r.Context(), w, body, &p) {
 		return
 	}
 	p.UpdatedAt = time.Now()
@@ -269,7 +305,7 @@ func tokenPlanModels(plan store.Plan) []string {
 
 func tokenSettingsView(st tokenpkg.Settings, plan store.Plan) map[string]any {
 	return map[string]any{
-		"enabled": st.Enabled, "allowed_models": tokenPlanModels(plan),
+		"enabled": st.Enabled, "default_family_id": st.DefaultFamilyID, "allowed_models": tokenPlanModels(plan),
 		"rpm_limit": plan.RPMLimit, "concurrency_limit": plan.ConcurrencyLimit,
 	}
 }
@@ -408,9 +444,25 @@ func (s *Server) adminListTokenSubscriptions(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
+	fams, err := s.db.TokenFamilies().List(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	}
+	names := make(map[string]string, len(fams))
+	for _, f := range fams {
+		names[f.ID] = f.Name
+	}
+	now := time.Now()
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
+		balances, err := s.adminSubscriberBalances(r.Context(), row.sub.GoogleSub, names, now)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+			return
+		}
 		out = append(out, map[string]any{
+			"balances":   balances,
 			"google_sub": row.sub.GoogleSub, "email": row.email, "key_id": row.sub.KeyID,
 			"key_display": row.keyDisplay, "used_tokens": row.used, "limit_tokens": row.limit,
 			"expires_at": row.sub.ExpiresAt.UTC().Format(time.RFC3339), "active": row.active,

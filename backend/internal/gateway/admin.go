@@ -2239,6 +2239,7 @@ func (s *Server) adminDeleteChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
+	s.invalidateAllTokenSubs()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -2415,6 +2416,8 @@ func (s *Server) adminUpdateChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	// Step locks and the fallback approval follow the chain's current steps.
+	defer s.invalidateAllTokenSubs()
 	if err := s.chains.Update(r.Context(), existing); err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return

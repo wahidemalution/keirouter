@@ -55,7 +55,7 @@ func TestAdminTokenPackageValidation(t *testing.T) {
 func TestAdminTokenPackageCRUD(t *testing.T) {
 	s, _ := newTokenTestServer(t)
 	rec := adminTokenCall(s, http.MethodPost, "/token-packages",
-		`{"name":"Mini","kind":"tokens","tokens":5000000,"days":10,"price_idr":50000,"enabled":true,"sort":9}`,
+		`{"name":"Mini","kind":"tokens","tokens":5000000,"days":10,"price_idr":50000,"enabled":true,"sort":9,"family_id":"`+tokenTestFamily+`"}`,
 		nil, s.adminCreateTokenPackage)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	var created map[string]any
