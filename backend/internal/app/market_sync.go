@@ -85,6 +85,7 @@ func (a *App) fetchMergedModels(ctx context.Context) ([]market.Model, error) {
 type trustedBinding struct {
 	name     string
 	provider string
+	kind     market.PinKind
 	floorPct int
 }
 
@@ -106,7 +107,7 @@ func (a *App) boundTrustedSurplusModels(ctx context.Context, prefix string) []tr
 	}
 	var out []trustedBinding
 	for _, b := range market.BindTrustedSurplus(chainRoutes(chains), prefix, floors) {
-		out = append(out, trustedBinding{name: b.Name, provider: b.Provider, floorPct: b.FloorPct})
+		out = append(out, trustedBinding{name: b.Name, provider: b.Provider, kind: b.Kind, floorPct: b.FloorPct})
 	}
 	return out
 }
@@ -198,7 +199,7 @@ func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, b
 		if !ok {
 			continue
 		}
-		q, err := market.ParseSurplusTrustedBookFor(bytes.NewReader(book), depth, b.floorPct, blocked, b.provider, true)
+		q, err := market.ParseSurplusTrustedBookFor(bytes.NewReader(book), depth, b.floorPct, blocked, b.provider, b.kind == market.PinTrusted)
 		if err != nil || !q.Found {
 			if err != nil {
 				a.log.Debug("surplus trusted book parse failed", "model", b.name, "provider", b.provider, "err", err)
@@ -214,7 +215,7 @@ func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, b
 			}
 		}
 		if b.provider != "" {
-			models = append(models, q.ProviderModel(b.provider, b.name))
+			models = append(models, q.PinnedModel(b.kind, b.provider, b.name))
 		} else {
 			models = append(models, q.Model(b.name))
 		}

@@ -58,8 +58,8 @@ func (in chainStepInput) toStore(chainID string, pos int, now time.Time) (store.
 		return st, prefix + err.Error()
 	}
 	// The market cache keys a per-provider slug by its lowercase provider id.
-	if provider, model, ok := market.ParseProviderSlug(st.MarketSlug); ok {
-		st.MarketSlug = market.ProviderSlug(provider, model)
+	if kind, provider, model, ok := market.ParsePinnedSlug(st.MarketSlug); ok {
+		st.MarketSlug = market.PinnedSlug(kind, provider, model)
 	}
 	for _, r := range []*float64{&in.StaticInputPerM, &in.StaticOutputPerM, in.StaticCacheReadPerM, in.StaticCacheWritePerM} {
 		if r != nil && !validRate(*r) {

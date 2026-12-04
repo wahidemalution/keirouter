@@ -529,13 +529,13 @@ func stampSurplusTrustedWith(steps []dispatch.Target, chainSlugs []string, cache
 	return out
 }
 
-// canonicalSlug returns a surplus-trusted@<provider>:<model> slug with its
-// provider lowercased, the form the snapshot cache keys quotes by, so a step
+// canonicalSlug returns a surplus-trusted@ or surplus-any@<provider>:<model>
+// slug with its provider lowercased and its kind kept, the form the snapshot cache keys quotes by, so a step
 // stored with a mixed-case provider still finds its quote. Other slugs pass
 // through unchanged.
 func canonicalSlug(slug string) string {
-	if provider, model, ok := market.ParseProviderSlug(slug); ok {
-		return market.ProviderSlug(provider, model)
+	if kind, provider, model, ok := market.ParsePinnedSlug(slug); ok {
+		return market.PinnedSlug(kind, provider, model)
 	}
 	return slug
 }

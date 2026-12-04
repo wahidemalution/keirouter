@@ -17,8 +17,9 @@ type StepRoute struct {
 
 // TrustedBinding is one surplus-trusted or surplus-fast model referenced by
 // the chains, with the /min{N} floor of the provider base URL serving it.
-// Provider is the Surplus provider a surplus-trusted@<provider>:<model> step
-// pins, lowercased; "" for the plain forms.
+// Provider is the Surplus provider a surplus-trusted@ or surplus-any@
+// <provider>:<model> step pins, lowercased; "" for the plain forms. Kind says
+// which of the two pinned forms it is and is PinTrusted for the plain ones.
 type TrustedBinding struct {
 	Name     string
 	Provider string

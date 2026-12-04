@@ -102,6 +102,9 @@ func ValidateStepSlug(slug string, chainLevel bool) error {
 		return nil
 	}
 	if chainLevel {
+		if family == "surplus-any" {
+			return fmt.Errorf("slug %q: a chain cannot pin a Surplus provider; set surplus-any@<provider>:<model> on a step", slug)
+		}
 		return fmt.Errorf("slug %q: a chain cannot pin a Surplus provider, use surplus-trusted:<model> and pick the provider per key", slug)
 	}
 	if _, _, ok := ParseProviderSlug(slug); !ok {

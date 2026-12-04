@@ -103,3 +103,23 @@ func TestAdminChainRejectsProviderSlugForms(t *testing.T) {
 		require.Equal(t, "surplus-trusted@openrouter:m", steps[0].(map[string]any)["market_slug"], name)
 	}
 }
+
+func TestStepSlugCanonicalKeepsKind(t *testing.T) {
+	s, db, cookie := newMarketPricingTestServer(t)
+	s.chains = db.Chains()
+	body := `{"name":"any","steps":[{"provider":"openai","model":"gpt-4o","market_slug":"surplus-any@InferHub:glm"}]}`
+	rec := marketRequest(t, s, cookie, http.MethodPost, "/api/chains", body)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var list struct {
+		Chains []map[string]any `json:"chains"`
+	}
+	require.NoError(t, json.Unmarshal(marketRequest(t, s, cookie, http.MethodGet, "/api/chains", "").Body.Bytes(), &list))
+	steps := chainEntryByName(t, list.Chains, "any")["steps"].([]any)
+	require.Equal(t, "surplus-any@inferhub:glm", steps[0].(map[string]any)["market_slug"])
+
+	rec = marketRequest(t, s, cookie, http.MethodPost, "/api/chains",
+		`{"name":"bad-any","steps":[{"provider":"openai","model":"gpt-4o"}],"market_slugs":["surplus-any@inferhub:glm"]}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "surplus-any@<provider>:<model> on a step")
+	require.NotContains(t, rec.Body.String(), "use surplus-trusted")
+}

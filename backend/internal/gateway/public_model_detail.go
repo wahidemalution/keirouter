@@ -600,8 +600,8 @@ func detailSurplusModel(c store.Chain) (name, prefix, slug string, ok bool) {
 		}
 	}
 	for _, s := range slugs {
-		if provider, n, found := market.ParseProviderSlug(s); found {
-			return n, market.SurplusTrustedPrefix, market.ProviderSlug(provider, n), true
+		if kind, provider, n, found := market.ParsePinnedSlug(s); found {
+			return n, market.SurplusTrustedPrefix, market.PinnedSlug(kind, provider, n), true
 		}
 	}
 	for _, s := range slugs {

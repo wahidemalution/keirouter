@@ -119,3 +119,20 @@ func TestChainResultSoldOutWhenNoTrustedQuote(t *testing.T) {
 		t.Fatalf("fallback chain = %+v, %v", res.Targets, err)
 	}
 }
+
+func TestResolveSurplusAnyStepBillsUpstream(t *testing.T) {
+	cache := market.NewSnapshotCache()
+	cache.Replace([]market.Model{market.TrustedQuote{
+		Found: true, BestIn: 0.1, BestOut: 0.4, CapIn: 0.1, CapOut: 0.4, MinDiscountPct: 90,
+		Providers: []string{"inferhub"},
+	}.PinnedModel(market.PinAny, "inferhub", "glm-5.3")})
+	steps := []dispatch.Target{{Provider: "p", Model: "glm-5.3", MarketSlug: "surplus-any@InferHub:glm-5.3"}}
+	out := stampSurplusTrusted(steps, nil, cache, 0)
+	if len(out) != 1 {
+		t.Fatalf("steps = %+v, want the any step kept", out)
+	}
+	s := out[0]
+	if s.MarketSlug != "surplus-any@inferhub:glm-5.3" || !s.BillUpstreamCost || s.UpstreamProviders != "inferhub" {
+		t.Fatalf("step = %+v, want any slug kept, upstream billed, allow-list inferhub", s)
+	}
+}
