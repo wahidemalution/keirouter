@@ -16,17 +16,17 @@ func (db *DB) TokenAdjustments() *KeyTokenAdjustmentRepo {
 }
 
 const keyTokenAdjustmentSelectCols = `id, tenant_id, key_id, budget_id, delta_tokens, reason,
-	limit_before_tokens, limit_after_tokens, used_tokens, idempotency_key, actor, created_at`
+	limit_before_tokens, limit_after_tokens, used_tokens, idempotency_key, actor, created_at, family_id`
 
 // CreateOnTx inserts an adjustment record within an existing transaction.
 func (r *KeyTokenAdjustmentRepo) CreateOnTx(ctx context.Context, tx *sql.Tx, a KeyTokenAdjustment) error {
 	q := r.db.rebind(`INSERT INTO key_token_adjustments
 		(id, tenant_id, key_id, budget_id, delta_tokens, reason, limit_before_tokens,
-		 limit_after_tokens, used_tokens, idempotency_key, actor, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		 limit_after_tokens, used_tokens, idempotency_key, actor, created_at, family_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	_, err := tx.ExecContext(ctx, q, a.ID, a.TenantID, a.KeyID, a.BudgetID, a.DeltaTokens,
 		a.Reason, a.LimitBeforeTokens, a.LimitAfterTokens, a.UsedTokens, a.IdempotencyKey,
-		a.Actor, formatTime(a.CreatedAt))
+		a.Actor, formatTime(a.CreatedAt), a.FamilyID)
 	if err != nil {
 		return fmt.Errorf("store: create key token adjustment: %w", err)
 	}
@@ -70,7 +70,7 @@ func scanKeyTokenAdjustment(scan func(dest ...any) error) (KeyTokenAdjustment, e
 		created string
 	)
 	err := scan(&a.ID, &a.TenantID, &a.KeyID, &a.BudgetID, &a.DeltaTokens, &a.Reason,
-		&a.LimitBeforeTokens, &a.LimitAfterTokens, &a.UsedTokens, &a.IdempotencyKey, &a.Actor, &created)
+		&a.LimitBeforeTokens, &a.LimitAfterTokens, &a.UsedTokens, &a.IdempotencyKey, &a.Actor, &created, &a.FamilyID)
 	if err != nil {
 		return KeyTokenAdjustment{}, err
 	}

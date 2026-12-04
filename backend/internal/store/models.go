@@ -366,8 +366,11 @@ type UsageRecord struct {
 	// failed and a later chain step served (or terminally failed) the request.
 	ChainID       string
 	FallbackCount int
-	Status        string // success | cache_hit | blocked | failed | cancelled
-	ErrorKind     string
+	// TokenBalanceID is the token family balance the request drew on; empty
+	// when it used no family balance.
+	TokenBalanceID string
+	Status         string // success | cache_hit | blocked | failed | cancelled
+	ErrorKind      string
 
 	PromptTokens     int
 	CompletionTokens int
@@ -467,6 +470,9 @@ const (
 	ScopeTenant  BudgetScope = "tenant"
 	ScopeProject BudgetScope = "project"
 	ScopeAPIKey  BudgetScope = "api_key"
+	// ScopeTokenFamily budgets one token family balance; its scope id is the
+	// balance id that usage rows carry in TokenBalanceID.
+	ScopeTokenFamily BudgetScope = "token_family"
 )
 
 // Budget enforces a spend and/or token limit over a period.
@@ -532,7 +538,10 @@ type KeyTokenAdjustment struct {
 	UsedTokens        int64
 	IdempotencyKey    string
 	Actor             string
-	CreatedAt         time.Time
+	// FamilyID is the token family whose balance was adjusted; empty for the
+	// key-wide token limit.
+	FamilyID  string
+	CreatedAt time.Time
 }
 
 // PaymentOrderStatus is the lifecycle state of a payment-gateway order.
@@ -616,6 +625,9 @@ type PaymentOrder struct {
 	// before the copy read as).
 	TokenRPMLimit         *int64
 	TokenConcurrencyLimit *int64
+	// TokenFamilyID copies the package's family at checkout; empty for a
+	// package that grants the key-wide balance.
+	TokenFamilyID string
 }
 
 // Payment order products.
