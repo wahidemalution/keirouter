@@ -198,7 +198,7 @@ func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, b
 		if !ok {
 			continue
 		}
-		q, err := market.ParseSurplusTrustedBookFor(bytes.NewReader(book), depth, b.floorPct, blocked, b.provider)
+		q, err := market.ParseSurplusTrustedBookFor(bytes.NewReader(book), depth, b.floorPct, blocked, b.provider, true)
 		if err != nil || !q.Found {
 			if err != nil {
 				a.log.Debug("surplus trusted book parse failed", "model", b.name, "provider", b.provider, "err", err)

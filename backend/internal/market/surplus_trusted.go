@@ -79,7 +79,13 @@ func (q TrustedQuote) Model(name string) Model {
 // surplus-trusted@<provider>:<name>, with the provider lowercased so the key
 // matches the canonical slug.
 func (q TrustedQuote) ProviderModel(provider, name string) Model {
-	return q.model(ProviderSlug(strings.ToLower(provider), name))
+	return q.PinnedModel(PinTrusted, provider, name)
+}
+
+// PinnedModel converts the quote into a snapshot model keyed by PinnedSlug,
+// with the provider lowercased so the key matches the canonical slug.
+func (q TrustedQuote) PinnedModel(kind PinKind, provider, name string) Model {
+	return q.model(PinnedSlug(kind, strings.ToLower(provider), name))
 }
 
 // FastModel converts the quote into a snapshot model keyed surplus-fast:<name>.
@@ -131,12 +137,13 @@ type TrustedOffer struct {
 // floor: offers that cannot prove at least that discount below list on both
 // rates are dropped, as Surplus would skip them.
 func EligibleTrustedOffers(r io.Reader, floorPct int, blocked []string) ([]TrustedOffer, error) {
-	return eligibleTrustedOffers(r, floorPct, blocked, "")
+	return eligibleTrustedOffers(r, floorPct, blocked, "", true)
 }
 
 // eligibleTrustedOffers is EligibleTrustedOffers narrowed to one provider id
-// (case-insensitive) when provider is non-empty.
-func eligibleTrustedOffers(r io.Reader, floorPct int, blocked []string, provider string) ([]TrustedOffer, error) {
+// (case-insensitive) when provider is non-empty. requireTrusted false also
+// keeps untrusted offers.
+func eligibleTrustedOffers(r io.Reader, floorPct int, blocked []string, provider string, requireTrusted bool) ([]TrustedOffer, error) {
 	var body trustedBookEnvelope
 	if err := json.NewDecoder(r).Decode(&body); err != nil {
 		return nil, err
@@ -144,7 +151,7 @@ func eligibleTrustedOffers(r io.Reader, floorPct int, blocked []string, provider
 	var offers []TrustedOffer
 	skip := providerSet(blocked)
 	for _, o := range body.Offers {
-		if !o.Trusted || !o.Available || !o.Healthy || o.ProviderID == "" || skip[strings.ToLower(o.ProviderID)] {
+		if (requireTrusted && !o.Trusted) || !o.Available || !o.Healthy || o.ProviderID == "" || skip[strings.ToLower(o.ProviderID)] {
 			continue
 		}
 		if provider != "" && !strings.EqualFold(o.ProviderID, provider) {
@@ -178,16 +185,16 @@ func eligibleTrustedOffers(r io.Reader, floorPct int, blocked []string, provider
 // levels the ceiling admits; fewer levels use the deepest. floorPct and
 // blocked are passed through to the filter.
 func ParseSurplusTrustedBook(r io.Reader, depth, floorPct int, blocked []string) (TrustedQuote, error) {
-	return ParseSurplusTrustedBookFor(r, depth, floorPct, blocked, "")
+	return ParseSurplusTrustedBookFor(r, depth, floorPct, blocked, "", true)
 }
 
 // ParseSurplusTrustedBookFor is ParseSurplusTrustedBook restricted to one
 // Surplus provider (case-insensitive). The ceiling, caps and allow-list are
 // computed from that provider's offers alone, so a pinned request is never
 // billed against another provider's cheaper rate. An empty provider quotes the
-// whole book.
-func ParseSurplusTrustedBookFor(r io.Reader, depth, floorPct int, blocked []string, provider string) (TrustedQuote, error) {
-	offers, err := eligibleTrustedOffers(r, floorPct, blocked, provider)
+// whole book. requireTrusted false (surplus-any) accepts untrusted offers.
+func ParseSurplusTrustedBookFor(r io.Reader, depth, floorPct int, blocked []string, provider string, requireTrusted bool) (TrustedQuote, error) {
+	offers, err := eligibleTrustedOffers(r, floorPct, blocked, provider, requireTrusted)
 	if err != nil {
 		return TrustedQuote{}, err
 	}

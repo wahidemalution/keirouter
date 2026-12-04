@@ -275,7 +275,7 @@ const twoProviderBook = `{"model":"qwen-plus","offers":[
 ]}`
 
 func TestParseSurplusTrustedBookForProvider(t *testing.T) {
-	q, err := ParseSurplusTrustedBookFor(strings.NewReader(twoProviderBook), 3, 0, nil, "OpenRouter")
+	q, err := ParseSurplusTrustedBookFor(strings.NewReader(twoProviderBook), 3, 0, nil, "OpenRouter", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestParseSurplusTrustedBookForProvider(t *testing.T) {
 		t.Fatalf("eligible = %d, want 1", q.Eligible)
 	}
 
-	missing, err := ParseSurplusTrustedBookFor(strings.NewReader(twoProviderBook), 3, 0, nil, "missing")
+	missing, err := ParseSurplusTrustedBookFor(strings.NewReader(twoProviderBook), 3, 0, nil, "missing", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestParseSurplusTrustedBookForProvider(t *testing.T) {
 		t.Fatal("unknown provider must not be found")
 	}
 
-	all, err := ParseSurplusTrustedBookFor(strings.NewReader(twoProviderBook), 3, 0, nil, "")
+	all, err := ParseSurplusTrustedBookFor(strings.NewReader(twoProviderBook), 3, 0, nil, "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,11 +318,11 @@ func TestParseSurplusTrustedBookForProvider(t *testing.T) {
 
 func TestParseSurplusTrustedBookForProviderFloor(t *testing.T) {
 	// A 60% floor drops openrouter (50% off); alibaba-cn (75% off) survives.
-	q, _ := ParseSurplusTrustedBookFor(strings.NewReader(twoProviderBook), 3, 60, nil, "openrouter")
+	q, _ := ParseSurplusTrustedBookFor(strings.NewReader(twoProviderBook), 3, 60, nil, "openrouter", true)
 	if q.Found {
 		t.Fatal("openrouter misses the floor")
 	}
-	q, _ = ParseSurplusTrustedBookFor(strings.NewReader(twoProviderBook), 3, 60, nil, "alibaba-cn")
+	q, _ = ParseSurplusTrustedBookFor(strings.NewReader(twoProviderBook), 3, 60, nil, "alibaba-cn", true)
 	if !q.Found || !approx(q.FloorCapIn, 0.8) {
 		t.Fatalf("alibaba-cn floor cap = %v found=%v, want 0.8", q.FloorCapIn, q.Found)
 	}
@@ -350,14 +350,14 @@ func TestBestDiscountPctIsDeepestAcrossOffers(t *testing.T) {
 	if !approx(q.BestIn, 1.0) || q.BestDiscountPct != 50 {
 		t.Fatalf("best = %v at %d%%, want cheapest 1.0 and deepest discount 50%%", q.BestIn, q.BestDiscountPct)
 	}
-	pinned, _ := ParseSurplusTrustedBookFor(strings.NewReader(book), 3, 0, nil, "a")
+	pinned, _ := ParseSurplusTrustedBookFor(strings.NewReader(book), 3, 0, nil, "a", true)
 	if pinned.BestDiscountPct != 16 {
 		t.Fatalf("pinned to a: discount = %d, want 16", pinned.BestDiscountPct)
 	}
 }
 
 func TestProviderModelUsesCanonicalSlug(t *testing.T) {
-	q, _ := ParseSurplusTrustedBookFor(strings.NewReader(twoProviderBook), 3, 0, nil, "openrouter")
+	q, _ := ParseSurplusTrustedBookFor(strings.NewReader(twoProviderBook), 3, 0, nil, "openrouter", true)
 	m := q.ProviderModel("OpenRouter", "qwen-plus")
 	if m.Slug != "surplus-trusted@openrouter:qwen-plus" {
 		t.Fatalf("slug = %q", m.Slug)
@@ -368,7 +368,7 @@ func TestProviderModelUsesCanonicalSlug(t *testing.T) {
 }
 
 func TestParseSurplusTrustedBookForListsOffersCheapestFirst(t *testing.T) {
-	q, err := ParseSurplusTrustedBookFor(strings.NewReader(trustedBookFixture), 3, 0, nil, "openai")
+	q, err := ParseSurplusTrustedBookFor(strings.NewReader(trustedBookFixture), 3, 0, nil, "openai", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,5 +383,37 @@ func TestParseSurplusTrustedBookForListsOffersCheapestFirst(t *testing.T) {
 	}
 	if m := q.ProviderModel("openai", "gpt-5.6-luna"); len(m.Offers) != 3 {
 		t.Fatalf("model offers = %d, want 3", len(m.Offers))
+	}
+}
+
+const anyBook = `{"model":"glm-5.3","offers":[
+  {"provider_id":"inferhub","price_input_per_1m":500000,"price_output_per_1m":1000000,"available":true,"healthy":true,"trusted":false},
+  {"provider_id":"inferhub","price_input_per_1m":100000,"price_output_per_1m":200000,"available":true,"healthy":false,"trusted":false},
+  {"provider_id":"zai","price_input_per_1m":900000,"price_output_per_1m":1800000,"available":true,"healthy":true,"trusted":true}
+]}`
+
+func TestAnyBookAcceptsUntrusted(t *testing.T) {
+	q, err := ParseSurplusTrustedBookFor(strings.NewReader(anyBook), 3, 0, nil, "inferhub", false)
+	if err != nil || !q.Found || !reflect.DeepEqual(q.Providers, []string{"inferhub"}) {
+		t.Fatalf("any: %+v %v", q, err)
+	}
+	q, err = ParseSurplusTrustedBookFor(strings.NewReader(anyBook), 3, 0, nil, "inferhub", true)
+	if err != nil || q.Found {
+		t.Fatalf("trusted: %+v %v", q, err)
+	}
+	m := q.PinnedModel(PinAny, "Inferhub", "glm-5.3")
+	if m.Slug != "surplus-any@inferhub:glm-5.3" {
+		t.Errorf("slug %q", m.Slug)
+	}
+}
+
+func TestAnyBookSkipsBlockedAndUnhealthy(t *testing.T) {
+	q, _ := ParseSurplusTrustedBookFor(strings.NewReader(anyBook), 3, 0, []string{"inferhub"}, "inferhub", false)
+	if q.Found {
+		t.Error("blocked provider quoted")
+	}
+	q, _ = ParseSurplusTrustedBookFor(strings.NewReader(anyBook), 3, 0, nil, "inferhub", false)
+	if q.Eligible != 1 {
+		t.Errorf("eligible %d, want 1 (unhealthy skipped)", q.Eligible)
 	}
 }

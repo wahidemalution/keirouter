@@ -15,27 +15,65 @@ const surplusFastProviderPrefix = "surplus-fast@"
 
 var surplusProviderID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
-// ParseProviderSlug splits surplus-trusted@<provider>:<model>. ok is true only
-// for a valid provider id and a non-empty model; provider comes back lowercased.
-func ParseProviderSlug(slug string) (provider, model string, ok bool) {
+// SurplusAnyProviderPrefix keys a model pinned to one Surplus provider that
+// also accepts the provider's untrusted offers: surplus-any@<provider>:<model>.
+const SurplusAnyProviderPrefix = "surplus-any@"
+
+// PinKind tells whether a provider-pinned slug requires trusted offers.
+type PinKind int
+
+const (
+	PinTrusted PinKind = iota
+	PinAny
+)
+
+func (k PinKind) prefix() string {
+	if k == PinAny {
+		return SurplusAnyProviderPrefix
+	}
+	return SurplusTrustedProviderPrefix
+}
+
+// ParsePinnedSlug splits surplus-trusted@<provider>:<model> or
+// surplus-any@<provider>:<model>. ok is true only for a valid provider id and
+// a non-empty model; provider comes back lowercased.
+func ParsePinnedSlug(slug string) (kind PinKind, provider, model string, ok bool) {
 	rest, found := strings.CutPrefix(slug, SurplusTrustedProviderPrefix)
+	kind = PinTrusted
 	if !found {
-		return "", "", false
+		rest, found = strings.CutPrefix(slug, SurplusAnyProviderPrefix)
+		kind = PinAny
+	}
+	if !found {
+		return 0, "", "", false
 	}
 	provider, model, found = strings.Cut(rest, ":")
 	if !found || model == "" {
-		return "", "", false
+		return 0, "", "", false
 	}
 	provider = strings.ToLower(provider)
 	if !surplusProviderID.MatchString(provider) {
-		return "", "", false
+		return 0, "", "", false
 	}
-	return provider, model, true
+	return kind, provider, model, true
+}
+
+// ParseProviderSlug is ParsePinnedSlug for callers that need only the
+// provider and model of either kind.
+func ParseProviderSlug(slug string) (provider, model string, ok bool) {
+	_, provider, model, ok = ParsePinnedSlug(slug)
+	return provider, model, ok
+}
+
+// PinnedSlug builds surplus-trusted@<provider>:<model> or
+// surplus-any@<provider>:<model>.
+func PinnedSlug(kind PinKind, provider, model string) string {
+	return kind.prefix() + provider + ":" + model
 }
 
 // ProviderSlug builds surplus-trusted@<provider>:<model>.
 func ProviderSlug(provider, model string) string {
-	return SurplusTrustedProviderPrefix + provider + ":" + model
+	return PinnedSlug(PinTrusted, provider, model)
 }
 
 // SlugProvider returns the Surplus provider id pinned by slug, or "" for any
@@ -46,7 +84,7 @@ func SlugProvider(slug string) string {
 }
 
 // ValidateStepSlug rejects the Surplus slug forms a chain step may not use:
-// surplus-fast@ anywhere, surplus-trusted@ at chain level (a provider is
+// surplus-fast@ anywhere, surplus-trusted@ and surplus-any@ at chain level (a provider is
 // pinned per key, not per chain), and surplus-trusted@ with a malformed
 // provider id or model. Empty slugs and slugs outside the Surplus families
 // pass.
@@ -54,14 +92,20 @@ func ValidateStepSlug(slug string, chainLevel bool) error {
 	if strings.HasPrefix(slug, surplusFastProviderPrefix) {
 		return fmt.Errorf("slug %q: surplus-fast has no per-provider form, use surplus-fast:<model>", slug)
 	}
-	if !strings.HasPrefix(slug, SurplusTrustedProviderPrefix) {
+	var family string
+	switch {
+	case strings.HasPrefix(slug, SurplusTrustedProviderPrefix):
+		family = "surplus-trusted"
+	case strings.HasPrefix(slug, SurplusAnyProviderPrefix):
+		family = "surplus-any"
+	default:
 		return nil
 	}
 	if chainLevel {
 		return fmt.Errorf("slug %q: a chain cannot pin a Surplus provider, use surplus-trusted:<model> and pick the provider per key", slug)
 	}
 	if _, _, ok := ParseProviderSlug(slug); !ok {
-		return fmt.Errorf("slug %q: expected surplus-trusted@<provider>:<model> with a provider id of lowercase letters, digits, '.', '_' or '-' and a non-empty model", slug)
+		return fmt.Errorf("slug %q: expected %s@<provider>:<model> with a provider id of lowercase letters, digits, '.', '_' or '-' and a non-empty model", slug, family)
 	}
 	return nil
 }
