@@ -36,7 +36,11 @@ func TestTokenFamilyStepLockRoundTrip(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
 	now := time.Now()
-	steps := []StepRef{{Provider: "wegoo", Model: "opus-5.5", AccountID: "acc1"}}
+	steps := []StepRef{
+		{Provider: "wegoo", Model: "opus-5.5", AccountID: "acc1"},
+		{Provider: "wegoo", Model: "glm", AccountID: "acc1", MarketSlug: "surplus-trusted@zai:glm"},
+		{Provider: "groq", Model: "fb-1", Fallback: true},
+	}
 	require.NoError(t, db.TokenFamilies().Create(ctx, TokenFamily{ID: "f", Name: "F", Enabled: true, Sort: 3,
 		CreatedAt: now, UpdatedAt: now,
 		Chains: []TokenFamilyChain{{ChainID: "c1", AllowedSteps: steps, AllowFallback: true}, {ChainID: "c2"}}}))
@@ -54,6 +58,13 @@ func TestTokenFamilyStepLockRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	require.Equal(t, steps, list[0].Chains[0].AllowedSteps)
+
+	var raw string
+	require.NoError(t, db.SQL().QueryRowContext(ctx,
+		`SELECT allowed_steps FROM token_family_chains WHERE chain_id = 'c1'`).Scan(&raw))
+	require.JSONEq(t, `[{"provider":"wegoo","model":"opus-5.5","account_id":"acc1"},
+		{"provider":"wegoo","model":"glm","account_id":"acc1","market_slug":"surplus-trusted@zai:glm"},
+		{"provider":"groq","model":"fb-1","account_id":"","fallback":true}]`, raw)
 
 	require.NoError(t, db.TokenFamilies().Delete(ctx, "f"))
 	_, err = db.TokenFamilies().Get(ctx, "f")

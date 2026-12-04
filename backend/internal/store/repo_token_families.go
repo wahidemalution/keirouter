@@ -13,11 +13,15 @@ import (
 // token family.
 var ErrChainInOtherFamily = errors.New("store: chain belongs to another token family")
 
-// StepRef names one chain step by its provider, model and account.
+// StepRef names one chain step by its provider, model, account and market
+// slug as stored on the step. With Fallback set it names the chain's final
+// fallback instead, by provider and model only.
 type StepRef struct {
-	Provider  string `json:"provider"`
-	Model     string `json:"model"`
-	AccountID string `json:"account_id"`
+	Provider   string `json:"provider"`
+	Model      string `json:"model"`
+	AccountID  string `json:"account_id"`
+	MarketSlug string `json:"market_slug,omitempty"`
+	Fallback   bool   `json:"fallback,omitempty"`
 }
 
 // TokenFamilyChain puts a chain in a family. An empty AllowedSteps means all

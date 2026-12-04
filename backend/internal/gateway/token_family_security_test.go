@@ -251,6 +251,10 @@ func (f *famFix) lockOpus(t *testing.T, allowFallback bool) {
 		AllowedSteps:  []store.StepRef{{Provider: "openai", Model: "opus-5.5", AccountID: "acc1"}},
 		AllowFallback: allowFallback,
 	}
+	if allowFallback {
+		f.claudeChains[0].AllowedSteps = append(f.claudeChains[0].AllowedSteps,
+			store.StepRef{Provider: "groq", Model: "fb-1", Fallback: true})
+	}
 	f.setFamily(t, famClaude, "Claude", true, f.claudeChains)
 }
 
@@ -549,10 +553,38 @@ func TestLockTargetsFiltersAndKeepsOrder(t *testing.T) {
 	require.Equal(t, []dispatch.Target{c, a}, got, "order from resolve is kept, unlocked steps and fallback dropped")
 	require.Zero(t, tail)
 
+	// AllowFallback alone does not admit a fallback: its provider and model
+	// must be the approved ones.
 	lock.AllowFallback = true
+	got, tail = lockTargets(lock, []dispatch.Target{a, b, c, fb}, 1)
+	require.Equal(t, []dispatch.Target{a, c}, got)
+	require.Zero(t, tail)
+
+	lock.AllowedSteps = append(lock.AllowedSteps, store.StepRef{Provider: "pf", Model: "fb", Fallback: true})
 	got, tail = lockTargets(lock, []dispatch.Target{a, b, c, fb}, 1)
 	require.Equal(t, []dispatch.Target{a, c, fb}, got)
 	require.Equal(t, 1, tail)
+
+	// A swapped fallback is not the approved one.
+	swapped := dispatch.Target{Provider: "pf", Model: "fb-2", ChainFallback: true}
+	got, tail = lockTargets(lock, []dispatch.Target{a, swapped}, 1)
+	require.Equal(t, []dispatch.Target{a}, got)
+	require.Zero(t, tail)
+
+	// A fallback entry never admits a chain step with the same provider and
+	// model, and the fallback switch off drops even the approved fallback.
+	got, _ = lockTargets(lock, []dispatch.Target{{Provider: "pf", Model: "fb"}, a}, 0)
+	require.Equal(t, []dispatch.Target{a}, got)
+	lock.AllowFallback = false
+	got, tail = lockTargets(lock, []dispatch.Target{a, fb}, 1)
+	require.Equal(t, []dispatch.Target{a}, got)
+	require.Zero(t, tail)
+	lock.AllowFallback = true
+
+	// With no chain step left, the fallback alone is not a route.
+	got, tail = lockTargets(lock, []dispatch.Target{b, fb}, 1)
+	require.Empty(t, got)
+	require.Zero(t, tail)
 
 	// The account is part of the step: the same provider and model on
 	// another account, or on any account, is a different step.
@@ -831,4 +863,105 @@ func TestTokenKeyMediaOptionsRefused(t *testing.T) {
 	opts, err := f.h.gateway.mediaOptions(req, "claude-opus")
 	require.NoError(t, err)
 	require.NotEmpty(t, opts.Targets)
+}
+
+// Two steps that differ only in market slug are different upstreams and
+// prices; locking one must not admit the other. The step's stored slug is
+// matched, not the slug resolve may canonicalize or adopt from the chain.
+func TestLockTargetsMatchesMarketSlug(t *testing.T) {
+	c := store.Chain{Steps: []store.ChainStep{
+		{Provider: "openai", Model: "glm", AccountID: "acc1", MarketSlug: "surplus-trusted@zai:glm"},
+		{Provider: "openai", Model: "glm", AccountID: "acc1", MarketSlug: "surplus-any@inferhub:glm"},
+		{Provider: "openai", Model: "glm", AccountID: "acc1"},
+	}}
+	targets := dispatch.TargetsFromChain(c)
+	require.Len(t, targets, 3)
+	for i, st := range c.Steps {
+		require.Equal(t, st.MarketSlug, targets[i].StepMarketSlug)
+	}
+
+	lock := store.TokenFamilyChain{AllowedSteps: []store.StepRef{
+		{Provider: "openai", Model: "glm", AccountID: "acc1", MarketSlug: "surplus-trusted@zai:glm"},
+	}}
+	got, _ := lockTargets(lock, targets, 0)
+	require.Len(t, got, 1)
+	require.Equal(t, "surplus-trusted@zai:glm", got[0].StepMarketSlug)
+
+	// A slugless lock entry admits only the slugless step, even after resolve
+	// stamped a chain-level slug on it.
+	lock.AllowedSteps = []store.StepRef{{Provider: "openai", Model: "glm", AccountID: "acc1"}}
+	adopted := append([]dispatch.Target(nil), targets...)
+	adopted[2].MarketSlug = "surplus-trusted@zai:glm"
+	got, _ = lockTargets(lock, adopted, 0)
+	require.Len(t, got, 1)
+	require.Empty(t, got[0].StepMarketSlug)
+
+	// The gate hands dispatch only what the lock admits, so the other slug
+	// is never called.
+	f := newFamFix(t)
+	s := f.h.gateway
+	ctx := context.Background()
+	key, err := s.identity.Authenticate(ctx, f.tokenKey)
+	require.NoError(t, err)
+	f.claudeChains[0] = store.TokenFamilyChain{ChainID: chainOpus, AllowedSteps: []store.StepRef{
+		{Provider: "openai", Model: "glm", AccountID: "acc1", MarketSlug: "surplus-trusted@zai:glm"},
+	}}
+	f.setFamily(t, famClaude, "Claude", true, f.claudeChains)
+	out, _, bal, status, msg := s.tokenFamilyGate(ctx, key, chainOpus, "claude-opus", targets, 0)
+	require.Zero(t, status, msg)
+	require.Equal(t, f.claudeBal.ID, bal)
+	require.Len(t, out, 1)
+	require.Equal(t, "surplus-trusted@zai:glm", out[0].StepMarketSlug)
+}
+
+func TestFallbackSwapNotAdmitted(t *testing.T) {
+	f := newFamFix(t)
+	f.lockOpus(t, true)
+	adminPatchChain(t, f.h.gateway, chainOpus, `{"fallback_model":"fb-2"}`)
+	chain, err := f.h.gateway.chains.Get(context.Background(), chainOpus)
+	require.NoError(t, err)
+	require.Equal(t, "fb-2", chain.FallbackModel)
+	f.up.setFail("acc1", true)
+
+	status, body := f.chat(t, "claude-opus")
+	require.GreaterOrEqual(t, status, 400, body)
+	require.Zero(t, f.up.count("accfb", ""), "a fallback the family did not approve is never called")
+	require.Zero(t, f.up.count("acc2", ""))
+}
+
+func TestNoStepLeftRefusedEvenWithFallback(t *testing.T) {
+	f := newFamFix(t)
+	s := f.h.gateway
+	ctx := context.Background()
+	key, err := s.identity.Authenticate(ctx, f.tokenKey)
+	require.NoError(t, err)
+	f.lockOpus(t, true)
+	const noStep = "no allowed provider step is available for this model in your token package"
+
+	fb := dispatch.Target{Provider: "groq", Model: "fb-1", ChainFallback: true}
+	_, _, bal, status, msg := s.tokenFamilyGate(ctx, key, chainOpus, "claude-opus",
+		[]dispatch.Target{{Provider: "deepseek", Model: "opus-5.5"}, fb}, 1)
+	require.Equal(t, http.StatusForbidden, status)
+	require.Equal(t, noStep, msg)
+	require.Empty(t, bal)
+
+	_, _, _, status, msg = s.tokenFamilyGate(ctx, key, chainOpus, "claude-opus", []dispatch.Target{fb}, 1)
+	require.Equal(t, http.StatusForbidden, status)
+	require.Equal(t, noStep, msg)
+
+	_, _, _, status, msg = s.tokenFamilyGate(ctx, key, chainOpus, "claude-opus", nil, 0)
+	require.Equal(t, http.StatusForbidden, status)
+	require.Equal(t, noStep, msg)
+
+	// An empty lock with no targets is refused the same way.
+	_, _, _, status, msg = s.tokenFamilyGate(ctx, key, chainSonnet, "claude-sonnet", nil, 0)
+	require.Equal(t, http.StatusForbidden, status)
+	require.Equal(t, noStep, msg)
+
+	// Over HTTP: the chain's only allowed step removed from the chain.
+	adminPatchChain(t, s, chainOpus, `{"steps":[{"provider":"deepseek","model":"opus-5.5"}]}`)
+	status, body := f.chat(t, "claude-opus")
+	require.Equal(t, http.StatusForbidden, status, body)
+	require.Contains(t, body, noStep)
+	require.Zero(t, f.up.total())
 }

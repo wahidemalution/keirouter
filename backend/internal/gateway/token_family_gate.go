@@ -55,10 +55,14 @@ func (s *Server) loadFamilyRoutes(ctx context.Context, sub string) (map[string]f
 }
 
 // lockTargets drops the targets a family's step lock does not allow. A step
-// is matched on provider, model and account exactly, never on its id, which
-// changes on every chain save. The chain fallback is kept only as the pinned
-// tail and only when the lock allows it. An empty lock allows everything and
-// returns the input unchanged. The order from resolve is kept.
+// is matched on provider, model, account and stored market slug exactly,
+// never on its id, which changes on every chain save. The chain fallback is
+// kept only as the pinned tail, only when the lock allows the fallback, and
+// only when its provider and model are the approved ones, so swapping the
+// chain's fallback does not carry the approval over. When no chain step is
+// left the result is empty: the fallback alone is not a route. An empty lock
+// allows everything and returns the input unchanged. The order from resolve
+// is kept.
 func lockTargets(lock store.TokenFamilyChain, targets []dispatch.Target, pinnedTail int) ([]dispatch.Target, int) {
 	if len(lock.AllowedSteps) == 0 {
 		return targets, pinnedTail
@@ -71,7 +75,7 @@ func lockTargets(lock store.TokenFamilyChain, targets []dispatch.Target, pinnedT
 	newTail := 0
 	for i, t := range targets {
 		if i >= firstTail || t.ChainFallback {
-			if i >= firstTail && t.ChainFallback && lock.AllowFallback {
+			if i >= firstTail && t.ChainFallback && lock.AllowFallback && fallbackAllowed(lock.AllowedSteps, t) {
 				out = append(out, t)
 				newTail = 1
 			}
@@ -81,12 +85,34 @@ func lockTargets(lock store.TokenFamilyChain, targets []dispatch.Target, pinnedT
 			out = append(out, t)
 		}
 	}
+	if !hasChainStep(out) {
+		return nil, 0
+	}
 	return out, newTail
 }
 
 func stepAllowed(steps []store.StepRef, t dispatch.Target) bool {
 	for _, st := range steps {
-		if st.Provider == t.Provider && st.Model == t.Model && st.AccountID == t.AccountID {
+		if !st.Fallback && st.Provider == t.Provider && st.Model == t.Model && st.AccountID == t.AccountID &&
+			canonicalSlug(st.MarketSlug) == canonicalSlug(t.StepMarketSlug) {
+			return true
+		}
+	}
+	return false
+}
+
+func fallbackAllowed(steps []store.StepRef, t dispatch.Target) bool {
+	for _, st := range steps {
+		if st.Fallback && st.Provider == t.Provider && st.Model == t.Model {
+			return true
+		}
+	}
+	return false
+}
+
+func hasChainStep(targets []dispatch.Target) bool {
+	for _, t := range targets {
+		if !t.ChainFallback {
 			return true
 		}
 	}
@@ -118,7 +144,7 @@ func (s *Server) tokenFamilyGate(ctx context.Context, key store.APIKey, chainID,
 		targets, pinnedTail = s.withChainFallback(ctx, tenantOf(key), chainID, targets, pinnedTail)
 	}
 	out, newTail = lockTargets(route.lock, targets, pinnedTail)
-	if len(out) == 0 {
+	if !hasChainStep(out) {
 		return nil, 0, "", http.StatusForbidden, "no allowed provider step is available for this model in your token package"
 	}
 	return out, newTail, route.balanceID, 0, ""
