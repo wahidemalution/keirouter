@@ -462,3 +462,52 @@ func tokenBudgetByID(t *testing.T, s *Server, id string) store.Budget {
 	require.NoError(t, err)
 	return b
 }
+
+func adminDeleteChainCall(t *testing.T, s *Server, id string) {
+	t.Helper()
+	rec := adminTokenCall(s, http.MethodDelete, "/chains/"+id, "", map[string]string{"id": id}, s.adminDeleteChain)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+}
+
+func TestFamilyAdminChainDeleteLeavesFamily(t *testing.T) {
+	f := newFamFix(t)
+	s := f.h.gateway
+	ctx := context.Background()
+	code, rec := famCall(t, s, http.MethodPut, famClaude,
+		`{"name":"Claude","enabled":true,"chains":[{"chain_id":"`+chainOpus+`","allowed_steps":[`+opusAcc1+`]},{"chain_id":"`+chainSonnet+`"}]}`)
+	require.Equal(t, http.StatusOK, code, rec.Body.String())
+
+	adminDeleteChainCall(t, s, chainOpus)
+	got := famByID(t, s, famClaude)
+	require.Len(t, got.Chains, 1, "the deleted chain is no longer listed")
+	require.Equal(t, chainSonnet, got.Chains[0].ChainID)
+
+	// The admin form posts back what it read.
+	code, rec = famCall(t, s, http.MethodPut, famClaude, `{"name":"Claude","enabled":true,"chains":[{"chain_id":"`+chainSonnet+`"}]}`)
+	require.Equal(t, http.StatusOK, code, rec.Body.String())
+
+	// A chain re-created under the same id (foreign import) starts in no family.
+	now := time.Now()
+	require.NoError(t, s.chains.Create(ctx, store.Chain{
+		ID: chainOpus, TenantID: store.DefaultTenantID, Name: "claude-opus", Strategy: "fallback", CreatedAt: now, UpdatedAt: now,
+		Steps: []store.ChainStep{{ID: "opus-n1", Position: 0, Provider: "deepseek", Model: "opus-5.5"}},
+	}))
+	var n int
+	require.NoError(t, s.db.SQL().QueryRow(`SELECT COUNT(*) FROM token_family_chains WHERE chain_id = ?`, chainOpus).Scan(&n))
+	require.Zero(t, n)
+	status, body := f.chat(t, "claude-opus")
+	require.Equal(t, http.StatusForbidden, status, body)
+}
+
+func TestFulfilOrderOfDeletedFamilyGoesManual(t *testing.T) {
+	s, paygKey := familyTokenServer(t)
+	ctx := context.Background()
+	o := familyOrder(t, s, paygKey, "o-gone", "pkg-10m-"+famClaude)
+	require.NoError(t, s.db.TokenFamilies().Delete(ctx, famClaude))
+	applied, err := s.markTokenOrderPaid(ctx, o, store.PaymentCompleted, "webhook", "")
+	require.NoError(t, err)
+	require.False(t, applied)
+	bals, err := s.db.TokenFamilyBalances().ListBySub(ctx, tokenTestSub)
+	require.NoError(t, err)
+	require.Empty(t, bals, "no orphan balance")
+}

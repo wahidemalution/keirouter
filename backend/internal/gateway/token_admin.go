@@ -324,15 +324,17 @@ func (s *Server) adminGetTokenSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tokenSettingsView(st, plan))
 }
 
-// adminPutTokenSettings updates the sale switch and the token plan's model
-// list and rate limits. Fields left out keep their value. The plan itself
+// adminPutTokenSettings updates the sale switch and the token plan's rate
+// limits. The models a family serves come from its chains, so the plan's
+// model list is not edited here. Fields left out keep their value. The plan itself
 // cannot be changed here.
 func (s *Server) adminPutTokenSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Enabled          *bool     `json:"enabled"`
-		AllowedModels    *[]string `json:"allowed_models"`
-		RPMLimit         *int64    `json:"rpm_limit"`
-		ConcurrencyLimit *int64    `json:"concurrency_limit"`
+		Enabled *bool `json:"enabled"`
+		// AllowedModels is still accepted from older dashboards and ignored.
+		AllowedModels    json.RawMessage `json:"allowed_models"`
+		RPMLimit         *int64          `json:"rpm_limit"`
+		ConcurrencyLimit *int64          `json:"concurrency_limit"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -355,28 +357,13 @@ func (s *Server) adminPutTokenSettings(w http.ResponseWriter, r *http.Request) {
 	if body.Enabled != nil {
 		st.Enabled = *body.Enabled
 	}
-	if body.AllowedModels != nil {
-		models := make([]string, 0, len(*body.AllowedModels))
-		seen := map[string]bool{}
-		for _, m := range *body.AllowedModels {
-			if m = strings.TrimSpace(m); m != "" && !seen[m] {
-				seen[m] = true
-				models = append(models, m)
-			}
-		}
-		if len(models) == 0 {
-			writeError(w, http.StatusBadRequest, "allowed_models must not be empty")
-			return
-		}
-		plan.AllowedModels = store.SetPlanAllowedModels(models)
-	}
 	if body.RPMLimit != nil {
 		plan.RPMLimit = *body.RPMLimit
 	}
 	if body.ConcurrencyLimit != nil {
 		plan.ConcurrencyLimit = *body.ConcurrencyLimit
 	}
-	if body.AllowedModels != nil || body.RPMLimit != nil || body.ConcurrencyLimit != nil {
+	if body.RPMLimit != nil || body.ConcurrencyLimit != nil {
 		if msg := tokenPlanInvalid(plan); msg != "" {
 			writeError(w, http.StatusBadRequest, msg)
 			return

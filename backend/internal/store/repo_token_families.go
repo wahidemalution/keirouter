@@ -101,6 +101,15 @@ func (r *TokenFamilyRepo) Get(ctx context.Context, id string) (TokenFamily, erro
 	return f, nil
 }
 
+// ExistsOnTx reports whether a family exists, read within a transaction.
+func (r *TokenFamilyRepo) ExistsOnTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	var n int
+	if err := tx.QueryRowContext(ctx, r.db.rebind(`SELECT COUNT(*) FROM token_families WHERE id = ?`), id).Scan(&n); err != nil {
+		return false, fmt.Errorf("store: check token family: %w", err)
+	}
+	return n > 0, nil
+}
+
 func (r *TokenFamilyRepo) chainsByFamily(ctx context.Context) (map[string][]TokenFamilyChain, error) {
 	rows, err := r.db.sql.QueryContext(ctx,
 		`SELECT family_id, chain_id, allowed_steps, allow_fallback FROM token_family_chains ORDER BY family_id, chain_id`)

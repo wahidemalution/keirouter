@@ -463,11 +463,22 @@ func (r *ChainRepo) ListByTenant(ctx context.Context, tenantID string) ([]Chain,
 	return out, nil
 }
 
-// Delete removes a chain (steps cascade via FK).
+// Delete removes a chain (steps cascade via FK) and its place in a token
+// family, in one transaction. A chain re-created under the same id, as a
+// foreign import does, must not rejoin the family with its old step lock.
 func (r *ChainRepo) Delete(ctx context.Context, id string) error {
-	q := r.db.rebind(`DELETE FROM chains WHERE id = ?`)
-	_, err := r.db.sql.ExecContext(ctx, q, id)
-	return err
+	tx, err := r.db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, r.db.rebind(`DELETE FROM token_family_chains WHERE chain_id = ?`), id); err != nil {
+		return fmt.Errorf("store: delete chain family rows: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, r.db.rebind(`DELETE FROM chains WHERE id = ?`), id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // UpdateRates writes only the four chain price columns, leaving name,

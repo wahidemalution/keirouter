@@ -79,10 +79,12 @@ func (s *Server) markTokenOrderPaid(ctx context.Context, order store.PaymentOrde
 	if familyID == "" {
 		return s.markTokenOrderManualOnTx(ctx, tx, order, actor, "order has no family and no default family is set", reason)
 	}
-	if _, err := s.db.TokenFamilies().Get(ctx, familyID); errors.Is(err, store.ErrNotFound) {
-		return s.markTokenOrderManualOnTx(ctx, tx, order, actor, "token family deleted", reason)
-	} else if err != nil {
+	// Read inside the transaction, so a family deleted while the order is
+	// being settled is seen here and never gets an orphan balance.
+	if ok, err := s.db.TokenFamilies().ExistsOnTx(ctx, tx, familyID); err != nil {
 		return false, err
+	} else if !ok {
+		return s.markTokenOrderManualOnTx(ctx, tx, order, actor, "token family deleted", reason)
 	}
 
 	now := time.Now()
