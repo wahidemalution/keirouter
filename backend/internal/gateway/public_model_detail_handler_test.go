@@ -29,6 +29,7 @@ type fakeSurplus struct {
 	perfHits  atomic.Int64
 	failBook  atomic.Bool
 	failPerf  atomic.Bool
+	book      atomic.Value // string; detailBook when unset
 	pathsMu   sync.Mutex
 	pathsSeen []string
 }
@@ -55,7 +56,11 @@ func newFakeSurplus(t *testing.T) *fakeSurplus {
 				http.Error(w, "boom", http.StatusInternalServerError)
 				return
 			}
-			_, _ = w.Write([]byte(detailBook))
+			body := detailBook
+			if v, ok := f.book.Load().(string); ok {
+				body = v
+			}
+			_, _ = w.Write([]byte(body))
 		case strings.HasPrefix(r.URL.Path, "/api/analytics/performance/"):
 			f.perfHits.Add(1)
 			if f.failPerf.Load() {
@@ -550,4 +555,39 @@ func TestModelDetailProviderSlugOnlyChain(t *testing.T) {
 	require.True(t, ok, "lowest floor among the pinned steps")
 
 	require.True(t, publicRowsByName(t, gw)["pinned-only"].HasDetail)
+}
+
+// An any-pinned provider lists its untrusted offers; a trusted-pinned step on
+// the same book lists none, and the two never share a cached book.
+func TestModelDetailSurplusAnyListsUntrustedOffers(t *testing.T) {
+	db, gw, f := detailFixture(t)
+	f.book.Store(`{"offers":[
+ {"provider_id":"inferhub","provider":"InferHub","price_input_per_1m":100000,"price_output_per_1m":400000,"direct_input_per_1m":1000000,"direct_output_per_1m":4000000,"available":true,"healthy":true,"trusted":false}
+]}`)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, c := range []struct{ id, name, slug string }{
+		{"any", "any-model", "surplus-any@inferhub:glm"},
+		{"tr", "trusted-model", "surplus-trusted@inferhub:glm"},
+	} {
+		require.NoError(t, db.Chains().Create(ctx, store.Chain{
+			ID: c.id, TenantID: store.DefaultTenantID, Name: c.name, Strategy: "priority",
+			Steps:     []store.ChainStep{{ID: c.id + "1", Provider: "custom-openai-surplus", Model: "glm", MarketSlug: c.slug}},
+			CreatedAt: now, UpdatedAt: now,
+		}))
+	}
+	quote := market.TrustedQuote{Found: true, BestIn: 0.1, BestOut: 0.4, CapIn: 0.1, CapOut: 0.4, Providers: []string{"inferhub"}}
+	gw.marketCache.Replace([]market.Model{
+		quote.PinnedModel(market.PinAny, "inferhub", "glm"),
+		quote.PinnedModel(market.PinTrusted, "inferhub", "glm"),
+	})
+
+	// The trusted chain goes first so a shared slot would poison the any chain.
+	_, trusted := getDetail(t, gw.routes(), "?model=trusted-model")
+	require.NotEqualValues(t, 1, trusted["offer_count"], "untrusted offer hidden from a trusted pin")
+	_, anyOut := getDetail(t, gw.routes(), "?model=any-model")
+	require.EqualValues(t, 1, anyOut["offer_count"])
+	routes := anyOut["performance"].(map[string]any)["routes"].([]any)
+	require.Len(t, routes, 1)
+	require.Equal(t, "InferHub", routes[0].(map[string]any)["name"])
 }
