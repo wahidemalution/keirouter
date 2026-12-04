@@ -25,6 +25,9 @@ type adjustTokensRequest struct {
 	DeltaTokens    *int64 `json:"delta_tokens"`
 	Reason         string `json:"reason"`
 	IdempotencyKey string `json:"idempotency_key"`
+	// FamilyID names the family balance to adjust. It may be left out when
+	// the user holds exactly one.
+	FamilyID string `json:"family_id"`
 }
 
 // adminAdjustTokenKey sets how many tokens a subscriber's token key has left,
@@ -110,12 +113,40 @@ func (s *Server) adminAdjustTokenKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	bud, err := s.tokenBudgetOnTx(ctx, tx, sub.KeyID, now)
+	balances, err := s.db.TokenFamilyBalances().ListBySubOnTx(ctx, tx, googleSub)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
-	_, used, err := s.db.Usage().SpendAndTokens(ctx, store.ScopeAPIKey, sub.KeyID, budget.PeriodStart("total", now))
+	var bal store.TokenFamilyBalance
+	switch fam := strings.TrimSpace(body.FamilyID); {
+	case fam != "":
+		for _, b := range balances {
+			if b.FamilyID == fam {
+				bal = b
+			}
+		}
+		if bal.ID == "" {
+			writeError(w, http.StatusNotFound, "no balance in that family")
+			return
+		}
+	case len(balances) == 1:
+		bal = balances[0]
+	default:
+		writeError(w, http.StatusBadRequest, "family_id is required")
+		return
+	}
+	bud, err := s.budgets.GetOnTx(ctx, tx, bal.BudgetID)
+	if errors.Is(err, store.ErrNotFound) {
+		bud = newFamilyBudget(bal.ID, now)
+		bud.ID = bal.BudgetID
+		err = s.budgets.CreateOnTx(ctx, tx, bud)
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	}
+	_, used, err := s.db.Usage().SpendAndTokens(ctx, store.ScopeTokenFamily, bal.ID, budget.PeriodStart("total", now))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
@@ -162,7 +193,7 @@ func (s *Server) adminAdjustTokenKey(w http.ResponseWriter, r *http.Request) {
 		ID: uuid.NewString(), TenantID: store.DefaultTenantID, KeyID: sub.KeyID, BudgetID: bud.ID,
 		DeltaTokens: newLimit - bud.LimitTokens, Reason: reason,
 		LimitBeforeTokens: bud.LimitTokens, LimitAfterTokens: newLimit, UsedTokens: used,
-		IdempotencyKey: idem, Actor: "dashboard", CreatedAt: now,
+		IdempotencyKey: idem, Actor: "dashboard", CreatedAt: now, FamilyID: bal.FamilyID,
 	}
 	if err := s.db.TokenAdjustments().CreateOnTx(ctx, tx, rec); err != nil {
 		// A unique-index violation means a concurrent request already applied
@@ -178,7 +209,7 @@ func (s *Server) adminAdjustTokenKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.budgetEngine != nil {
-		s.budgetEngine.InvalidateBudgetCacheForScope(store.ScopeAPIKey, sub.KeyID)
+		s.budgetEngine.InvalidateBudgetCacheForScope(store.ScopeTokenFamily, bal.ID)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"adjustment": tokenAdjustmentView(rec)})
 }

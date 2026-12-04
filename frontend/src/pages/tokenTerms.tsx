@@ -7,7 +7,7 @@ import { TELEGRAM_URL } from "../components/PublicLayout";
 import type { TermsSection } from "./hostingTerms";
 
 export const TOKEN_EFFECTIVE_DATE = "11 November 2026";
-export const TOKEN_TERMS_VERSION = "2026-11-11";
+export const TOKEN_TERMS_VERSION = "2026-12-04";
 
 const LINK = "text-[var(--link)] underline underline-offset-2 hover:opacity-80";
 

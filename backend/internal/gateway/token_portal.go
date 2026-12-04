@@ -188,19 +188,35 @@ func (s *Server) tokenPeriodTokens(ctx context.Context, sub store.TokenSubscript
 	return tokenpkg.PeriodTokens(purchases, adjustments, sub.ExpiresAt, limit, used), nil
 }
 
-// tokenUsage returns the tokens a key has used over its whole history and
-// its current token limit (0 when it has no budget).
+// tokenUsage returns the tokens a token key has used over its whole history
+// and its current token limit, each summed over the key's family balances
+// (0 when it has none).
 func (s *Server) tokenUsage(ctx context.Context, keyID string, now time.Time) (used, limit int64, err error) {
-	bs, err := s.budgets.ListByScope(ctx, store.ScopeAPIKey, keyID)
+	sub, err := s.db.TokenSubscriptions().GetByKey(ctx, keyID)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, 0, nil
+	}
 	if err != nil {
 		return 0, 0, err
 	}
-	_, used, err = s.db.Usage().SpendAndTokens(ctx, store.ScopeAPIKey, keyID, budget.PeriodStart("total", now))
+	bals, err := s.db.TokenFamilyBalances().ListBySub(ctx, sub.GoogleSub)
 	if err != nil {
 		return 0, 0, err
 	}
-	if len(bs) > 0 {
-		limit = bs[0].LimitTokens
+	for _, bal := range bals {
+		_, u, err := s.db.Usage().SpendAndTokens(ctx, store.ScopeTokenFamily, bal.ID, budget.PeriodStart("total", now))
+		if err != nil {
+			return 0, 0, err
+		}
+		used += u
+		bud, err := s.budgets.Get(ctx, bal.BudgetID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+		limit += bud.LimitTokens
 	}
 	return used, limit, nil
 }
@@ -363,14 +379,8 @@ func (s *Server) handlePortalCreateTokenOrder(w http.ResponseWriter, r *http.Req
 		return
 	}
 	now := time.Now()
-	if pkg.Kind == store.TokenPackageDays {
-		if !hasSub || !now.Before(tsub.ExpiresAt) {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{
-				"message": "a days package needs an active token package", "type": "invalid_request_error",
-				"code": "no_active_package",
-			}})
-			return
-		}
+	if _, ok := s.checkoutFamily(w, ctx, u.GoogleSub, pkg, now); !ok {
+		return
 	}
 
 	orders, err := s.db.PaymentOrders().ListByKey(ctx, keyID)
@@ -411,7 +421,7 @@ func (s *Server) handlePortalCreateTokenOrder(w http.ResponseWriter, r *http.Req
 		IdempotencyKey: idem, Actor: "portal", CreatedAt: now, UpdatedAt: now,
 		ExpiresAt: expires, Product: store.ProductToken, TokenPackageID: pkg.ID,
 		TokenKind: string(pkg.Kind), TokenAmount: pkg.Tokens, TokenDays: pkg.Days,
-		TokenRPMLimit: pkg.RPMLimit, TokenConcurrencyLimit: pkg.ConcurrencyLimit,
+		TokenRPMLimit: pkg.RPMLimit, TokenConcurrencyLimit: pkg.ConcurrencyLimit, TokenFamilyID: pkg.FamilyID,
 		TermsVersion: tokenpkg.TermsVersion, TermsAcceptedAt: now.UTC().Format(time.RFC3339),
 	}
 	if err := s.db.PaymentOrders().Create(ctx, o); err != nil {
@@ -426,6 +436,53 @@ func (s *Server) handlePortalCreateTokenOrder(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, http.StatusCreated, tokenOrderResponse(o))
+}
+
+// checkoutFamily applies the family rules to a checkout: the package needs a
+// family, a disabled family sells only to users who already hold a balance
+// in it, and a days package needs that balance to be active. It writes the
+// error response itself.
+func (s *Server) checkoutFamily(w http.ResponseWriter, ctx context.Context, sub string, pkg store.TokenPackage, now time.Time) (store.TokenFamily, bool) {
+	notOnSale := func() (store.TokenFamily, bool) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{
+			"message": "this token family is not on sale", "type": "invalid_request_error",
+			"code": "family_not_on_sale",
+		}})
+		return store.TokenFamily{}, false
+	}
+	if pkg.FamilyID == "" {
+		return notOnSale()
+	}
+	fam, err := s.db.TokenFamilies().Get(ctx, pkg.FamilyID)
+	if errors.Is(err, store.ErrNotFound) {
+		return notOnSale()
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return store.TokenFamily{}, false
+	}
+	balances, err := s.db.TokenFamilyBalances().ListBySub(ctx, sub)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return store.TokenFamily{}, false
+	}
+	var held *store.TokenFamilyBalance
+	for i := range balances {
+		if balances[i].FamilyID == pkg.FamilyID {
+			held = &balances[i]
+		}
+	}
+	if !fam.Enabled && held == nil {
+		return notOnSale()
+	}
+	if pkg.Kind == store.TokenPackageDays && (held == nil || !now.Before(held.ExpiresAt)) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{
+			"message": "a days package needs an active token package in its family", "type": "invalid_request_error",
+			"code": "no_active_package",
+		}})
+		return store.TokenFamily{}, false
+	}
+	return fam, true
 }
 
 func tokenOrderResponse(o store.PaymentOrder) map[string]any {
@@ -447,7 +504,7 @@ func (s *Server) openTokenOrder(orders []store.PaymentOrder, pkg store.TokenPack
 	var best store.PaymentOrder
 	found := false
 	for _, o := range orders {
-		if o.Product != store.ProductToken || o.TokenPackageID != pkg.ID || !s.paymentLinkOpen(o, now) {
+		if o.Product != store.ProductToken || o.TokenPackageID != pkg.ID || o.TokenFamilyID != pkg.FamilyID || !s.paymentLinkOpen(o, now) {
 			continue
 		}
 		if o.AmountIDR != pkg.PriceIDR || o.TokenKind != string(pkg.Kind) ||

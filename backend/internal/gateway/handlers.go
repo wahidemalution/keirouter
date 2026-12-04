@@ -1458,6 +1458,34 @@ func modelMatchesAny(model string, allowed []string) bool {
 	return false
 }
 
+// keyUsageBudgets returns the budgets a key's usage page reports: its own,
+// plus the family balances' budgets when it is a token key.
+func (s *Server) keyUsageBudgets(ctx context.Context, keyID string) ([]store.Budget, error) {
+	out, err := s.budgets.ListByScope(ctx, store.ScopeAPIKey, keyID)
+	if err != nil {
+		return nil, err
+	}
+	sub, err := s.db.TokenSubscriptions().GetByKey(ctx, keyID)
+	if errors.Is(err, store.ErrNotFound) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	bals, err := s.db.TokenFamilyBalances().ListBySub(ctx, sub.GoogleSub)
+	if err != nil {
+		return nil, err
+	}
+	for _, bal := range bals {
+		bs, err := s.budgets.ListByScope(ctx, store.ScopeTokenFamily, bal.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, bs...)
+	}
+	return out, nil
+}
+
 // handleKeyUsage serves GET /v1/keys/me/usage — the authenticated API key
 // owner can check their own token/cost usage and remaining budget.
 func (s *Server) handleKeyUsage(w http.ResponseWriter, r *http.Request) {
@@ -1465,7 +1493,7 @@ func (s *Server) handleKeyUsage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	// Get budgets scoped to this key.
-	budgets, err := s.budgets.ListByScope(ctx, store.ScopeAPIKey, key.ID)
+	budgets, err := s.keyUsageBudgets(ctx, key.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list budgets")
 		return
@@ -1625,7 +1653,7 @@ func displayModel(model, chainID string, chainNames map[string]string) string {
 
 func (s *Server) buildKeyUsageMap(ctx context.Context, key store.APIKey, days int) (map[string]any, error) {
 	// Get budgets scoped to this key.
-	budgets, err := s.budgets.ListByScope(ctx, store.ScopeAPIKey, key.ID)
+	budgets, err := s.keyUsageBudgets(ctx, key.ID)
 	if err != nil {
 		return nil, err
 	}
