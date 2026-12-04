@@ -38,11 +38,11 @@ func TestFilterAllowedTargetsGrantsWholeChain(t *testing.T) {
 		{Provider: "anthropic", Model: "claude-sonnet-4-6"},
 	}
 
-	got, err := s.filterAllowedTargets(context.Background(), keyID, "", "my-combo", true, targets)
+	got, err := s.filterAllowedTargets(context.Background(), keyID, "", "my-combo", "chain-combo", targets)
 	require.NoError(t, err)
 	require.Len(t, got, 2, "bare chain name grants every resolved step")
 
-	got, err = s.filterAllowedTargets(context.Background(), keyID, "", "chain:my-combo", true, targets)
+	got, err = s.filterAllowedTargets(context.Background(), keyID, "", "chain:my-combo", "chain-combo", targets)
 	require.NoError(t, err)
 	require.Len(t, got, 2, "chain: prefix grants every resolved step")
 }
@@ -54,7 +54,7 @@ func TestFilterAllowedTargetsChainNameDoesNotLeakToProviderModels(t *testing.T) 
 	s, keyID := newModelAccessTestServer(t, []string{"my-combo"})
 	targets := []dispatch.Target{{Provider: "openai", Model: "gpt-4o"}}
 
-	got, err := s.filterAllowedTargets(context.Background(), keyID, "", "openai/gpt-4o", false, targets)
+	got, err := s.filterAllowedTargets(context.Background(), keyID, "", "openai/gpt-4o", "", targets)
 	require.NoError(t, err)
 	require.Empty(t, got, "non-chain request does not inherit a chain-name grant")
 }
@@ -68,7 +68,7 @@ func TestFilterAllowedTargetsStepModelStillWorks(t *testing.T) {
 		{Provider: "anthropic", Model: "claude-sonnet-4-6"},
 	}
 
-	got, err := s.filterAllowedTargets(context.Background(), keyID, "", "openai/gpt-4o", false, targets)
+	got, err := s.filterAllowedTargets(context.Background(), keyID, "", "openai/gpt-4o", "", targets)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.Equal(t, "gpt-4o", got[0].Model)
@@ -83,7 +83,7 @@ func TestFilterAllowedTargetsWildcardOnStepsStillWorks(t *testing.T) {
 		{Provider: "openai", Model: "gpt-4o"},
 	}
 
-	got, err := s.filterAllowedTargets(context.Background(), keyID, "", "some-chain", true, targets)
+	got, err := s.filterAllowedTargets(context.Background(), keyID, "", "some-chain", "chain-combo", targets)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.Equal(t, "claude-sonnet-4-6", got[0].Model)
@@ -111,7 +111,7 @@ func TestFilterAllowedTargetsFollowsPlanLive(t *testing.T) {
 		{Provider: "openai", Model: "gpt-4o"},
 		{Provider: "google", Model: "gemini-2.0-flash"},
 	}
-	got, err := s.filterAllowedTargets(ctx, keyID, "p1", "gpt-4o", false, targets)
+	got, err := s.filterAllowedTargets(ctx, keyID, "p1", "gpt-4o", "", targets)
 	require.NoError(t, err)
 	require.Len(t, got, 1, "only the plan's model is allowed")
 
@@ -121,7 +121,7 @@ func TestFilterAllowedTargetsFollowsPlanLive(t *testing.T) {
 	plan.AllowedModels = "gpt-4o,gemini-2.0-flash"
 	require.NoError(t, db.Plans().Update(ctx, plan))
 
-	got, err = s.filterAllowedTargets(ctx, keyID, "p1", "gemini-2.0-flash", false, targets)
+	got, err = s.filterAllowedTargets(ctx, keyID, "p1", "gemini-2.0-flash", "", targets)
 	require.NoError(t, err)
 	require.Len(t, got, 2, "plan edit propagates live to the follower key")
 }

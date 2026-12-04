@@ -59,4 +59,26 @@ func TestPendingUsageCountsAgainstFamily(t *testing.T) {
 	eng.UsagePending(store.UsageRecord{TenantID: store.DefaultTenantID, TokenBalanceID: "bA", PromptTokens: 50, CompletionTokens: 40})
 	_, err := eng.Reserve(ctx, Scope{TokenBalanceID: "bA"}, tokenEstimate(20, 5))
 	require.Error(t, err)
+	pe := core.AsProviderError(err)
+	require.NotNil(t, pe)
+	require.Equal(t, CodeInsufficientTokens, pe.Code)
+	require.Equal(t, "token balance for this model family is used up", pe.Message)
+}
+
+func TestFamilyReleaseFreesHeldTokens(t *testing.T) {
+	ctx := context.Background()
+	eng, db := newTestEngine(t)
+	createBudget(t, db, familyBudget("bA", 100))
+	scope := Scope{APIKeyID: "k", TokenBalanceID: "bA"}
+
+	res, err := eng.Reserve(ctx, scope, tokenEstimate(60, 10))
+	require.NoError(t, err)
+	_, err = eng.Reserve(ctx, scope, tokenEstimate(60, 10))
+	require.Error(t, err, "the first hold leaves too little")
+
+	scope.Reservation = res.ID
+	eng.Release(scope)
+	scope.Reservation = 0
+	_, err = eng.Reserve(ctx, scope, tokenEstimate(60, 10))
+	require.NoError(t, err, "a released hold no longer counts against the family")
 }

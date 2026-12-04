@@ -160,7 +160,7 @@ func (s *Server) portalImageChains(r *http.Request, key store.APIKey, planID str
 			}
 			return nil, err
 		}
-		allowed, err := s.filterAllowedTargets(ctx, key.ID, key.PlanID, model, true, res.Targets)
+		allowed, err := s.filterAllowedTargets(ctx, key.ID, key.PlanID, model, res.PlanOpts.ChainID, res.Targets)
 		if err != nil {
 			return nil, err
 		}

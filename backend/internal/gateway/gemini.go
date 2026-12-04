@@ -95,7 +95,7 @@ func (s *Server) handleGeminiGenerate(w http.ResponseWriter, r *http.Request) {
 	req.Metadata.ChainID = resolved.PlanOpts.ChainID
 
 	if len(resolved.Targets) > 0 {
-		filtered, ferr := s.filterAllowedTargets(r.Context(), key.ID, key.PlanID, req.Model, resolved.PlanOpts.ChainID != "", resolved.Targets)
+		filtered, ferr := s.filterAllowedTargets(r.Context(), key.ID, key.PlanID, req.Model, resolved.PlanOpts.ChainID, resolved.Targets)
 		if ferr != nil {
 			writeError(w, http.StatusInternalServerError, "model access check failed")
 			return
@@ -106,6 +106,13 @@ func (s *Server) handleGeminiGenerate(w http.ResponseWriter, r *http.Request) {
 		}
 		resolved.Targets = filtered
 	}
+	gated, tail, balanceID, status, msg := s.tokenFamilyGate(r.Context(), key, resolved.PlanOpts.ChainID, req.Model, resolved.Targets, resolved.PlanOpts.PinnedTail)
+	if status != 0 {
+		writeError(w, status, msg)
+		return
+	}
+	resolved.Targets, resolved.PlanOpts.PinnedTail = gated, tail
+	req.Metadata.TokenBalanceID = balanceID
 	s.traceOf(r).routed(resolved.Targets)
 	affinityKey := requestAffinityKey(r, req)
 	req.Metadata.ContextAffinityKey = affinityKey
@@ -118,6 +125,10 @@ func (s *Server) handleGeminiGenerate(w http.ResponseWriter, r *http.Request) {
 	tokenState, err := s.tokenKeyState(r.Context(), key)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "limit resolution failed")
+		return
+	}
+	if tokenState.isToken && req.Metadata.TokenBalanceID == "" {
+		writeError(w, http.StatusForbidden, "access denied: this API key is not permitted to use model "+req.Model)
 		return
 	}
 

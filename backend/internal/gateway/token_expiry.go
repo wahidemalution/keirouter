@@ -17,13 +17,16 @@ const tokenSubCacheTTL = 30 * time.Second
 type tokenSubEntry struct {
 	expiresAt time.Time
 	isToken   bool
-	// planID is the configured token plan when isToken; its allowed models
-	// are the key's whitelist.
+	// planID is the configured token plan when isToken; it sets the key's
+	// rate limits. Model access comes from families.
 	planID string
 	// rpm and concurrency are the subscription's own key limits; nil
 	// follows the plan.
 	rpm, concurrency *int64
-	loaded           time.Time
+	// families maps a chain id to the family route of a family the key's
+	// owner holds a balance in, active or not.
+	families map[string]familyRoute
+	loaded   time.Time
 }
 
 // tokenSubCache keeps the per-key expiry lookup off the request hot path. The
@@ -31,6 +34,9 @@ type tokenSubEntry struct {
 type tokenSubCache struct {
 	mu sync.RWMutex
 	m  map[string]tokenSubEntry
+	// gen moves on every invalidation; a load that started before one is
+	// not cached, so it cannot put back state the invalidation removed.
+	gen uint64
 }
 
 // expired reports whether this is a token-package key whose subscription has
@@ -49,6 +55,7 @@ func (s *Server) tokenKeyState(ctx context.Context, key store.APIKey) (tokenSubE
 	c := &s.tokenSubs
 	c.mu.RLock()
 	ent, ok := c.m[keyID]
+	gen := c.gen
 	c.mu.RUnlock()
 	if ok && now.Sub(ent.loaded) < tokenSubCacheTTL {
 		return ent, nil
@@ -59,6 +66,9 @@ func (s *Server) tokenKeyState(ctx context.Context, key store.APIKey) (tokenSubE
 		ent = tokenSubEntry{
 			expiresAt: sub.ExpiresAt, isToken: true, loaded: now,
 			rpm: sub.RPMLimit, concurrency: sub.ConcurrencyLimit,
+		}
+		if ent.families, err = s.loadFamilyRoutes(ctx, sub.GoogleSub); err != nil {
+			return tokenSubEntry{}, err
 		}
 	case errors.Is(err, store.ErrNotFound):
 		// A zero expiry is always in the past.
@@ -77,10 +87,12 @@ func (s *Server) tokenKeyState(ctx context.Context, key store.APIKey) (tokenSubE
 		}
 	}
 	c.mu.Lock()
-	if c.m == nil {
-		c.m = make(map[string]tokenSubEntry)
+	if c.gen == gen {
+		if c.m == nil {
+			c.m = make(map[string]tokenSubEntry)
+		}
+		c.m[keyID] = ent
 	}
-	c.m[keyID] = ent
 	c.mu.Unlock()
 	return ent, nil
 }
@@ -124,5 +136,6 @@ func tokenEndpointAllowed(method, path string) bool {
 func (s *Server) invalidateTokenSub(keyID string) {
 	s.tokenSubs.mu.Lock()
 	delete(s.tokenSubs.m, keyID)
+	s.tokenSubs.gen++
 	s.tokenSubs.mu.Unlock()
 }
