@@ -537,7 +537,7 @@ func (s *Server) publicModelDetail(w http.ResponseWriter, r *http.Request) {
 	// with surplus-any. A chain without a surplus-trusted or surplus-any
 	// slug does not route through them and gets no price.
 	trusted := prefix == market.SurplusTrustedPrefix
-	anyProviders := detailAnyProviders(c)
+	anyProviders := detailAnyProviders(c, name)
 	if snap, ok := s.detailSnapshot(c, slug); trusted && ok {
 		blocked := slices.Clone(settings.SurplusBlockedProviders)
 		slices.Sort(blocked)
@@ -619,11 +619,12 @@ func detailSurplusModel(c store.Chain) (name, prefix, slug string, ok bool) {
 }
 
 // detailAnyProviders is the sorted lowercase ids of the providers the chain
-// pins with surplus-any, whose untrusted offers the popup lists too.
-func detailAnyProviders(c store.Chain) []string {
+// pins with surplus-any for model, whose untrusted offers the popup lists too.
+// An any step for another model routes none of this model's offers.
+func detailAnyProviders(c store.Chain, model string) []string {
 	set := map[string]bool{}
 	for _, slug := range surplusSlugs(c) {
-		if kind, provider, _, ok := market.ParsePinnedSlug(slug); ok && kind == market.PinAny {
+		if kind, provider, m, ok := market.ParsePinnedSlug(slug); ok && kind == market.PinAny && m == model {
 			set[provider] = true
 		}
 	}

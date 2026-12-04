@@ -591,3 +591,27 @@ func TestModelDetailSurplusAnyListsUntrustedOffers(t *testing.T) {
 	require.Len(t, routes, 1)
 	require.Equal(t, "InferHub", routes[0].(map[string]any)["name"])
 }
+
+func TestModelDetailSurplusAnyScopedToModel(t *testing.T) {
+	db, gw, f := detailFixture(t)
+	f.book.Store(`{"offers":[
+ {"provider_id":"inferhub","provider":"InferHub","price_input_per_1m":100000,"price_output_per_1m":400000,"direct_input_per_1m":1000000,"direct_output_per_1m":4000000,"available":true,"healthy":true,"trusted":false}
+]}`)
+	now := time.Now().UTC()
+	require.NoError(t, db.Chains().Create(context.Background(), store.Chain{
+		ID: "mix", TenantID: store.DefaultTenantID, Name: "mix-model", Strategy: "priority",
+		Steps: []store.ChainStep{
+			{ID: "m1", Provider: "custom-openai-surplus", Model: "glm", MarketSlug: "surplus-trusted@zai:glm"},
+			{ID: "m2", Provider: "custom-openai-surplus", Model: "kimi", MarketSlug: "surplus-any@inferhub:kimi"},
+		},
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	zai := market.TrustedQuote{Found: true, BestIn: 0.1, BestOut: 0.4, CapIn: 0.1, CapOut: 0.4, Providers: []string{"zai"}}
+	hub := market.TrustedQuote{Found: true, BestIn: 0.1, BestOut: 0.4, CapIn: 0.1, CapOut: 0.4, Providers: []string{"inferhub"}}
+	gw.marketCache.Replace([]market.Model{
+		zai.PinnedModel(market.PinTrusted, "zai", "glm"),
+		hub.PinnedModel(market.PinAny, "inferhub", "kimi"),
+	})
+	_, out := getDetail(t, gw.routes(), "?model=mix-model")
+	require.NotEqualValues(t, 1, out["offer_count"], "an any step for kimi must not expose inferhub offers for glm")
+}
