@@ -85,6 +85,7 @@ func abandonedRequest(stream bool) *core.ChatRequest {
 	maxTokens := 500
 	req.MaxTokens = &maxTokens
 	req.Stream = stream
+	req.Metadata.TokenBalanceID = "bal-test"
 	return req
 }
 

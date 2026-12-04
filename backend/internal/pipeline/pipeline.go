@@ -262,6 +262,9 @@ type Result struct {
 
 // Chat runs a non-streaming request through the full pipeline with fallback.
 func (p *Pipeline) Chat(ctx context.Context, req *core.ChatRequest, opts Options) (*Result, error) {
+	if err := tokenBalanceGuard(req, opts); err != nil {
+		return nil, err
+	}
 	res, err := p.chat(ctx, req, opts)
 	// Backstop: drop the budget reservation if no path settled it. Release
 	// after Confirm is a no-op.
@@ -749,6 +752,9 @@ func streamRateLimitWait(pe *core.ProviderError, retries int, budget time.Durati
 // fallbackable, the pipeline may re-plan after a short wait. Explicit upstream
 // reset times and account-wide Kiro limits are returned immediately.
 func (p *Pipeline) Stream(ctx context.Context, req *core.ChatRequest, opts Options) (*StreamResult, error) {
+	if err := tokenBalanceGuard(req, opts); err != nil {
+		return nil, err
+	}
 	sr, err := p.stream(ctx, req, opts)
 	if err != nil {
 		// Covers error exits that neither confirm nor release; a no-op after
@@ -1762,6 +1768,16 @@ func rateLimitError(decision limits.Decision) *core.ProviderError {
 		Message:    msg,
 		RetryAfter: decision.RetryAfter,
 	}
+}
+
+// tokenBalanceGuard is the last line of defense for token keys: a metered
+// request with no family balance would spend unmetered, so it is refused
+// before any budget hold, provider call or usage row.
+func tokenBalanceGuard(req *core.ChatRequest, opts Options) error {
+	if opts.TokenMetered && req.Metadata.TokenBalanceID == "" {
+		return &core.ProviderError{Kind: core.ErrInternal, Message: "token request has no family balance"}
+	}
+	return nil
 }
 
 func (p *Pipeline) preflight(ctx context.Context, req *core.ChatRequest, opts Options) error {

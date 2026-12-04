@@ -175,7 +175,9 @@ func TestStreamWithoutOutputGuardrailsKeepsZeroCopy(t *testing.T) {
 	d := newPlannerDispatcherWithConnector(t, rawForbiddenConnector{}, "acc-1")
 	p := New(Deps{Dispatcher: d, Meter: m})
 	// Only token package streams are direct-eligible; PAYG needs usage.cost.
-	result, err := p.Stream(context.Background(), guardrailStreamRequest("hello"), Options{
+	req := guardrailStreamRequest("hello")
+	req.Metadata.TokenBalanceID = "bal-test"
+	result, err := p.Stream(context.Background(), req, Options{
 		Targets:      []dispatch.Target{{Provider: "openai", Model: "gpt-4o"}},
 		TokenMetered: true,
 	})
