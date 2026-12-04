@@ -1910,7 +1910,7 @@ func retryOutputCap(md core.RequestMetadata, prior core.Usage) (int64, bool) {
 
 // budgetScopeFor is the budget scope of a request, carrying its reservation.
 func budgetScopeFor(md core.RequestMetadata) budget.Scope {
-	return budget.Scope{TenantID: md.TenantID, ProjectID: md.ProjectID, APIKeyID: md.APIKeyID, Reservation: md.BudgetReservation}
+	return budget.Scope{TenantID: md.TenantID, ProjectID: md.ProjectID, APIKeyID: md.APIKeyID, TokenBalanceID: md.TokenBalanceID, Reservation: md.BudgetReservation}
 }
 
 // estimateRequest returns the padded prompt token estimate and the request's
@@ -2677,6 +2677,7 @@ func (p *Pipeline) recordOutcomeWithTTFT(ctx context.Context, meta core.RequestM
 	ev.ProjectID = meta.ProjectID
 	ev.APIKeyID = meta.APIKeyID
 	ev.ChainID = meta.ChainID
+	ev.TokenBalanceID = meta.TokenBalanceID
 	ev.FallbackCount = meta.FallbackCount
 	ev.Guardrail = meta.Guardrail.Summary()
 	ev.AccountID = attempt.Account.ID

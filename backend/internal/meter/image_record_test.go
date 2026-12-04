@@ -78,3 +78,12 @@ func TestPersistedNotifiesTrackersAndObservers(t *testing.T) {
 	require.Zero(t, log.open())
 	require.Equal(t, []string{rec.ID}, observed)
 }
+
+func TestBuildRecordCarriesTokenBalanceID(t *testing.T) {
+	m := New(&memUsage{rows: map[string]bool{}}, nil, nil)
+	ev := imageEvent(1, 8400, 4200)
+	ev.TokenBalanceID = "bal-1"
+	rec, _, err := m.BuildRecord(ev)
+	require.NoError(t, err)
+	require.Equal(t, "bal-1", rec.TokenBalanceID)
+}
