@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -318,4 +319,70 @@ func TestMigratePostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, own)
 	require.NoError(t, s.migrateTokenFamilies(ctx))
+}
+
+// balanceSnapshot maps every balance id to its budget limit and expiry.
+func balanceSnapshot(t *testing.T, s *Server) map[string]string {
+	t.Helper()
+	rows, err := s.db.SQL().QueryContext(context.Background(),
+		`SELECT b.id, bu.limit_tokens, b.expires_at FROM token_family_balances b JOIN budgets bu ON bu.id = b.budget_id`)
+	require.NoError(t, err)
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, exp string
+		var limit int64
+		require.NoError(t, rows.Scan(&id, &limit, &exp))
+		out[id] = exp + "|" + strconv.FormatInt(limit, 10)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+func TestMigrateRerunAfterFamilyDeletedKeepsBalances(t *testing.T) {
+	f := newMigFix(t)
+	ctx := context.Background()
+	require.NoError(t, f.s.migrateTokenFamilies(ctx))
+	before := balanceSnapshot(t, f.s)
+	require.Len(t, before, 3)
+
+	// The family is deleted (allowed with no active balances or packages).
+	_, err := f.s.db.SQL().ExecContext(ctx, `DELETE FROM token_family_chains WHERE family_id = 'token-family-gpt'`)
+	require.NoError(t, err)
+	_, err = f.s.db.SQL().ExecContext(ctx, `DELETE FROM token_families WHERE id = 'token-family-gpt'`)
+	require.NoError(t, err)
+	require.NoError(t, f.s.migrateTokenFamilies(ctx))
+	require.Equal(t, before, balanceSnapshot(t, f.s), "a done migration never re-runs")
+
+	// Even with the done marker lost, an existing balance is never rewritten.
+	require.NoError(t, tokenpkg.Save(ctx, f.s.db.Settings(), tokenpkg.Settings{Enabled: true, PlanID: tokenpkg.DefaultPlanID}))
+	require.NoError(t, f.s.migrateTokenFamilies(ctx))
+	require.Equal(t, before, balanceSnapshot(t, f.s), "existing balances keep limit and expiry")
+}
+
+func TestMigrateUsesTightestTokenBudget(t *testing.T) {
+	f := newMigFix(t)
+	ctx := context.Background()
+	_, keyID := seedLegacyTokenUser(t, f.s, "sub-two", 100_000, 10_000, time.Now().Add(48*time.Hour))
+	now := time.Now()
+	require.NoError(t, f.s.budgets.Create(ctx, store.Budget{
+		ID: "legacy-tight-" + keyID, TenantID: store.DefaultTenantID, ScopeKind: store.ScopeAPIKey, ScopeID: keyID,
+		LimitTokens: 40_000, Period: "total", AlertPct: 80, HardCutoff: true, CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, f.s.migrateTokenFamilies(ctx))
+	rem, _ := f.remaining(t, "sub-two")
+	require.EqualValues(t, 30_000, rem, "min(100000, 40000) - 10000")
+	own, err := f.s.budgets.ListByScope(ctx, store.ScopeAPIKey, keyID)
+	require.NoError(t, err)
+	require.Empty(t, own)
+}
+
+func TestMigrateLosingTheCreateRaceIsNotAnError(t *testing.T) {
+	f := newMigFix(t)
+	ctx := context.Background()
+	now := time.Now()
+	require.NoError(t, f.s.db.TokenFamilies().Create(ctx, store.TokenFamily{
+		ID: gptFamilyID, TenantID: store.DefaultTenantID, Name: "GPT", Enabled: true, CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, f.s.migrateTokenFamilies(ctx))
 }

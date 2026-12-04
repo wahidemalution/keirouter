@@ -45,14 +45,11 @@ func (s *Server) migrateTokenFamilies(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A set id means the move is done. It must never run again, even when
+	// the family was deleted later: the old budgets are gone by then, so a
+	// second run would read every balance as empty.
 	if settings.DefaultFamilyID != "" {
-		_, err := s.db.TokenFamilies().Get(ctx, settings.DefaultFamilyID)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
+		return nil
 	}
 	plan, err := s.db.Plans().Get(ctx, settings.PlanID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -77,13 +74,24 @@ func (s *Server) migrateTokenFamilies(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := s.db.TokenFamilies().CreateOnTx(ctx, tx, family); err != nil {
+	if err := s.db.TokenFamilies().CreateOnTx(ctx, tx, family); errors.Is(err, store.ErrAlreadyExists) {
+		// Another instance won the race and saved the settings with it.
+		s.log.Info("token families: family GPT already created by another instance")
+		return nil
+	} else if err != nil {
 		return fmt.Errorf("token families: create family GPT: %w", err)
 	}
 	if _, err := s.db.TokenPackages().SetFamilyWhereEmptyOnTx(ctx, tx, family.ID); err != nil {
 		return err
 	}
 	for _, l := range legacy {
+		// A balance that exists already holds real purchases and usage.
+		if _, err := s.db.TokenFamilyBalances().GetOnTx(ctx, tx, l.sub.GoogleSub, family.ID); err == nil {
+			s.log.Info("token families: balance already exists; left as is", "sub", l.sub.GoogleSub)
+			continue
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
 		bal, bud, err := s.ensureFamilyBalanceOnTx(ctx, tx, l.sub.GoogleSub, l.sub.KeyID, family.ID, now)
 		if err != nil {
 			return err
@@ -169,7 +177,10 @@ func (s *Server) legacyTokenBalances(ctx context.Context, now time.Time) ([]lega
 		var limit int64
 		for _, b := range buds {
 			if b.LimitTokens > 0 {
-				limit = b.LimitTokens
+				// The old engine enforced every budget, so the tightest rules.
+				if limit == 0 || b.LimitTokens < limit {
+					limit = b.LimitTokens
+				}
 				l.budgetIDs = append(l.budgetIDs, b.ID)
 			}
 		}
