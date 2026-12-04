@@ -765,6 +765,12 @@ func (s *Server) handlePortalUsage(w http.ResponseWriter, r *http.Request) {
 // writePortalKeyUsage writes the usage payload of one portal-owned key. With
 // hideCost the payload carries no cost or spend values (token-package keys).
 func (s *Server) writePortalKeyUsage(w http.ResponseWriter, r *http.Request, keyID string, hideCost bool) {
+	s.writePortalKeyUsageFamily(w, r, keyID, hideCost, "")
+}
+
+// writePortalKeyUsageFamily is writePortalKeyUsage with the recent requests
+// narrowed to one token family.
+func (s *Server) writePortalKeyUsageFamily(w http.ResponseWriter, r *http.Request, keyID string, hideCost bool, familyID string) {
 	key, err := s.identity.Keys().Get(r.Context(), keyID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -774,7 +780,7 @@ func (s *Server) writePortalKeyUsage(w http.ResponseWriter, r *http.Request, key
 		writeError(w, http.StatusInternalServerError, "failed to load key")
 		return
 	}
-	payload, err := s.buildKeyUsageMap(r.Context(), key, parseUsageDays(r))
+	payload, err := s.buildKeyUsageMapFamily(r.Context(), key, parseUsageDays(r), familyID)
 	if err != nil {
 		s.log.Error("portal usage: build failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "failed to build usage")

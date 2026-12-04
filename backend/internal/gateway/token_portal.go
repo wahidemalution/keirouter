@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -56,15 +58,23 @@ func (s *Server) handlePortalTokenPackages(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	famInfo := map[string]map[string]any{}
+	if len(pkgs) > 0 {
+		if famInfo, err = s.enabledFamilyInfo(ctx); err != nil {
+			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+			return
+		}
+	}
 	out := make([]map[string]any, 0, len(pkgs))
 	for _, p := range pkgs {
-		if !p.Enabled {
+		fam, listed := famInfo[p.FamilyID]
+		if !p.Enabled || !listed {
 			continue
 		}
 		item := map[string]any{
 			"id": p.ID, "name": p.Name, "kind": string(p.Kind), "tokens": p.Tokens,
 			"days": p.Days, "price_idr": p.PriceIDR, "featured": p.Featured,
-			"rpm_limit": nil, "concurrency_limit": nil,
+			"rpm_limit": nil, "concurrency_limit": nil, "family": fam,
 		}
 		if p.Kind == store.TokenPackageTokens {
 			// The key limits a buyer gets from this package: its own, else
@@ -82,12 +92,41 @@ func (s *Server) handlePortalTokenPackages(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+// enabledFamilyInfo maps the id of every enabled family to the {id, name,
+// models} block packages carry. models are the family's listed chain names.
+func (s *Server) enabledFamilyInfo(ctx context.Context) (map[string]map[string]any, error) {
+	families, err := s.db.TokenFamilies().List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	chains, err := s.chains.ListByTenant(ctx, store.DefaultTenantID)
+	if err != nil {
+		return nil, err
+	}
+	chainByID := make(map[string]store.Chain, len(chains))
+	for _, c := range chains {
+		chainByID[c.ID] = c
+	}
+	out := map[string]map[string]any{}
+	for _, f := range families {
+		if !f.Enabled {
+			continue
+		}
+		models := []string{}
+		for _, fc := range f.Chains {
+			if c, ok := chainByID[fc.ChainID]; ok && c.Listed() {
+				models = append(models, c.Name)
+			}
+		}
+		sort.Strings(models)
+		out[f.ID] = map[string]any{"id": f.ID, "name": f.Name, "models": models}
+	}
+	return out, nil
+}
+
 // handlePortalTokenStatus returns the caller's token package: whether it is
-// active or disabled, its expiry, token usage against the limit and the
+// active or disabled, its latest expiry, one entry per family balance and the
 // key's models.
-// used_tokens counts the key's whole history; a new period raises the limit
-// past the old usage, so limit - used is what is left. period_tokens is what
-// the current period was granted, or 0 when expired or unknown.
 func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request) {
 	sessionSub, ok := s.portalSubject(r)
 	if !ok {
@@ -106,8 +145,8 @@ func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	out := map[string]any{
-		"active": false, "exists": false, "disabled": false, "expires_at": "", "used_tokens": int64(0),
-		"limit_tokens": int64(0), "period_tokens": int64(0), "key_display": "", "models": tokenPlanModels(plan),
+		"active": false, "exists": false, "disabled": false, "expires_at": "",
+		"families": []tokenFamilyOut{}, "key_display": "", "models": tokenPlanModels(plan),
 	}
 	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, portalGoogleSub(sessionSub))
 	if errors.Is(err, store.ErrNotFound) {
@@ -124,7 +163,7 @@ func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
-	used, limit, err := s.tokenUsage(ctx, sub.KeyID, now)
+	views, err := s.tokenFamilyViews(ctx, tenantOf(key), sub.GoogleSub, sub.KeyID, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
@@ -141,56 +180,15 @@ func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request)
 	out["disabled"] = key.Disabled
 	out["active"] = now.Before(sub.ExpiresAt)
 	out["expires_at"] = sub.ExpiresAt.UTC().Format(time.RFC3339)
-	out["used_tokens"] = used
-	out["limit_tokens"] = limit
+	out["families"] = familyOuts(views)
 	out["key_display"] = key.Display
-	if now.Before(sub.ExpiresAt) {
-		period, err := s.tokenPeriodTokens(ctx, sub, limit, used)
-		if err != nil {
-			// Only a progress bar needs it; the balance above still stands.
-			s.log.Error("token: period tokens failed", "key", sub.KeyID, "err", err)
-		}
-		out["period_tokens"] = period
-	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// tokenPeriodTokens returns the tokens granted in the subscription's current
-// period, or 0 when its orders and adjustments do not add up.
-func (s *Server) tokenPeriodTokens(ctx context.Context, sub store.TokenSubscription, limit, used int64) (int64, error) {
-	orders, err := s.db.PaymentOrders().ListTokenOrdersBySub(ctx, sub.GoogleSub)
-	if err != nil {
-		return 0, err
-	}
-	var purchases []tokenpkg.Purchase
-	for _, o := range orders {
-		// markTokenOrderPaid grants nothing for an order it leaves to refund.
-		granted := o.Status == store.PaymentCompleted || o.Status == store.PaymentManual
-		if !granted || strings.HasPrefix(o.Reason, "refund_required") {
-			continue
-		}
-		at, err := time.Parse(time.RFC3339, o.PaidAt)
-		if err != nil {
-			return 0, err
-		}
-		purchases = append(purchases, tokenpkg.Purchase{
-			At: at, Kind: store.TokenPackageKind(o.TokenKind), Tokens: o.TokenAmount, Days: o.TokenDays,
-		})
-	}
-	records, err := s.db.TokenAdjustments().ListByKey(ctx, sub.KeyID)
-	if err != nil {
-		return 0, err
-	}
-	adjustments := make([]tokenpkg.Adjustment, 0, len(records))
-	for _, a := range records {
-		adjustments = append(adjustments, tokenpkg.Adjustment{At: a.CreatedAt, Tokens: a.DeltaTokens})
-	}
-	return tokenpkg.PeriodTokens(purchases, adjustments, sub.ExpiresAt, limit, used), nil
-}
-
 // tokenUsage returns the tokens a token key has used over its whole history
-// and its current token limit, each summed over the key's family balances
-// (0 when it has none).
+// and its current token limit, each summed over all of the key's family
+// balances, expired ones included (0 when it has none). It serves the admin
+// subscriber list; customer APIs use tokenFamilyViews.
 func (s *Server) tokenUsage(ctx context.Context, keyID string, now time.Time) (used, limit int64, err error) {
 	sub, err := s.db.TokenSubscriptions().GetByKey(ctx, keyID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -238,7 +236,19 @@ func (s *Server) handlePortalTokenUsage(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "failed to load token package")
 		return
 	}
-	s.writePortalKeyUsage(w, r, sub.KeyID, true)
+	familyID := strings.TrimSpace(r.URL.Query().Get("family_id"))
+	if familyID != "" {
+		bals, err := s.db.TokenFamilyBalances().ListBySub(r.Context(), sub.GoogleSub)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to load token package")
+			return
+		}
+		if !slices.ContainsFunc(bals, func(b store.TokenFamilyBalance) bool { return b.FamilyID == familyID }) {
+			writeError(w, http.StatusNotFound, "no balance in this family")
+			return
+		}
+	}
+	s.writePortalKeyUsageFamily(w, r, sub.KeyID, true, familyID)
 }
 
 // handlePortalTokenKeyReveal returns the plaintext of the caller's token key.
