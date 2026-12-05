@@ -1737,9 +1737,12 @@ export type N9routerAnalyzeResult = Partial<
 
 class APIError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** The server's error.code, when it sends one (e.g. chain_in_other_family). */
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -1786,13 +1789,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   });
   if (!res.ok) {
     let message = res.statusText;
+    let code: string | undefined;
     try {
       const data = await res.json();
       message = data?.error?.message ?? message;
+      code = data?.error?.code;
     } catch {
       // keep statusText
     }
-    throw new APIError(res.status, message);
+    throw new APIError(res.status, message, code);
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
@@ -1989,10 +1994,14 @@ export interface KeyUsageData {
   }[];
   recent?: PortalRecentRequest[];
   days?: number;
+  /** Token keys only: one entry per family balance. */
+  token_families?: PortalTokenFamily[];
 }
 
 export interface PortalRecentRequest {
   id: string;
+  /** Token keys: the family whose balance paid for the request. */
+  family?: string;
   provider: string;
   /** Provider as the customer knows it, e.g. "DeepSeek" for a Surplus route. */
   provider_name?: string;
@@ -2153,8 +2162,10 @@ export async function setKeyFinalFallback(id: string, model: string, enabled: bo
   );
 }
 
-async function fetchPortalKeyUsage(path: string, days?: number): Promise<KeyUsageData> {
-  const qs = days ? `?days=${days}` : "";
+async function fetchPortalKeyUsage(path: string, days?: number, extra?: Record<string, string>): Promise<KeyUsageData> {
+  const params = new URLSearchParams(extra);
+  if (days) params.set("days", String(days));
+  const qs = params.toString() ? `?${params}` : "";
   const resp = await fetch(`${path}${qs}`);
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(data.error?.message || data.error || "Failed to load usage");
@@ -2166,9 +2177,9 @@ export function fetchPortalUsage(days?: number): Promise<KeyUsageData> {
   return fetchPortalKeyUsage("/portal/api/usage", days);
 }
 
-/** Usage of the token package key. */
-export function fetchPortalTokenUsage(days?: number): Promise<KeyUsageData> {
-  return fetchPortalKeyUsage("/portal/api/token/usage", days);
+/** Usage of the token package key. familyId narrows the request log to one family. */
+export function fetchPortalTokenUsage(days?: number, familyId?: string): Promise<KeyUsageData> {
+  return fetchPortalKeyUsage("/portal/api/token/usage", days, familyId ? { family_id: familyId } : undefined);
 }
 
 /** One model the portal key may call, with its best price per 1M tokens. */
@@ -2283,6 +2294,9 @@ export interface PaymentOrder {
 
 export interface TokenSettings {
   enabled: boolean;
+  /** The family that existing token users were moved into. */
+  default_family_id?: string;
+  /** The token plan's models; read only, families decide what a key may call. */
   allowed_models: string[];
   /** 0 = unlimited. */
   rpm_limit: number;
@@ -2290,7 +2304,57 @@ export interface TokenSettings {
   concurrency_limit: number;
 }
 
-export type TokenSettingsInput = Partial<TokenSettings>;
+export type TokenSettingsInput = Partial<Pick<TokenSettings, "enabled" | "rpm_limit" | "concurrency_limit">>;
+
+/** A chain step named by the fields the step lock matches on. */
+export interface TokenStepRef {
+  provider: string;
+  model: string;
+  account_id: string;
+  market_slug?: string;
+}
+
+export interface TokenFamilyChain {
+  chain_id: string;
+  /** Empty when the chain was deleted. */
+  chain_name: string;
+  /** Empty allows every step. */
+  allowed_steps: (TokenStepRef & { missing: boolean })[];
+  allow_fallback: boolean;
+  /** allow_fallback is on but the chain's fallback is not the approved one any more. */
+  fallback_missing: boolean;
+  fallback_provider: string;
+  fallback_model: string;
+  steps: (TokenStepRef & { display_name?: string; price_in: number; price_out: number })[];
+}
+
+export interface TokenFamily {
+  id: string;
+  name: string;
+  enabled: boolean;
+  sort: number;
+  /** Users whose balance in this family has not expired. */
+  active_holders: number;
+  chains: TokenFamilyChain[];
+}
+
+export interface TokenFamilyInput {
+  name: string;
+  enabled: boolean;
+  sort: number;
+  chains: { chain_id: string; allowed_steps: TokenStepRef[]; allow_fallback: boolean }[];
+}
+
+/** One family balance of a subscriber. */
+export interface TokenSubscriberBalance {
+  family_id: string;
+  family_name: string;
+  expires_at: string;
+  active: boolean;
+  used_tokens: number;
+  limit_tokens: number;
+  tokens_left: number;
+}
 
 export type TokenPackageKind = "tokens" | "days";
 
@@ -2308,6 +2372,8 @@ export interface TokenPackage {
   /** The package's own key limit; null follows the token plan. Always null for a days package. */
   rpm_limit: number | null;
   concurrency_limit: number | null;
+  /** "" for a package with no family, which cannot be on sale. */
+  family_id: string;
 }
 
 export interface TokenPackageInput {
@@ -2322,6 +2388,7 @@ export interface TokenPackageInput {
   /** null follows the token plan. */
   rpm_limit: number | null;
   concurrency_limit: number | null;
+  family_id: string;
 }
 
 export interface TokenOverview {
@@ -2372,17 +2439,21 @@ export interface TokenSubscription {
   email: string;
   key_id: string;
   key_display: string;
-  /** All-time usage; remaining = limit_tokens - used_tokens. */
+  /** Summed over every family balance, expired ones included. */
   used_tokens: number;
   limit_tokens: number;
+  /** The latest expiry over all families. */
   expires_at: string;
   active: boolean;
   disabled: boolean;
+  balances: TokenSubscriberBalance[];
 }
 
 /** One manual change to a token key's balance. */
 export interface TokenAdjustment {
   id: string;
+  /** Empty on adjustments made before families existed. */
+  family_id?: string;
   delta_tokens: number;
   reason: string;
   limit_before_tokens: number;
@@ -3212,6 +3283,11 @@ export const api = {
     request<TokenPackage>("PUT", `/token-packages/${encodeURIComponent(id)}`, input),
   deleteTokenPackage: (id: string) => request<void>("DELETE", `/token-packages/${encodeURIComponent(id)}`),
   getTokenOverview: () => request<TokenOverview>("GET", "/token-packages/overview"),
+  listTokenFamilies: () => request<TokenFamily[]>("GET", "/token-packages/families"),
+  createTokenFamily: (input: TokenFamilyInput) => request<TokenFamily>("POST", "/token-packages/families", input),
+  updateTokenFamily: (id: string, input: TokenFamilyInput) =>
+    request<TokenFamily>("PUT", `/token-packages/families/${encodeURIComponent(id)}`, input),
+  deleteTokenFamily: (id: string) => request<void>("DELETE", `/token-packages/families/${encodeURIComponent(id)}`),
   listTokenSubscriptions: () => request<TokenSubscription[]>("GET", "/token-packages/subscriptions"),
   toggleTokenKey: (sub: string) =>
     request<{ disabled: boolean }>("POST", `/token-packages/subscriptions/${encodeURIComponent(sub)}/key/toggle`),
@@ -3220,7 +3296,7 @@ export const api = {
   listTokenSubscriberOrders: (sub: string) =>
     request<{ orders: TokenSubscriberOrder[] }>("GET", `/token-packages/subscriptions/${encodeURIComponent(sub)}/orders`),
   /** Send tokens_left to set the balance, or delta_tokens to add (negative removes). */
-  adjustTokenKey: (sub: string, input: ({ tokens_left: number } | { delta_tokens: number }) & { reason: string; idempotency_key: string }) =>
+  adjustTokenKey: (sub: string, input: ({ tokens_left: number } | { delta_tokens: number }) & { family_id: string; reason: string; idempotency_key: string }) =>
     request<{ adjustment: TokenAdjustment }>("POST", `/token-packages/subscriptions/${encodeURIComponent(sub)}/tokens`, input),
   paymentSummary: () => request<PaymentSummary>("GET", "/payments/summary"),
   paymentEconomics: () => request<UsageEconomics>("GET", "/payments/economics"),
@@ -4151,6 +4227,33 @@ export interface TokenPackageOffer {
   days: number;
   price_idr: number;
   featured: boolean;
+  /** The key limits the package gives; null when unlimited. Always null for a days package. */
+  rpm_limit: number | null;
+  concurrency_limit: number | null;
+  family: TokenOfferFamily;
+}
+
+/** The family a package fills; models are its listed chains. */
+export interface TokenOfferFamily {
+  id: string;
+  name: string;
+  models: string[];
+}
+
+/** One family balance of the signed-in token key. */
+export interface PortalTokenFamily {
+  id: string;
+  name: string;
+  /** The family's expiry has not passed. */
+  active: boolean;
+  expires_at: string;
+  tokens_remaining: number;
+  /** Usage since this balance started, across all its periods. */
+  tokens_used: number;
+  /** Tokens granted in the current period, for a share-left bar; 0 when expired or unknown. */
+  period_tokens: number;
+  /** The family's chains as the step lock allows them now. */
+  models: string[];
 }
 
 export interface PortalTokenPackages {
@@ -4168,17 +4271,10 @@ export interface PortalTokenStatus {
   exists: boolean;
   /** The admin disabled the token key; it cannot be used or topped up. */
   disabled: boolean;
-  /** RFC3339, or "" without a package. */
+  /** RFC3339, or "" without a package. The latest expiry over all families. */
   expires_at: string;
-  /** All-time usage of the key; remaining is limit_tokens - used_tokens. */
-  used_tokens: number;
-  limit_tokens: number;
-  /**
-   * Tokens granted in the current period, for showing a share left. The limit
-   * also holds what earlier periods used. 0 when expired or unknown; absent
-   * from older servers.
-   */
-  period_tokens?: number;
+  /** One entry per family the user ever bought; [] without a package. */
+  families: PortalTokenFamily[];
   key_display: string;
   models: string[];
 }

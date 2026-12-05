@@ -486,7 +486,7 @@ const CATALOGUE: { group: string; note?: string; entries: CatalogueEntry[] }[] =
       { method: "GET", path: "/v1/models", purpose: "List model IDs available to the calling key", format: "OpenAI" },
       { method: "GET", path: "/v1/models/info", purpose: "Metadata for one model, by ?id=provider/model", format: "KeiRouter" },
       { method: "GET", path: "/v1/models/{kind}", purpose: "List models of one kind, or routing chains with kind=chains", format: "KeiRouter" },
-      { method: "GET", path: "/v1/keys/me/usage", purpose: "Token budget and spend for the calling key", format: "KeiRouter" },
+      { method: "GET", path: "/v1/keys/me/usage", purpose: "Balance and spend for the calling key; token package keys add token_families, one balance per family", format: "KeiRouter" },
     ],
   },
   {

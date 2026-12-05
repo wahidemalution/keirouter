@@ -2,9 +2,8 @@ import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router-dom";
 import { fetchPortalStatus, type PortalTokenOrder, type TokenPackageOffer } from "../../lib/api";
-import { vendorOf } from "../../lib/modelVendor";
 import { portal } from "../../lib/portalRoutes";
-import { Empty, LoadError, PageHeader, PanelCard, ProviderIcon, formatDateTime, Spinner } from "./components";
+import { Empty, LoadError, PageHeader, formatDateTime, Spinner } from "./components";
 
 export const TOKEN_STATUS_QK = ["portal-token-status"] as const;
 export const TOKEN_PACKAGES_QK = ["portal-token-packages"] as const;
@@ -78,25 +77,4 @@ export function RequireCreditKey({ title, children }: { title: string; children:
     );
   }
   return <>{children}</>;
-}
-
-/** The models a token key may call, as a list like the one on /token-pack. */
-export function AllowedModelsCard({ models }: { models: string[] }) {
-  if (models.length === 0) return null;
-  return (
-    <PanelCard title="Models" subtitle="The token key only works with these models">
-      <ul className="divide-y divide-line border-t border-line">
-        {models.map((m) => {
-          const maker = vendorOf({ name: m }).id;
-          return (
-            <li key={m} className="flex min-h-14 items-center gap-3 px-4 py-2.5 lg:px-6">
-              {/* Without a known maker, the icon falls back to the model's initials. */}
-              <ProviderIcon provider={maker === "other" ? m : maker} className="h-8 w-8" />
-              <span className="min-w-0 font-mono text-[14px] text-fg [overflow-wrap:anywhere]">{m}</span>
-            </li>
-          );
-        })}
-      </ul>
-    </PanelCard>
-  );
 }

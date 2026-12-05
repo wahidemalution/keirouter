@@ -214,7 +214,8 @@ function Balances({ hasKey, onNavigate }: { hasKey: boolean; onNavigate?: () => 
   const showPayg = hasKey && (payg.data ? !!balance && balance.limit_usd > 0 : true);
   const left = balance?.usd_remaining ?? 0;
   const pack = token.data?.active ? token.data : null;
-  const tokensLeft = pack ? Math.max(0, pack.limit_tokens - pack.used_tokens) : 0;
+  // Families never share tokens; the menu shows what the running ones hold together.
+  const tokensLeft = (pack?.families ?? []).reduce((n, f) => n + (f.active ? f.tokens_remaining : 0), 0);
   if (!showPayg && !pack) return null;
 
   return (

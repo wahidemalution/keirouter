@@ -2,14 +2,12 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle2, CreditCard, Eye, EyeOff, XCircle } from "lucide-react";
-import { getPortalTokenStatus, revealPortalTokenKey } from "../../lib/api";
+import { getPortalTokenStatus, revealPortalTokenKey, type PortalTokenFamily } from "../../lib/api";
 import { Badge } from "../../components/ui";
 import { fmtInt, formatTokens } from "../../lib/format";
 import { portal } from "../../lib/portalRoutes";
 import { Empty, IdField, LeftBar, LoadError, Notice, PageHeader, PanelCard, TEXT_LINK, Spinner } from "./components";
-import {
-  AllowedModelsCard, LINK_BUTTON, RequireCreditKey, TOKEN_ORDERS_QK, TOKEN_STATUS_QK, formatDate,
-} from "./tokenPackage";
+import { LINK_BUTTON, RequireCreditKey, TOKEN_ORDERS_QK, TOKEN_STATUS_QK, formatDate } from "./tokenPackage";
 
 const CONFIRM_POLL_MS = 60_000;
 const TITLE = "Token Package";
@@ -58,7 +56,7 @@ function TokenOverview() {
   }
 
   const st = tokenStatus.data;
-  const remaining = Math.max(0, st.limit_tokens - st.used_tokens);
+  const families = st.families ?? [];
 
   const toggleKey = () => {
     if (shown) {
@@ -86,7 +84,7 @@ function TokenOverview() {
     <div className="tk-page">
       <PageHeader
         title={TITLE}
-        subtitle="A separate key with its own token balance, apart from your AI PAYG credit."
+        subtitle="A separate key, apart from your AI PAYG credit, with one token balance and expiry per model family."
         action={
           st.exists && !st.disabled ? (
             <Link to={portal("/token/buy")} className={LINK_BUTTON}>
@@ -108,7 +106,7 @@ function TokenOverview() {
         <>
           <Empty
             title="No token package yet"
-            hint="Buy a package and your token key appears here, with its balance and expiry."
+            hint="Packages are sold per model family, such as GPT or Claude. Buy one and your token key appears here, with the family's balance and expiry."
             action={
               <Link to={portal("/token/buy")} className={LINK_BUTTON}>
                 <CreditCard aria-hidden="true" />
@@ -116,7 +114,6 @@ function TokenOverview() {
               </Link>
             }
           />
-          <AllowedModelsCard models={st.models} />
         </>
       ) : (
         <PanelCard
@@ -137,40 +134,6 @@ function TokenOverview() {
               enable it again.
             </p>
           )}
-          <div className="grid gap-px border-t border-line bg-line sm:grid-cols-2">
-            {st.active ? (
-              <>
-                <div className="min-w-0 bg-surface px-4 py-5 lg:px-6">
-                  <p className="text-[12.5px] text-fg-muted">Tokens remaining</p>
-                  <p className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{fmtInt.format(remaining)}</p>
-                  {!!st.period_tokens && (
-                    <LeftBar label="Tokens remaining" left={remaining} total={st.period_tokens} format={formatTokens} />
-                  )}
-                </div>
-                <div className="min-w-0 bg-surface px-4 py-5 lg:px-6">
-                  <p className="text-[12.5px] text-fg-muted">Expires</p>
-                  <p className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{formatDate(st.expires_at)}</p>
-                </div>
-              </>
-            ) : (
-              <div className="min-w-0 bg-surface px-4 py-5 sm:col-span-2 lg:px-6">
-                <p className="text-[13px] text-fg">
-                  This package expired on <span className="tabular-nums">{formatDate(st.expires_at)}</span>. Tokens left
-                  at expiry are forfeited.{" "}
-                  {st.disabled ? (
-                    "Buy a new package to use the key again."
-                  ) : (
-                    <>
-                      <Link to={portal("/token/buy")} className={TEXT_LINK}>
-                        Buy a new package
-                      </Link>{" "}
-                      to use the key again.
-                    </>
-                  )}
-                </p>
-              </div>
-            )}
-          </div>
           <div className="grid gap-x-12 gap-y-4 border-t border-line px-4 py-6 lg:px-6 xl:grid-cols-2">
             <div className="min-w-0 space-y-2">
               <p className="text-[12.5px] text-fg-muted">Base URL</p>
@@ -192,7 +155,83 @@ function TokenOverview() {
         </PanelCard>
       )}
 
-      {st.exists && <AllowedModelsCard models={st.models} />}
+      {st.exists && (
+        <PanelCard
+          title="Balances"
+          count={families.length}
+          subtitle="Each family has its own tokens and expiry. Tokens never move between families."
+        >
+          {families.length === 0 ? (
+            <p className="border-t border-line px-4 py-5 text-[13px] text-fg-muted lg:px-6">No family balance yet.</p>
+          ) : (
+            <ul className="divide-y divide-line border-t border-line">
+              {families.map((f) => (
+                <FamilyBalance key={f.id} family={f} canBuy={!st.disabled} />
+              ))}
+            </ul>
+          )}
+        </PanelCard>
+      )}
     </div>
+  );
+}
+
+/** One family: what is left, until when, and the models it calls. */
+function FamilyBalance({ family: f, canBuy }: { family: PortalTokenFamily; canBuy: boolean }) {
+  const buy = portal(`/token/buy?family=${encodeURIComponent(f.id)}`);
+  return (
+    <li className="grid gap-x-12 gap-y-4 px-4 py-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:px-6">
+      <div className="min-w-0">
+        <p className="flex flex-wrap items-center gap-2">
+          <span className="tk-display text-[16px] text-fg">{f.name}</span>
+          {f.active ? <Badge tone="success">Active</Badge> : <Badge tone="danger">Expired</Badge>}
+        </p>
+        {f.active ? (
+          <>
+            <dl className="mt-3 grid grid-cols-2 gap-4">
+              <div className="min-w-0">
+                <dt className="text-[12.5px] text-fg-muted">Tokens remaining</dt>
+                <dd className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{fmtInt.format(f.tokens_remaining)}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-[12.5px] text-fg-muted">Expires</dt>
+                <dd className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{formatDate(f.expires_at)}</dd>
+              </div>
+            </dl>
+            {f.period_tokens > 0 && (
+              <LeftBar label={`${f.name} tokens remaining`} left={f.tokens_remaining} total={f.period_tokens} format={formatTokens} />
+            )}
+            <p className="mt-2 text-[12.5px] tabular-nums text-fg-muted">{fmtInt.format(f.tokens_used)} used since this balance started</p>
+          </>
+        ) : (
+          <p className="mt-2 text-[13px] text-fg">
+            Expired on <span className="tabular-nums">{formatDate(f.expires_at)}</span>. Requests to {f.name} models are refused
+            and tokens left at expiry are forfeited.{" "}
+            {canBuy && (
+              <>
+                <Link to={buy} className={TEXT_LINK}>
+                  Buy a {f.name} package
+                </Link>{" "}
+                to use it again.
+              </>
+            )}
+          </p>
+        )}
+      </div>
+      <div className="min-w-0">
+        <p className="text-[12.5px] text-fg-muted">Models</p>
+        {f.models.length === 0 ? (
+          <p className="mt-1 text-[13px] text-fg-muted">No model in this family right now.</p>
+        ) : (
+          <ul className="mt-1 space-y-0.5">
+            {f.models.map((m) => (
+              <li key={m} className={`font-mono text-[13px] [overflow-wrap:anywhere] ${f.active ? "text-fg" : "text-fg-muted"}`}>
+                {m}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </li>
   );
 }

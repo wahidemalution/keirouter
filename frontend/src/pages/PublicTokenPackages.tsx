@@ -1,8 +1,9 @@
 // Token AI Frontier landing at `/token-pack`. Reads the public package list
-// (/portal/token/packages): tokens packages as rows, the days package as an
-// add-on, and the models a token key may call. Featured packages carry a
-// "Rekomendasi" label. Buying happens in the portal, with the chosen package
-// preselected; while checkout is closed the rows show without a buy link.
+// (/portal/token/packages) and groups it by model family: per family its
+// tokens packages as rows, its days packages as add-ons, and its models.
+// Featured packages carry a "Rekomendasi" label. Buying happens in the portal,
+// with the chosen package preselected; while checkout is closed the rows show
+// without a buy link.
 
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -14,7 +15,7 @@ import { PageHero } from "../components/tk/PageHero";
 import { TkHeading, TkIntro, TkSection } from "../components/tk/TkSection";
 import { TkLoader } from "../components/tk/TkSpinner";
 import { DISABLED, FOCUS, PRIMARY, SECONDARY } from "../components/tk/styles";
-import { fetchTokenCatalog, type TokenOffer } from "../lib/publicApi";
+import { fetchTokenCatalog, groupOffersByFamily, type TokenOffer } from "../lib/publicApi";
 
 const LINK = `text-[var(--ink)] underline underline-offset-2 hover:opacity-80 ${FOCUS}`;
 const BUY_URL = "/portal/token/buy";
@@ -47,11 +48,14 @@ export default function PublicTokenPackages() {
   const q = useQuery({ queryKey: ["public-token-packages"], queryFn: fetchTokenCatalog, staleTime: 60_000, retry: 1 });
   const data = q.data;
   const onSale = !!data?.on_sale;
-  const tokenPkgs = (data?.packages ?? []).filter((p) => p.kind === "tokens" && p.tokens > 0);
-  const daysPkgs = (data?.packages ?? []).filter((p) => p.kind === "days");
-  const models = data?.models ?? [];
   const limits: Limits = { rpm: data?.rpm_limit ?? null, concurrency: data?.concurrency_limit ?? null };
-  const base = tokenPkgs.reduce<TokenOffer | undefined>((a, p) => (!a || p.tokens < a.tokens ? p : a), undefined);
+  const groups = groupOffersByFamily(data?.packages ?? [])
+    .map((g) => {
+      const tokens = g.packages.filter((p) => p.kind === "tokens" && p.tokens > 0);
+      const base = tokens.reduce<TokenOffer | undefined>((a, p) => (!a || p.tokens < a.tokens ? p : a), undefined);
+      return { ...g, tokens, days: g.packages.filter((p) => p.kind === "days"), base };
+    })
+    .filter((g) => g.tokens.length > 0);
 
   useEffect(() => {
     document.title = "Tokenizer - Token AI Frontier";
@@ -62,7 +66,7 @@ export default function PublicTokenPackages() {
       <PageHero scene={jellyfish} rows={TOKEN} />
       <TkIntro
         title="Token AI Frontier"
-        intro="Beli paket token dengan sekali bayar di depan."
+        intro="Beli paket token per family model dengan sekali bayar di depan. Setiap family punya saldo dan masa aktif sendiri."
       />
 
       <TkSection label="paket" flush>
@@ -75,7 +79,7 @@ export default function PublicTokenPackages() {
           <p role="alert" className="px-4 py-12 text-[14px] text-[var(--muted)] lg:px-6">
             Daftar paket gagal dimuat. Coba muat ulang halaman.
           </p>
-        ) : tokenPkgs.length === 0 ? (
+        ) : groups.length === 0 ? (
           <div className="px-4 py-12 lg:px-6">
             <p className="text-[15px] font-semibold text-[var(--ink)]">Paket token belum tersedia</p>
             <p className="mt-1.5 text-[14px] text-[var(--muted)]">
@@ -90,41 +94,71 @@ export default function PublicTokenPackages() {
                 Pembayaran belum dibuka, jadi paket di bawah belum bisa dibeli.
               </p>
             )}
-            <ul>
-              {tokenPkgs.map((p) => (
-                <PackageRow key={p.id} pkg={p} discount={discountPct(p, base)} onSale={onSale} limits={offerLimits(p, limits)} />
-              ))}
-            </ul>
-            {daysPkgs.map((p) => (
-              <DaysAddOn key={p.id} pkg={p} />
+            {groups.map((g, i) => (
+              <section
+                key={g.id}
+                aria-labelledby={`family-${g.id}`}
+                className={i > 0 ? "border-t border-[var(--line)]" : ""}
+              >
+                <div className="px-4 pb-2 pt-6 lg:px-6">
+                  <h3 id={`family-${g.id}`} className="tk-display text-[20px] leading-tight text-[var(--ink)]">
+                    {g.name}
+                  </h3>
+                  <p className="mt-1 font-mono text-[13px] text-[var(--muted)] [overflow-wrap:anywhere]">
+                    {g.models.length > 0 ? g.models.join(", ") : "Daftar model belum tersedia"}
+                  </p>
+                </div>
+                <ul>
+                  {g.tokens.map((p) => (
+                    <PackageRow key={p.id} pkg={p} discount={discountPct(p, g.base)} onSale={onSale} limits={offerLimits(p, limits)} />
+                  ))}
+                </ul>
+                {g.days.map((p) => (
+                  <DaysAddOn key={p.id} pkg={p} family={g.name} />
+                ))}
+              </section>
             ))}
+            <p className="border-t border-[var(--line)] px-4 py-4 text-[13px] leading-relaxed text-[var(--muted)] lg:px-6">
+              Saldo setiap family terpisah. Token yang dibeli untuk satu family hanya bisa dipakai di model family itu dan
+              tidak bisa dipindah ke family lain. Daftar model setiap family dapat berubah sewaktu-waktu. Rinciannya ada di{" "}
+              <a href="/ketentuan#paket-token" className={LINK}>ketentuan Paket Token</a>.
+            </p>
           </>
         )}
       </TkSection>
 
       <TkSection label="model" flush>
         <div className="px-4 pb-6 lg:px-6 lg:pt-8">
-          <TkHeading title="Model yang tersedia" />
+          <TkHeading title="Model per family" />
         </div>
         {q.isLoading ? (
           <TkLoader label="Memuat model" className="px-4 pb-8 lg:px-6" />
         ) : q.isError ? (
           <p role="alert" className="px-4 pb-8 text-[14px] text-[var(--muted)] lg:px-6">Daftar model gagal dimuat. Coba muat ulang halaman.</p>
-        ) : models.length === 0 ? (
+        ) : groups.length === 0 ? (
           <p className="px-4 pb-8 text-[14px] text-[var(--muted)] lg:px-6">Daftar model belum tersedia.</p>
         ) : (
-          <ul>
-            {models.map((m) => {
-              const fam = modelFamily(m);
-              return (
-                <li key={m} className="flex min-h-14 items-center gap-3 border-t border-[var(--line)] px-4 py-2.5 lg:px-6">
-                  <FamilyLogo family={fam} />
-                  <span className="min-w-0 flex-1 font-mono text-[14px] text-[var(--ink)] [overflow-wrap:anywhere]">{m}</span>
-                  {fam && <span className="shrink-0 text-[13px] text-[var(--muted)]">{fam.label}</span>}
-                </li>
-              );
-            })}
-          </ul>
+          groups.map((g) => (
+            <div key={g.id}>
+              <p className="border-t border-[var(--line)] px-4 py-2.5 text-[13px] font-semibold text-[var(--ink)] lg:px-6">{g.name}</p>
+              {g.models.length === 0 ? (
+                <p className="border-t border-[var(--line)] px-4 py-3 text-[14px] text-[var(--muted)] lg:px-6">Belum ada model.</p>
+              ) : (
+                <ul aria-label={`Model ${g.name}`}>
+                  {g.models.map((m) => {
+                    const maker = modelMaker(m);
+                    return (
+                      <li key={m} className="flex min-h-14 items-center gap-3 border-t border-[var(--line)] px-4 py-2.5 lg:px-6">
+                        <MakerLogo maker={maker} />
+                        <span className="min-w-0 flex-1 font-mono text-[14px] text-[var(--ink)] [overflow-wrap:anywhere]">{m}</span>
+                        {maker && <span className="shrink-0 text-[13px] text-[var(--muted)]">{maker.label}</span>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          ))
         )}
       </TkSection>
     </PublicLayout>
@@ -145,13 +179,13 @@ const COUNT = new Intl.NumberFormat("id-ID");
 function PackageRow({ pkg: p, discount, onSale, limits }: { pkg: TokenOffer; discount: number; onSale: boolean; limits: Limits }) {
   return (
     <li
-      className={`grid gap-5 border-t border-[var(--line)] px-4 py-6 md:grid-cols-[1fr_1.2fr_160px] md:items-center lg:px-6 lg:first:border-t-0 ${
+      className={`grid gap-5 border-t border-[var(--line)] px-4 py-6 md:grid-cols-[1fr_1.2fr_160px] md:items-center lg:px-6 ${
         p.featured ? "bg-[var(--paper)]" : ""
       }`}
     >
       <div>
         <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-[14px] text-[var(--muted)]">{p.name}</h3>
+          <h4 className="text-[14px] text-[var(--muted)]">{p.name}</h4>
           {p.featured && (
             <span className="bg-[var(--tag-bg)] px-2 py-0.5 text-[12px] text-[var(--tag-ink)]">Rekomendasi</span>
           )}
@@ -198,45 +232,45 @@ function PackageRow({ pkg: p, discount, onSale, limits }: { pkg: TokenOffer; dis
   );
 }
 
-function DaysAddOn({ pkg: p }: { pkg: TokenOffer }) {
+function DaysAddOn({ pkg: p, family }: { pkg: TokenOffer; family: string }) {
   return (
     <div className="border-t border-[var(--line)] px-4 py-6 lg:px-6">
       <p className="text-[14px] font-semibold text-[var(--ink)]">
         Tambahan: {p.name}, <span className="tabular-nums">{formatIDR(p.price_idr)}</span>
       </p>
       <p className="mt-1 text-[14px] leading-relaxed text-[var(--muted)]">
-        Memperpanjang masa aktif {p.days} hari tanpa menambah token. Hanya bisa dibeli saat paket token masih aktif.
+        Memperpanjang masa aktif {family} {p.days} hari tanpa menambah token. Hanya bisa dibeli saat saldo {family} masih aktif.
       </p>
     </div>
   );
 }
 
-type Family = { label: string; icon: string };
+type Maker = { label: string; icon: string };
 
-// Model-name prefix -> provider family, for the logo next to each model.
+// Model-name prefix -> the model's maker, for the logo next to each model.
 // Chain names are admin-chosen, so an unknown prefix shows a neutral tile.
-const FAMILIES: { match: RegExp; family: Family }[] = [
-  { match: /^(gpt|o\d|chatgpt|codex)/i, family: { label: "OpenAI", icon: "/providers/openai.png" } },
-  { match: /^deepseek/i, family: { label: "DeepSeek", icon: "/providers/deepseek.png" } },
-  { match: /^(kimi|moonshot)/i, family: { label: "Moonshot AI", icon: "/providers/kimi.png" } },
-  { match: /^(glm|zhipu|z-ai)/i, family: { label: "Zhipu AI", icon: "/providers/glm.png" } },
-  { match: /^(qwen|qwq)/i, family: { label: "Qwen", icon: "/providers/qwen.png" } },
-  { match: /^(claude|anthropic)/i, family: { label: "Anthropic", icon: "/providers/anthropic.png" } },
-  { match: /^(gemini|gemma)/i, family: { label: "Google", icon: "/providers/gemini.png" } },
-  { match: /^grok/i, family: { label: "xAI", icon: "/providers/xai.png" } },
-  { match: /^(mistral|codestral|magistral|devstral)/i, family: { label: "Mistral", icon: "/providers/mistral.png" } },
-  { match: /^minimax/i, family: { label: "MiniMax", icon: "/providers/minimax.png" } },
-  { match: /^mimo/i, family: { label: "Xiaomi", icon: "/providers/xiaomi-mimo.png" } },
+const MAKERS: { match: RegExp; maker: Maker }[] = [
+  { match: /^(gpt|o\d|chatgpt|codex)/i, maker: { label: "OpenAI", icon: "/providers/openai.png" } },
+  { match: /^deepseek/i, maker: { label: "DeepSeek", icon: "/providers/deepseek.png" } },
+  { match: /^(kimi|moonshot)/i, maker: { label: "Moonshot AI", icon: "/providers/kimi.png" } },
+  { match: /^(glm|zhipu|z-ai)/i, maker: { label: "Zhipu AI", icon: "/providers/glm.png" } },
+  { match: /^(qwen|qwq)/i, maker: { label: "Qwen", icon: "/providers/qwen.png" } },
+  { match: /^(claude|anthropic)/i, maker: { label: "Anthropic", icon: "/providers/anthropic.png" } },
+  { match: /^(gemini|gemma)/i, maker: { label: "Google", icon: "/providers/gemini.png" } },
+  { match: /^grok/i, maker: { label: "xAI", icon: "/providers/xai.png" } },
+  { match: /^(mistral|codestral|magistral|devstral)/i, maker: { label: "Mistral", icon: "/providers/mistral.png" } },
+  { match: /^minimax/i, maker: { label: "MiniMax", icon: "/providers/minimax.png" } },
+  { match: /^mimo/i, maker: { label: "Xiaomi", icon: "/providers/xiaomi-mimo.png" } },
 ];
 
-function modelFamily(model: string): Family | null {
+function modelMaker(model: string): Maker | null {
   const name = model.trim().replace(/^[^/]*\//, "");
-  return FAMILIES.find((f) => f.match.test(name))?.family ?? null;
+  return MAKERS.find((f) => f.match.test(name))?.maker ?? null;
 }
 
-function FamilyLogo({ family }: { family: Family | null }) {
+function MakerLogo({ maker }: { maker: Maker | null }) {
   const [failed, setFailed] = useState(false);
-  if (!family || failed) {
+  if (!maker || failed) {
     return (
       <span
         className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--soft)] text-[var(--muted)]"
@@ -248,7 +282,7 @@ function FamilyLogo({ family }: { family: Family | null }) {
   }
   return (
     <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--line)] bg-white" aria-hidden="true">
-      <img src={family.icon} alt="" className="h-full w-full object-contain p-1" onError={() => setFailed(true)} />
+      <img src={maker.icon} alt="" width={32} height={32} className="h-full w-full object-contain p-1" onError={() => setFailed(true)} />
     </span>
   );
 }

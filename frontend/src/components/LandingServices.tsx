@@ -113,7 +113,8 @@ export function LandingServices({ models }: { models: PublicModel[] }) {
   });
 
   const packages = (tokens.data?.packages ?? []).filter((p) => p.kind === "tokens" && p.tokens > 0);
-  const tokenModels = tokens.data?.models.length ?? 0;
+  // Families decide what a token key may call; count each model once.
+  const tokenModels = new Set((tokens.data?.packages ?? []).flatMap((p) => p.family?.models ?? [])).size;
   const regions = hosting.data?.regions ?? [];
 
   return (

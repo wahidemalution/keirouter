@@ -1,14 +1,20 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BarChart3, Check, Coins, History, LayoutDashboard, Loader2, Package, Pencil, Plus, Power, Receipt, Search, Settings2, ShoppingCart, SlidersHorizontal, Trash2, Users, Wallet } from "lucide-react";
+import { AlertTriangle, BarChart3, Check, Coins, History, Layers, LayoutDashboard, Loader2, Package, Pencil, Plus, Power, Receipt, Search, Settings2, ShoppingCart, SlidersHorizontal, Trash2, Users, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   api,
+  APIError,
+  type Chain,
+  type TokenFamily,
+  type TokenFamilyInput,
   type TokenOverview,
   type TokenPackage,
   type TokenPackageInput,
   type TokenPackageKind,
   type TokenSettings,
+  type TokenStepRef,
+  type TokenSubscriberBalance,
   type TokenSubscriberOrder,
   type TokenSubscription,
   type TokenUpstreamCost,
@@ -43,7 +49,7 @@ import {
 import { ORDER_STATUS_LABEL, ORDER_STATUS_TONE, PortalOrders } from "./payments/PortalOrders";
 import { Panel, REFETCH_MS, TH, THEAD, count, dateID, errorText, idr } from "./payments/shared";
 
-const TABS = ["overview", "packages", "subscribers", "orders"] as const;
+const TABS = ["overview", "families", "packages", "subscribers", "orders"] as const;
 type Tab = (typeof TABS)[number];
 const TABS_ID = "token-package-tabs";
 
@@ -51,6 +57,8 @@ const QK_PACKAGES = ["token-packages"] as const;
 const QK_SETTINGS = ["token-settings"] as const;
 const QK_SUBSCRIPTIONS = ["token-subscriptions"] as const;
 const QK_OVERVIEW = ["token-overview"] as const;
+const QK_FAMILIES = ["token-families"] as const;
+const QK_CHAINS = ["chains"] as const;
 
 /** Every digit, Indonesian grouping: 50.000.000, so an operator sees the exact balance. */
 function exactTokens(n: number): string {
@@ -59,8 +67,9 @@ function exactTokens(n: number): string {
 
 const DESCRIPTION: Record<Tab, string> = {
   overview: "Unspent tokens, subscriber count and daily token usage across all token package keys.",
-  packages: "GPT-6 token packages sold in the portal: price, token amount, validity and rate limits.",
-  subscribers: "Owners of token package keys: remaining tokens, expiry, a balance correction, and a switch to disable a key.",
+  families: "Model families sold as token packages: the chains each family serves and the chain steps its requests may use. Balances never move between families.",
+  packages: "Token packages sold in the portal, one family each: price, token amount, validity and rate limits.",
+  subscribers: "Owners of token package keys: balance and expiry per family, a balance correction, and a switch to disable a key.",
   orders: "Token package payments from the portal. Approve one manually if the gateway missed it.",
 };
 
@@ -82,6 +91,7 @@ function packageInput(p: TokenPackage, patch: Partial<TokenPackageInput> = {}): 
     sort: p.sort,
     rpm_limit: p.rpm_limit,
     concurrency_limit: p.concurrency_limit,
+    family_id: p.family_id ?? "",
     ...patch,
   };
 }
@@ -114,6 +124,7 @@ export function TokenPackagesPage() {
         onChange={setTab}
         tabs={[
           { value: "overview", label: "Overview", icon: LayoutDashboard },
+          { value: "families", label: "Families", icon: Layers },
           { value: "packages", label: "Packages", icon: Package },
           { value: "subscribers", label: "Subscribers", icon: Users },
           { value: "orders", label: "Orders", icon: ShoppingCart },
@@ -122,6 +133,8 @@ export function TokenPackagesPage() {
       <TabPanel idPrefix={TABS_ID} value={tab} className="space-y-6">
         {tab === "overview" ? (
           <OverviewPanel />
+        ) : tab === "families" ? (
+          <FamiliesPanel />
         ) : tab === "packages" ? (
           <>
             <SettingsPanel />
@@ -145,7 +158,7 @@ function SettingsPanel() {
     <Panel
       icon={Settings2}
       title="Product settings"
-      subtitle="Sale switch, the models token package keys may call, and rate limits."
+      subtitle="Sale switch and the default rate limits. The models a token key may call come from the families it holds a balance in."
     >
       {settings.isLoading ? (
         <LoadingRegion label="Loading token package settings" className="space-y-3 p-4">
@@ -163,106 +176,22 @@ function SettingsPanel() {
   );
 }
 
-/** Chain whitelist picker. Values are chain names, which is what token keys
- *  are matched against (case-insensitive). Saved names with no matching chain
- *  stay listed so the admin can see and remove them. */
-function ChainPicker({ value, onChange }: { value: string[]; onChange: (next: string[]) => void }) {
-  const [query, setQuery] = useState("");
-  const chains = useQuery({ queryKey: ["chains"], queryFn: api.listChains });
-  const selected = new Set(value.map((v) => v.toLowerCase()));
-  const all = (chains.data?.chains ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
-  const known = new Set(all.map((c) => c.name.toLowerCase()));
-  const missing = value.filter((v) => !known.has(v.toLowerCase()));
-  const q = query.trim().toLowerCase();
-  const shown = q ? all.filter((c) => c.name.toLowerCase().includes(q)) : all;
-
-  const toggle = (name: string) => {
-    const key = name.toLowerCase();
-    onChange(selected.has(key) ? value.filter((v) => v.toLowerCase() !== key) : [...value, name]);
-  };
-
-  if (chains.isLoading) return <Skeleton className="h-32 w-full" />;
-  if (chains.isError) return <ErrorBanner message={`Couldn't load chains. ${errorText(chains.error)}`} />;
-
-  return (
-    <div className="rounded-md border border-line">
-      <div className="flex items-center gap-2 border-b border-line p-2">
-        <Input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search chains"
-          aria-label="Search chains"
-          className="h-8"
-        />
-        <span className="shrink-0 text-[12px] tabular-nums text-fg-muted">{value.length} selected</span>
-      </div>
-      {all.length === 0 ? (
-        <p className="p-3 text-[12.5px] text-fg-muted">No chains yet. Create a chain first, then pick it here.</p>
-      ) : (
-        <ul className="max-h-60 divide-y divide-line overflow-y-auto" aria-label="Chains">
-          {shown.length === 0 && <li className="p-3 text-[12.5px] text-fg-muted">No chain matches “{query}”.</li>}
-          {shown.map((c) => (
-            <li key={c.id}>
-              <label className="flex min-h-10 cursor-pointer items-center gap-2.5 px-3 py-1.5 text-[13px] hover:bg-subtle">
-                <input
-                  type="checkbox"
-                  checked={selected.has(c.name.toLowerCase())}
-                  onChange={() => toggle(c.name)}
-                  className="h-4 w-4 shrink-0 rounded border-input accent-accent-500"
-                />
-                <span className="min-w-0 flex-1 truncate font-mono">{c.name}</span>
-                {c.disabled ? <Badge tone="danger">Off sale</Badge> : c.sold_out ? <Badge tone="warning">Sold out</Badge> : null}
-                <span className="shrink-0 text-[11.5px] text-fg-faint">
-                  {c.steps.length} {c.steps.length === 1 ? "step" : "steps"}
-                </span>
-              </label>
-            </li>
-          ))}
-        </ul>
-      )}
-      {missing.length > 0 && (
-        <div className="border-t border-line p-3">
-          <p className="mb-1.5 text-[12px] text-fg-muted">Saved but no chain has this name (keys can't use it):</p>
-          <div className="flex flex-wrap gap-1.5">
-            {missing.map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => onChange(value.filter((v) => v !== m))}
-                className="inline-flex min-h-8 items-center gap-1 rounded-md border border-line px-2 font-mono text-[12px] text-fg hover:bg-subtle"
-                aria-label={`Remove ${m}`}
-              >
-                {m}
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function SettingsForm({ initial }: { initial: TokenSettings }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [enabled, setEnabled] = useState(initial.enabled);
-  const [modelList, setModelList] = useState<string[]>(initial.allowed_models);
   const [rpm, setRpm] = useState(String(initial.rpm_limit));
   const [concurrency, setConcurrency] = useState(String(initial.concurrency_limit));
   const [touched, setTouched] = useState(false);
 
   const rpmNum = Number(rpm);
   const concNum = Number(concurrency);
-  const modelsError = touched && modelList.length === 0 ? "Pick at least one chain." : null;
   const rpmError = touched && (rpm.trim() === "" || !Number.isInteger(rpmNum) || rpmNum < 1) ? "Enter 1 or more." : null;
   const concError =
     touched && (concurrency.trim() === "" || !Number.isInteger(concNum) || concNum < 1) ? "Enter 1 or more." : null;
 
   const save = useMutation({
-    mutationFn: () =>
-      api.saveTokenSettings({ enabled, allowed_models: modelList, rpm_limit: rpmNum, concurrency_limit: concNum }),
+    mutationFn: () => api.saveTokenSettings({ enabled, rpm_limit: rpmNum, concurrency_limit: concNum }),
     onSuccess: (saved) => {
       toast.success("Settings saved");
       qc.setQueryData(QK_SETTINGS, saved);
@@ -273,7 +202,6 @@ function SettingsForm({ initial }: { initial: TokenSettings }) {
     e.preventDefault();
     setTouched(true);
     const ok =
-      modelList.length > 0 &&
       rpm.trim() !== "" &&
       Number.isInteger(rpmNum) &&
       rpmNum >= 1 &&
@@ -297,14 +225,6 @@ function SettingsForm({ initial }: { initial: TokenSettings }) {
         </div>
         <Toggle checked={enabled} onChange={setEnabled} aria-labelledby="token-sale-switch" />
       </div>
-      <Field
-        label="Allowed models"
-        error={modelsError}
-        hint={modelsError ? undefined : "Token package keys can only call the chains ticked here."}
-        required
-      >
-        <ChainPicker value={modelList} onChange={setModelList} />
-      </Field>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="Requests per minute" error={rpmError} hint={rpmError ? undefined : "Applies per key, unless a package sets its own."} required>
           <Input type="number" inputMode="numeric" min="1" step="1" value={rpm} onChange={(e) => setRpm(e.target.value)} className="tabular-nums" />
@@ -337,6 +257,518 @@ function SettingsForm({ initial }: { initial: TokenSettings }) {
   );
 }
 
+// ─── Families ───────────────────────────────────────────────────────────────
+
+/** Identifies a chain step the way the step lock matches it. */
+function stepKey(s: TokenStepRef): string {
+  return [s.provider, s.model, s.account_id ?? "", (s.market_slug ?? "").trim().toLowerCase()].join("\u0000");
+}
+
+function stepLabel(s: { provider: string; model: string }): string {
+  return `${s.provider}/${s.model}`;
+}
+
+/** A step's price per 1M tokens, input / output, as a cost reference. */
+function stepPrice(s: Chain["steps"][number]): string {
+  const inP = s.static_input_per_m ?? 0;
+  const outP = s.static_output_per_m ?? 0;
+  if (inP === 0 && outP === 0) return s.market_slug ? "Market price" : "No price";
+  return `$${inP.toFixed(2)} / $${outP.toFixed(2)}`;
+}
+
+/** The step lock of one chain in words, for the family list. */
+function lockSummary(c: TokenFamily["chains"][number]): string {
+  if (c.allowed_steps.length === 0) return "All steps";
+  const n = c.allowed_steps.filter((s) => !s.missing).length;
+  const of = c.steps.length;
+  const steps = `${n} of ${of} ${of === 1 ? "step" : "steps"}`;
+  return c.allow_fallback ? `${steps}, fallback allowed` : `${steps}, no fallback`;
+}
+
+/** What is wrong with a chain's step lock, in plain words; [] when nothing is. */
+function lockProblems(c: TokenFamily["chains"][number]): string[] {
+  const out: string[] = [];
+  if (!c.chain_name) out.push("This chain was deleted. Edit the family and save it to drop the chain.");
+  const missing = c.allowed_steps.filter((s) => s.missing);
+  if (c.chain_name && missing.length > 0) {
+    const names = missing.map(stepLabel).join(", ");
+    out.push(
+      missing.length === c.allowed_steps.length
+        ? `None of the allowed steps is in the chain any more (${names}), so every request to it fails. Edit the family to pick steps again.`
+        : `Allowed ${missing.length === 1 ? "step" : "steps"} no longer in the chain: ${names}. Requests cannot use ${missing.length === 1 ? "it" : "them"}.`,
+    );
+  }
+  if (c.chain_name && c.fallback_missing) {
+    out.push(
+      c.fallback_provider
+        ? `The chain's fallback changed since it was approved, so requests do not use it. Edit the family to approve ${c.fallback_provider}/${c.fallback_model}.`
+        : "The chain no longer has a fallback, so the approved one is not used.",
+    );
+  }
+  return out;
+}
+
+function LockWarning({ messages }: { messages: string[] }) {
+  if (messages.length === 0) return null;
+  return (
+    <div role="alert" className="flex items-start gap-2.5 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2.5">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warn" strokeWidth={1.75} aria-hidden="true" />
+      <div className="space-y-1 text-[12.5px] text-fg">
+        {messages.map((m) => (
+          <p key={m}>{m}</p>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function FamiliesPanel() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const families = useQuery({ queryKey: QK_FAMILIES, queryFn: api.listTokenFamilies });
+  const [editing, setEditing] = useState<TokenFamily | "new" | null>(null);
+  const [deleteError, setDeleteError] = useState<{ id: string; message: string } | null>(null);
+
+  const remove = useMutation({
+    mutationFn: (f: TokenFamily) => api.deleteTokenFamily(f.id),
+    onSuccess: (_, f) => {
+      toast.success("Family deleted", f.name);
+      setDeleteError(null);
+      qc.invalidateQueries({ queryKey: QK_FAMILIES });
+    },
+    onError: (e, f) => {
+      if (e instanceof APIError && e.code === "family_in_use") {
+        const why = e.message.replace(/^this family cannot be deleted:\s*/i, "");
+        setDeleteError({
+          id: f.id,
+          message: `${f.name} cannot be deleted: ${why}. Turn its sale off instead, so nobody new can buy it.`,
+        });
+        return;
+      }
+      setDeleteError({ id: f.id, message: `Couldn't delete ${f.name}. ${errorText(e)}` });
+    },
+  });
+
+  const onDelete = async (f: TokenFamily) => {
+    setDeleteError(null);
+    const ok = await confirm({
+      title: `Delete family ${f.name}?`,
+      description: "Its chains become free to put in another family. A family that still has packages or active balances cannot be deleted.",
+      confirmLabel: "Delete family",
+      cancelLabel: "Cancel",
+      tone: "danger",
+    });
+    if (ok) remove.mutate(f);
+  };
+
+  const list = families.data ?? [];
+
+  return (
+    <Panel
+      icon={Layers}
+      title="Families"
+      subtitle="Each family has its own balance and expiry per buyer. Chain and step changes apply to every holder on their next request."
+      action={
+        <Button onClick={() => setEditing("new")}>
+          <Plus aria-hidden="true" />
+          Add family
+        </Button>
+      }
+    >
+      {families.isLoading ? (
+        <LoadingRegion label="Loading families" className="space-y-2 p-4">
+          {[0, 1].map((i) => (
+            <Skeleton key={i} className="h-16 w-full" />
+          ))}
+        </LoadingRegion>
+      ) : families.isError ? (
+        <div className="p-4">
+          <ErrorBanner message={`Couldn't load families. ${errorText(families.error)}`} />
+        </div>
+      ) : list.length === 0 ? (
+        <EmptyState icon={Layers} size="sm" title="No families yet" hint="Add a family, pick its chains, then give it packages to sell." />
+      ) : (
+        <ul className="divide-y divide-line" aria-label="Token families">
+          {list.map((f) => {
+            const problems = f.chains.flatMap((c) => lockProblems(c));
+            const deleting = remove.isPending && remove.variables?.id === f.id;
+            return (
+              <li key={f.id} className="space-y-3 px-4 py-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <p className="flex flex-wrap items-center gap-2 text-[14px] font-medium text-fg">
+                      {f.name}
+                      {f.enabled ? <Badge tone="success">On sale</Badge> : <Badge>Off sale</Badge>}
+                      {problems.length > 0 && <Badge tone="warning">Step lock broken</Badge>}
+                    </p>
+                    <p className="text-[12px] tabular-nums text-fg-muted">
+                      {count(f.active_holders)} active {f.active_holders === 1 ? "balance" : "balances"} · sort {f.sort}
+                    </p>
+                  </div>
+                  <div className="flex gap-1">
+                    <Button variant="ghost" onClick={() => setEditing(f)} title="Edit family" aria-label={`Edit family ${f.name}`}>
+                      <Pencil aria-hidden="true" />
+                    </Button>
+                    <Button variant="ghost" onClick={() => onDelete(f)} disabled={deleting} title="Delete family" aria-label={`Delete family ${f.name}`}>
+                      {deleting ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}
+                    </Button>
+                  </div>
+                </div>
+                {f.chains.length === 0 ? (
+                  <p className="text-[12.5px] text-fg-muted">No chains yet, so a balance in this family cannot call any model.</p>
+                ) : (
+                  <ul className="divide-y divide-line rounded-md border border-line" aria-label={`Chains of ${f.name}`}>
+                    {f.chains.map((c) => (
+                      <li key={c.chain_id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 px-3 py-2 text-[13px]">
+                        <span className="min-w-0 font-mono text-fg [overflow-wrap:anywhere]">{c.chain_name || "Deleted chain"}</span>
+                        <span className="text-[12px] text-fg-muted">{lockSummary(c)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <LockWarning messages={problems} />
+                {deleteError?.id === f.id && <ErrorBanner message={deleteError.message} />}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {editing && <FamilyModal family={editing === "new" ? null : editing} all={list} onClose={() => setEditing(null)} />}
+    </Panel>
+  );
+}
+
+type ChainLock = {
+  /** "all" sends an empty step list, which allows every step. */
+  mode: "all" | "some";
+  steps: Set<string>;
+  fallback: boolean;
+};
+
+function initialLocks(family: TokenFamily | null): Record<string, ChainLock> {
+  const out: Record<string, ChainLock> = {};
+  for (const c of family?.chains ?? []) {
+    out[c.chain_id] = {
+      mode: c.allowed_steps.length > 0 ? "some" : "all",
+      // Missing steps are left out: the server refuses a step the chain no longer has.
+      steps: new Set(c.allowed_steps.filter((s) => !s.missing).map(stepKey)),
+      // A changed fallback is not approved again without the admin ticking it.
+      fallback: c.allow_fallback && !c.fallback_missing,
+    };
+  }
+  return out;
+}
+
+/** The family name in a chain_in_other_family message, if it names one. */
+function otherFamilyName(message: string): string | null {
+  const m = /family "([^"]+)"/.exec(message);
+  return m ? m[1] : null;
+}
+
+function FamilyModal({ family, all, onClose }: { family: TokenFamily | null; all: TokenFamily[]; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const chains = useQuery({ queryKey: QK_CHAINS, queryFn: api.listChains });
+  const [name, setName] = useState(family?.name ?? "");
+  const [sort, setSort] = useState(family ? String(family.sort) : "0");
+  const [enabled, setEnabled] = useState(family?.enabled ?? true);
+  const [picked, setPicked] = useState<string[]>(() => (family?.chains ?? []).filter((c) => c.chain_name).map((c) => c.chain_id));
+  const [locks, setLocks] = useState<Record<string, ChainLock>>(() => initialLocks(family));
+  const [query, setQuery] = useState("");
+  const [touched, setTouched] = useState(false);
+
+  const chainList = useMemo(() => (chains.data?.chains ?? []).slice().sort((a, b) => a.name.localeCompare(b.name)), [chains.data]);
+  const chainById = useMemo(() => new Map(chainList.map((c) => [c.id, c])), [chainList]);
+  // Which other family holds a chain: a chain belongs to one family at most.
+  const takenBy = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const f of all) if (f.id !== family?.id) for (const c of f.chains) m.set(c.chain_id, f.name);
+    return m;
+  }, [all, family?.id]);
+  const before = useMemo(() => new Map((family?.chains ?? []).map((c) => [c.chain_id, c])), [family]);
+
+  const sortNum = Number(sort);
+  const nameError = touched && !name.trim() ? "Family name is required." : null;
+  const sortError = touched && (sort.trim() === "" || !Number.isInteger(sortNum)) ? "Enter a whole number." : null;
+  const lockError = (id: string): string | null => {
+    const l = locks[id];
+    return touched && l?.mode === "some" && l.steps.size === 0 ? "Tick at least one step, or allow all steps." : null;
+  };
+
+  const lockOf = (id: string): ChainLock => locks[id] ?? { mode: "all", steps: new Set(), fallback: false };
+  const setLock = (id: string, patch: Partial<ChainLock>) => {
+    setLocks((prev) => ({ ...prev, [id]: { ...lockOf(id), ...patch } }));
+    save.reset();
+  };
+  const togglePick = (id: string) => {
+    setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    save.reset();
+  };
+  const toggleStep = (id: string, key: string) => {
+    const next = new Set(lockOf(id).steps);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setLock(id, { steps: next });
+  };
+
+  const body = (): TokenFamilyInput => ({
+    name: name.trim(),
+    enabled,
+    sort: sortNum,
+    chains: picked
+      .filter((id) => chainById.has(id))
+      .map((id) => {
+        const chain = chainById.get(id)!;
+        const l = lockOf(id);
+        if (l.mode === "all") return { chain_id: id, allowed_steps: [], allow_fallback: false };
+        const allowed = chain.steps
+          .filter((st) => l.steps.has(stepKey({ ...st, account_id: st.account_id ?? "" })))
+          .map((st) => ({ provider: st.provider, model: st.model, account_id: st.account_id ?? "", market_slug: st.market_slug ?? "" }));
+        return { chain_id: id, allowed_steps: allowed, allow_fallback: l.fallback && !!chain.fallback_provider };
+      }),
+  });
+
+  const save = useMutation({
+    mutationFn: (input: TokenFamilyInput) => (family ? api.updateTokenFamily(family.id, input) : api.createTokenFamily(input)),
+    onSuccess: (saved) => {
+      toast.success(family ? "Family saved" : "Family added", saved.name);
+      qc.invalidateQueries({ queryKey: QK_FAMILIES });
+      onClose();
+    },
+    onError: (e) => {
+      if (e instanceof APIError && e.code === "chain_in_other_family") qc.invalidateQueries({ queryKey: QK_FAMILIES });
+    },
+  });
+
+  const saveError = (() => {
+    if (!save.isError) return null;
+    const e = save.error;
+    if (e instanceof APIError && e.code === "chain_in_other_family") {
+      const other = otherFamilyName(e.message);
+      return `A chain you picked already belongs to ${other ? `family ${other}` : "another family"}. A chain can be in one family only, so untick it here or remove it from ${other ?? "that family"} first.`;
+    }
+    return `Couldn't save the family. ${errorText(e)}`;
+  })();
+
+  const onSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setTouched(true);
+    const locksOk = picked.every((id) => !(lockOf(id).mode === "some" && lockOf(id).steps.size === 0));
+    if (!name.trim() || sort.trim() === "" || !Number.isInteger(sortNum) || !locksOk || save.isPending) return;
+    if (family && family.active_holders > 0) {
+      const n = family.active_holders;
+      const ok = await confirm({
+        title: `Save changes to ${family.name}?`,
+        description: `${count(n)} ${n === 1 ? "user holds" : "users hold"} an active balance in this family. The chains and step locks apply to their next request. Their tokens and expiry stay the same.`,
+        confirmLabel: "Save family",
+        cancelLabel: "Keep editing",
+      });
+      if (!ok) return;
+    }
+    save.mutate(body());
+  };
+
+  const q = query.trim().toLowerCase();
+  const shown = q ? chainList.filter((c) => c.name.toLowerCase().includes(q)) : chainList;
+  const pickedChains = picked.map((id) => chainById.get(id)).filter((c): c is Chain => !!c);
+
+  return (
+    <Modal
+      open
+      onClose={save.isPending ? () => {} : onClose}
+      title={family ? `Edit family ${family.name}` : "Add family"}
+      subtitle="Pick the chains this family serves, then the steps each chain may use."
+      maxWidth="max-w-3xl"
+    >
+      <form onSubmit={onSubmit} noValidate>
+        <div className="space-y-5 px-5 py-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_120px]">
+            <Field label="Family name" error={nameError} hint={nameError ? undefined : "Buyers see this name, for example Claude or DeepSeek."} required>
+              <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoComplete="off" autoFocus />
+            </Field>
+            <Field label="Sort" error={sortError} hint={sortError ? undefined : "Lowest first."}>
+              <Input type="number" inputMode="numeric" step="1" value={sort} onChange={(e) => setSort(e.target.value)} className="tabular-nums" />
+            </Field>
+          </div>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p id="family-enabled" className="text-[13px] font-medium text-fg">
+                On sale
+              </p>
+              <p className="text-[12px] text-fg-muted">
+                When off, new buyers cannot buy this family. People with an active balance keep using it and can still buy more.
+              </p>
+            </div>
+            <Toggle checked={enabled} onChange={setEnabled} aria-labelledby="family-enabled" />
+          </div>
+
+          <section aria-labelledby="family-chains" className="space-y-2">
+            <h3 id="family-chains" className="text-[13px] font-medium text-fg">
+              Chains
+            </h3>
+            {chains.isLoading ? (
+              <Skeleton className="h-32 w-full" />
+            ) : chains.isError ? (
+              <ErrorBanner message={`Couldn't load chains. ${errorText(chains.error)}`} />
+            ) : (
+              <div className="rounded-md border border-line">
+                <div className="flex items-center gap-2 border-b border-line p-2">
+                  <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search chains" aria-label="Search chains" className="h-8" />
+                  <span className="shrink-0 text-[12px] tabular-nums text-fg-muted">{picked.length} selected</span>
+                </div>
+                {chainList.length === 0 ? (
+                  <p className="p-3 text-[12.5px] text-fg-muted">No chains yet. Create a chain first, then pick it here.</p>
+                ) : (
+                  <ul className="max-h-56 divide-y divide-line overflow-y-auto" aria-label="Chains">
+                    {shown.length === 0 && <li className="p-3 text-[12.5px] text-fg-muted">No chain matches “{query}”.</li>}
+                    {shown.map((c) => {
+                      const other = takenBy.get(c.id);
+                      const checked = picked.includes(c.id);
+                      return (
+                        <li key={c.id}>
+                          <label
+                            className={cn(
+                              "flex min-h-10 items-center gap-2.5 px-3 py-1.5 text-[13px]",
+                              other && !checked ? "cursor-not-allowed text-fg-muted" : "cursor-pointer hover:bg-subtle",
+                            )}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={!!other && !checked}
+                              onChange={() => togglePick(c.id)}
+                              className="h-4 w-4 shrink-0 rounded border-input accent-accent-500 disabled:cursor-not-allowed"
+                            />
+                            <span className="min-w-0 flex-1 truncate font-mono">{c.name}</span>
+                            {other && <span className="shrink-0 text-[11.5px] text-fg-muted">In {other}</span>}
+                            <span className="shrink-0 text-[11.5px] text-fg-faint">
+                              {c.steps.length} {c.steps.length === 1 ? "step" : "steps"}
+                            </span>
+                          </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            )}
+          </section>
+
+          {pickedChains.map((chain) => {
+            const l = lockOf(chain.id);
+            const prev = before.get(chain.id);
+            const missing = prev ? prev.allowed_steps.filter((s) => s.missing) : [];
+            const warnings = [
+              ...(missing.length > 0
+                ? [`Allowed ${missing.length === 1 ? "step" : "steps"} no longer in the chain: ${missing.map(stepLabel).join(", ")}. Saving drops ${missing.length === 1 ? "it" : "them"}.`]
+                : []),
+              ...(prev?.fallback_missing && chain.fallback_provider
+                ? [`The chain's fallback changed since it was approved. Tick the fallback box to approve ${chain.fallback_provider}/${chain.fallback_model}.`]
+                : []),
+            ];
+            const err = lockError(chain.id);
+            const radio = `lock-${chain.id}`;
+            return (
+              <fieldset key={chain.id} className="space-y-3 rounded-md border border-line p-3">
+                <legend className="px-1 font-mono text-[13px] text-fg">{chain.name}</legend>
+                <LockWarning messages={warnings} />
+                <div className="flex flex-col gap-1.5 text-[13px] sm:flex-row sm:gap-5">
+                  <label className="flex min-h-10 cursor-pointer items-center gap-2">
+                    <input type="radio" name={radio} checked={l.mode === "all"} onChange={() => setLock(chain.id, { mode: "all" })} className="h-4 w-4 accent-accent-500" />
+                    All steps, fallback as the key allows
+                  </label>
+                  <label className="flex min-h-10 cursor-pointer items-center gap-2">
+                    <input type="radio" name={radio} checked={l.mode === "some"} onChange={() => setLock(chain.id, { mode: "some" })} className="h-4 w-4 accent-accent-500" />
+                    Only the steps ticked below
+                  </label>
+                </div>
+                {l.mode === "some" && (
+                  <>
+                    <div className="overflow-x-auto rounded-md border border-line">
+                      <table className="w-full min-w-[520px] text-[12.5px]">
+                        <thead>
+                          <tr className={THEAD}>
+                            <th scope="col" className="w-10 px-3 py-2">
+                              <span className="sr-only">Allowed</span>
+                            </th>
+                            <th scope="col" className="px-3 py-2 font-medium">Step</th>
+                            <th scope="col" className="px-3 py-2 font-medium">Account</th>
+                            <th scope="col" className="px-3 py-2 text-right font-medium">Per 1M in / out</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line">
+                          {chain.steps.map((st, i) => {
+                            const key = stepKey({ ...st, account_id: st.account_id ?? "" });
+                            const id = `${chain.id}-step-${i}`;
+                            return (
+                              <tr key={key} className="hover:bg-subtle">
+                                <td className="px-3 py-1.5">
+                                  <input
+                                    id={id}
+                                    type="checkbox"
+                                    checked={l.steps.has(key)}
+                                    onChange={() => toggleStep(chain.id, key)}
+                                    className="h-4 w-4 cursor-pointer rounded border-input accent-accent-500"
+                                  />
+                                </td>
+                                <td className="px-3 py-1.5">
+                                  <label htmlFor={id} className="block cursor-pointer">
+                                    <span className="font-mono text-fg">{stepLabel(st)}</span>
+                                    {st.display_name && <span className="ml-2 text-fg-muted">{st.display_name}</span>}
+                                  </label>
+                                </td>
+                                <td className="px-3 py-1.5 font-mono text-[12px] text-fg-muted">{st.account_id || "Any"}</td>
+                                <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-fg-muted">{stepPrice(st)}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    {err && (
+                      <p role="alert" className="text-[12.5px] text-bad">
+                        {err}
+                      </p>
+                    )}
+                    {chain.fallback_provider ? (
+                      <label className="flex min-h-10 cursor-pointer items-start gap-2 text-[13px]">
+                        <input
+                          type="checkbox"
+                          checked={l.fallback}
+                          onChange={(e) => setLock(chain.id, { fallback: e.target.checked })}
+                          className="mt-0.5 h-4 w-4 shrink-0 rounded border-input accent-accent-500"
+                        />
+                        <span>
+                          Allow the chain's fallback, <span className="font-mono">{chain.fallback_provider}/{chain.fallback_model}</span>, after the ticked steps fail
+                        </span>
+                      </label>
+                    ) : (
+                      <p className="text-[12.5px] text-fg-muted">This chain has no fallback.</p>
+                    )}
+                  </>
+                )}
+              </fieldset>
+            );
+          })}
+
+          {saveError && <ErrorBanner message={saveError} />}
+        </div>
+        <ModalFooter>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={save.isPending}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={save.isPending || chains.isLoading}>
+            {save.isPending ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Check aria-hidden="true" />}
+            {family ? "Save family" : "Add family"}
+          </Button>
+        </ModalFooter>
+      </form>
+    </Modal>
+  );
+}
+
 // ─── Package list ───────────────────────────────────────────────────────────
 
 function PackagesPanel() {
@@ -345,6 +777,8 @@ function PackagesPanel() {
   const confirm = useConfirm();
   const [editing, setEditing] = useState<TokenPackage | "new" | null>(null);
   const packages = useQuery({ queryKey: QK_PACKAGES, queryFn: api.listTokenPackages });
+  const families = useQuery({ queryKey: QK_FAMILIES, queryFn: api.listTokenFamilies });
+  const familyName = (id: string) => families.data?.find((f) => f.id === id)?.name;
 
   const setEnabled = useMutation({
     mutationFn: ({ pkg, enabled }: { pkg: TokenPackage; enabled: boolean }) =>
@@ -404,10 +838,11 @@ function PackagesPanel() {
         <EmptyState icon={Package} size="sm" title="No packages yet" hint="Add the first package so customers can buy tokens in the portal." />
       ) : (
         <div className="overflow-x-auto" role="region" aria-label="Token packages table" tabIndex={0}>
-          <table className="w-full min-w-[880px] text-[13px]">
+          <table className="w-full min-w-[980px] text-[13px]">
             <thead>
               <tr className={THEAD}>
                 <th scope="col" className={TH}>Name</th>
+                <th scope="col" className={TH}>Family</th>
                 <th scope="col" className={TH}>Type</th>
                 <th scope="col" className={cn(TH, "text-right")}>Tokens</th>
                 <th scope="col" className={cn(TH, "text-right")}>Validity</th>
@@ -433,6 +868,13 @@ function PackagesPanel() {
                         {p.featured && <Badge tone="accent">Recommended</Badge>}
                       </span>
                     </td>
+                    <td className="whitespace-nowrap px-4 py-2.5">
+                      {p.family_id ? (
+                        <span className="text-fg">{familyName(p.family_id) ?? (families.isLoading ? "…" : "Unknown family")}</span>
+                      ) : (
+                        <Badge tone="warning">No family</Badge>
+                      )}
+                    </td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-fg-muted">{p.kind === "tokens" ? "Token quota" : "Daily"}</td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">{p.kind === "tokens" ? formatTokens(p.tokens) : "-"}</td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">{p.days} days</td>
@@ -445,7 +887,7 @@ function PackagesPanel() {
                         checked={p.enabled}
                         disabled={toggling}
                         onChange={(enabled) => setEnabled.mutate({ pkg: p, enabled })}
-                        aria-label={`${p.enabled ? "Hide" : "Sell"} package ${p.name}`}
+                        label={`${p.enabled ? "Hide" : "Sell"} package ${p.name}`}
                       />
                     </td>
                     <td className="px-4 py-2.5">
@@ -483,8 +925,11 @@ function PackageModal({ pkg, onClose }: { pkg: TokenPackage | null; onClose: () 
   const [featured, setFeatured] = useState(pkg?.featured ?? false);
   const [rpmLimit, setRpmLimit] = useState(pkg?.rpm_limit != null ? String(pkg.rpm_limit) : "");
   const [concLimit, setConcLimit] = useState(pkg?.concurrency_limit != null ? String(pkg.concurrency_limit) : "");
+  const [familyId, setFamilyId] = useState(pkg?.family_id ?? "");
   const [touched, setTouched] = useState(false);
   const settings = useQuery({ queryKey: QK_SETTINGS, queryFn: api.getTokenSettings });
+  const families = useQuery({ queryKey: QK_FAMILIES, queryFn: api.listTokenFamilies });
+  const family = families.data?.find((f) => f.id === familyId);
 
   const millionsNum = Number(millions);
   const daysNum = Number(days);
@@ -495,6 +940,7 @@ function PackageModal({ pkg, onClose }: { pkg: TokenPackage | null; onClose: () 
   const daysError = touched && (!Number.isInteger(daysNum) || daysNum < 1) ? "Enter a whole number, 1 or more." : null;
   const priceError = touched && (!Number.isInteger(priceNum) || priceNum <= 0) ? "Enter a price in Rupiah above 0." : null;
   const sortError = touched && (sort.trim() === "" || !Number.isInteger(sortNum)) ? "Enter a whole number." : null;
+  const familyError = touched && enabled && !familyId ? "Choose a family. A package without one cannot be on sale." : null;
   const limitError = "Enter a whole number, 1 or more, or leave empty to use the plan limit.";
   const rpmLimitError = touched && kind === "tokens" && !limitFieldValid(rpmLimit) ? limitError : null;
   const concLimitError = touched && kind === "tokens" && !limitFieldValid(concLimit) ? limitError : null;
@@ -521,6 +967,7 @@ function PackageModal({ pkg, onClose }: { pkg: TokenPackage | null; onClose: () 
       priceNum > 0 &&
       sort.trim() !== "" &&
       Number.isInteger(sortNum) &&
+      (!enabled || familyId !== "") &&
       (kind === "days" || (limitFieldValid(rpmLimit) && limitFieldValid(concLimit)));
     if (!ok || save.isPending) return;
     const limitValue = (v: string) => (kind === "tokens" && v.trim() !== "" ? Number(v) : null);
@@ -535,6 +982,7 @@ function PackageModal({ pkg, onClose }: { pkg: TokenPackage | null; onClose: () 
       sort: sortNum,
       rpm_limit: limitValue(rpmLimit),
       concurrency_limit: limitValue(concLimit),
+      family_id: familyId,
     });
   };
 
@@ -542,15 +990,34 @@ function PackageModal({ pkg, onClose }: { pkg: TokenPackage | null; onClose: () 
     kind === "tokens" && millionsNum > 0 && priceNum > 0 ? pricePerMillion({ kind, tokens: millionsNum * 1e6, price_idr: priceNum }) : null;
 
   return (
-    <Modal open onClose={save.isPending ? () => {} : onClose} title={pkg ? `Edit package ${pkg.name}` : "Add package"} subtitle="GPT-6 token package">
+    <Modal open onClose={save.isPending ? () => {} : onClose} title={pkg ? `Edit package ${pkg.name}` : "Add package"} subtitle={family ? `${family.name} token package` : "Token package"}>
       <form onSubmit={onSubmit} noValidate>
         <div className="space-y-4 px-5 py-4">
           <Field label="Package name" error={nameError} required>
             <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoComplete="off" autoFocus />
           </Field>
           <Field
+            label="Family"
+            error={familyError ?? (families.isError ? `Couldn't load families. ${errorText(families.error)}` : null)}
+            hint={familyError ? undefined : "Buyers get the tokens and days in this family's balance only."}
+            required
+          >
+            <Select value={familyId} onChange={(e) => setFamilyId(e.target.value)} disabled={families.isLoading}>
+              <option value="">{families.isLoading ? "Loading families…" : "Choose a family"}</option>
+              {(families.data ?? []).map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.enabled ? f.name : `${f.name} (off sale)`}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field
             label="Type"
-            hint={kind === "tokens" ? "Customers buy a token amount that is valid for the validity period." : "Customers buy access for the validity period, with no token quota."}
+            hint={
+              kind === "tokens"
+                ? "Customers buy a token amount in the family, valid for the validity period."
+                : "Extends the family's expiry with no tokens. Only buyers with an active balance in the family can buy it."
+            }
           >
             <Select value={kind} onChange={(e) => setKind(e.target.value as TokenPackageKind)}>
               <option value="tokens">Token quota</option>
@@ -779,7 +1246,30 @@ function subscriptionStatus(s: TokenSubscription): { label: string; tone: "succe
 }
 
 function subscriberMatches(s: TokenSubscription, q: string): boolean {
-  return [s.email, s.google_sub, s.key_display, s.key_id].some((v) => v?.toLowerCase().includes(q));
+  return [s.email, s.google_sub, s.key_display, s.key_id, ...(s.balances ?? []).map((b) => b.family_name)].some((v) => v?.toLowerCase().includes(q));
+}
+
+function balanceFamily(b: TokenSubscriberBalance): string {
+  return b.family_name || "Deleted family";
+}
+
+/** One line per family balance: tokens left and expiry. */
+function BalanceLines({ balances }: { balances: TokenSubscriberBalance[] }) {
+  if (balances.length === 0) return <span className="text-fg-muted">No balance</span>;
+  return (
+    <ul className="space-y-1">
+      {balances.map((b) => (
+        <li key={b.family_id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 tabular-nums">
+          <span className={cn("truncate", b.active ? "text-fg" : "text-fg-muted")}>
+            {balanceFamily(b)} <span className="font-semibold">{exactTokens(b.tokens_left)}</span>
+          </span>
+          <span className="text-right text-[12px] text-fg-muted">
+            {b.active ? `until ${dateID(b.expires_at, true)}` : `expired ${dateID(b.expires_at, true)}`}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function SubscribersPanel() {
@@ -811,7 +1301,7 @@ function SubscribersPanel() {
   const viewed = viewing ? (all ?? []).find((s) => s.google_sub === viewing) ?? null : null;
 
   return (
-    <Panel icon={Users} title="Token package subscribers" subtitle="Remaining tokens are the package limit minus usage since the key was issued. Select a subscriber to see their purchases and balance changes.">
+    <Panel icon={Users} title="Token package subscribers" subtitle="Each family has its own balance and expiry: tokens left are that family's limit minus its usage. Select a subscriber to see their purchases and balance changes.">
       {subs.isLoading ? (
         <LoadingRegion label="Loading subscribers" className="space-y-2 p-4">
           {[0, 1, 2].map((i) => (
@@ -837,13 +1327,13 @@ function SubscribersPanel() {
                   setSearch(e.target.value);
                   setPage(1);
                 }}
-                placeholder="Search email or key"
+                placeholder="Search email, key or family"
                 className="pl-8"
               />
             </label>
           </div>
           {list.length === 0 ? (
-            <EmptyState icon={Search} size="sm" title="No subscriber matches" hint={`Nothing matches "${search.trim()}". Search by email or key, or clear the search.`} />
+            <EmptyState icon={Search} size="sm" title="No subscriber matches" hint={`Nothing matches "${search.trim()}". Search by email, key or family, or clear the search.`} />
           ) : (
             <>
               <div className="overflow-x-auto" role="region" aria-label="Token package subscribers table" tabIndex={0}>
@@ -852,8 +1342,7 @@ function SubscribersPanel() {
                     <tr className={THEAD}>
                       <th scope="col" className={TH}>Subscriber</th>
                       <th scope="col" className={TH}>Key</th>
-                      <th scope="col" className={cn(TH, "text-right")}>Tokens left</th>
-                      <th scope="col" className={TH}>Valid until</th>
+                      <th scope="col" className={TH}>Tokens left per family</th>
                       <th scope="col" className={TH}>Status</th>
                       <th scope="col" className={cn(TH, "text-right")}>
                         <span className="sr-only">Actions</span>
@@ -863,7 +1352,6 @@ function SubscribersPanel() {
                   <tbody className="divide-y divide-line">
                     {paged.map((s) => {
                       const status = subscriptionStatus(s);
-                      const remaining = Math.max(0, s.limit_tokens - s.used_tokens);
                       const busy = toggle.isPending && toggle.variables === s.google_sub;
                       const owner = s.email || s.google_sub;
                       return (
@@ -879,16 +1367,20 @@ function SubscribersPanel() {
                             </button>
                           </td>
                           <td className="px-4 py-2.5 font-mono text-[12px] text-fg-muted">{s.key_display || s.key_id}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">
-                            <span className="font-semibold">{exactTokens(remaining)}</span>
+                          <td className="min-w-[280px] px-4 py-2.5 text-[13px]">
+                            <BalanceLines balances={s.balances ?? []} />
                           </td>
-                          <td className="whitespace-nowrap px-4 py-2.5 tabular-nums text-fg-muted">{dateID(s.expires_at, true)}</td>
                           <td className="px-4 py-2.5">
                             <Badge tone={status.tone}>{status.label}</Badge>
                           </td>
                           <td className="px-4 py-2.5">
                             <div className="flex justify-end gap-2">
-                              <Button variant="secondary" onClick={() => setAdjusting(s)} aria-label={`Adjust tokens for ${owner}`}>
+                              <Button
+                                variant="secondary"
+                                onClick={() => setAdjusting(s)}
+                                disabled={(s.balances ?? []).length === 0}
+                                aria-label={`Adjust tokens for ${owner}`}
+                              >
                                 <SlidersHorizontal aria-hidden="true" />
                                 Adjust tokens
                               </Button>
@@ -948,26 +1440,50 @@ function SubscriberHistoryModal({ sub, onClose, onAdjust }: { sub: TokenSubscrip
   const orders = useQuery({ queryKey: tokenSubscriberOrdersKey(sub.google_sub), queryFn: () => api.listTokenSubscriberOrders(sub.google_sub) });
   const adjustments = useQuery({ queryKey: tokenAdjustmentsKey(sub.google_sub), queryFn: () => api.listTokenAdjustments(sub.google_sub) });
   const owner = sub.email || sub.google_sub;
-  const remaining = Math.max(0, sub.limit_tokens - sub.used_tokens);
+  const balances = sub.balances ?? [];
+  const familyNames = new Map(balances.map((b) => [b.family_id, balanceFamily(b)]));
   const paid = (orders.data?.orders ?? []).filter((o) => o.status === "completed" || o.status === "manual");
   const boughtTokens = paid.reduce((n, o) => n + (o.token_kind === "tokens" ? o.tokens : 0), 0);
 
   return (
     <Modal open onClose={onClose} title={owner} subtitle="Token package purchases and manual balance changes, newest first." maxWidth="max-w-2xl">
       <div className="space-y-5 px-5 py-4">
-        <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-line text-[13px] sm:grid-cols-4">
-          {[
-            ["Tokens left", exactTokens(remaining)],
-            ["Used", exactTokens(sub.used_tokens)],
-            ["Limit", exactTokens(sub.limit_tokens)],
-            ["Valid until", dateID(sub.expires_at, true)],
-          ].map(([label, value]) => (
-            <div key={label} className="bg-surface px-3 py-2.5">
-              <dt className="text-[12px] text-fg-muted">{label}</dt>
-              <dd className="mt-0.5 font-semibold tabular-nums text-fg">{value}</dd>
+        <section aria-labelledby="sub-history-balances">
+          <h3 id="sub-history-balances" className="mb-2 flex items-center gap-1.5 text-[13px] font-medium text-fg">
+            <Wallet className="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+            Balances
+          </h3>
+          {balances.length === 0 ? (
+            <p className="text-[12.5px] text-fg-muted">No family balance yet.</p>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-line">
+              <table className="w-full min-w-[480px] text-[13px]">
+                <thead>
+                  <tr className={THEAD}>
+                    <th scope="col" className="px-3 py-2 font-medium">Family</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">Tokens left</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">Used</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">Limit</th>
+                    <th scope="col" className="px-3 py-2 font-medium">Valid until</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {balances.map((b) => (
+                    <tr key={b.family_id}>
+                      <td className="px-3 py-2 text-fg">{balanceFamily(b)}</td>
+                      <td className="px-3 py-2 text-right font-semibold tabular-nums text-fg">{exactTokens(b.tokens_left)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums text-fg-muted">{exactTokens(b.used_tokens)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums text-fg-muted">{exactTokens(b.limit_tokens)}</td>
+                      <td className="whitespace-nowrap px-3 py-2 tabular-nums">
+                        {b.active ? <span className="text-fg-muted">{dateID(b.expires_at, true)}</span> : <Badge>Expired {dateID(b.expires_at, true)}</Badge>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          ))}
-        </dl>
+          )}
+        </section>
 
         <section aria-labelledby="sub-history-orders">
           <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
@@ -1031,7 +1547,10 @@ function SubscriberHistoryModal({ sub, onClose, onAdjust }: { sub: TokenSubscrip
                       {a.delta_tokens < 0 ? "−" : "+"}
                       {exactTokens(Math.abs(a.delta_tokens))}
                     </p>
-                    <p className="break-words text-[12px] text-fg-muted">{a.reason}</p>
+                    <p className="break-words text-[12px] text-fg-muted">
+                      {a.family_id ? `${familyNames.get(a.family_id) ?? "Other family"}: ` : ""}
+                      {a.reason}
+                    </p>
                   </div>
                   <div className="text-right text-[12px] text-fg-muted">
                     <p className="tabular-nums">
@@ -1049,7 +1568,7 @@ function SubscriberHistoryModal({ sub, onClose, onAdjust }: { sub: TokenSubscrip
         <Button type="button" variant="ghost" onClick={onClose}>
           Close
         </Button>
-        <Button type="button" variant="secondary" onClick={onAdjust}>
+        <Button type="button" variant="secondary" onClick={onAdjust} disabled={balances.length === 0}>
           <SlidersHorizontal aria-hidden="true" />
           Adjust tokens
         </Button>
@@ -1069,15 +1588,19 @@ const ADJUST_MODES: { value: AdjustMode; label: string }[] = [
 ];
 
 /**
- * Adds tokens to a subscriber's balance, removes them, or sets the balance.
- * Add and Remove send a delta, so usage while the dialog is open does not
- * change what is added. Set sends the balance; the server adds the key's usage
- * at that moment to get the new limit.
+ * Adds tokens to one family balance of a subscriber, removes them, or sets
+ * that balance. Add and Remove send a delta, so usage while the dialog is open
+ * does not change what is added. Set sends the balance; the server adds the
+ * family's usage at that moment to get the new limit.
  */
 function AdjustTokensModal({ sub, onClose }: { sub: TokenSubscription; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const current = Math.max(0, sub.limit_tokens - sub.used_tokens);
+  const balances = sub.balances ?? [];
+  const [familyId, setFamilyId] = useState(() => (balances.find((b) => b.active) ?? balances[0])?.family_id ?? "");
+  const bal = balances.find((b) => b.family_id === familyId);
+  const current = bal?.tokens_left ?? 0;
+  const used = bal?.used_tokens ?? 0;
   const [mode, setMode] = useState<AdjustMode>("add");
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
@@ -1093,7 +1616,7 @@ function AdjustTokensModal({ sub, onClose }: { sub: TokenSubscription; onClose: 
   if (!whole || n > MAX_TOKENS_LEFT) amountError = mode === "set" ? "Enter a whole number of tokens, 0 or more." : "Enter a whole number of tokens.";
   else if (mode !== "set" && n === 0) amountError = "Enter more than 0 tokens.";
   else if (mode === "remove" && n > current) amountError = `Only ${exactTokens(current)} tokens are left, so at most that many can be removed.`;
-  else if (after === 0 && sub.used_tokens === 0) amountError = "This key has used no tokens, so 0 left would make it unlimited. Disable the key instead.";
+  else if (after === 0 && used === 0) amountError = "This balance has used no tokens, so 0 left would make it unlimited. Disable the key instead.";
   else if (after > MAX_TOKENS_LEFT) amountError = "That balance is too large.";
   const unchanged = !amountError && mode === "set" && n === current;
   const reasonError = touched && !reason.trim() ? "Write why the balance changes. It is kept in the subscriber's history." : null;
@@ -1102,11 +1625,15 @@ function AdjustTokensModal({ sub, onClose }: { sub: TokenSubscription; onClose: 
     mutationFn: () =>
       api.adjustTokenKey(sub.google_sub, {
         ...(mode === "set" ? { tokens_left: n } : { delta_tokens: mode === "add" ? n : -n }),
+        family_id: familyId,
         reason: reason.trim(),
         idempotency_key: idem,
       }),
     onSuccess: (res) => {
-      toast.success("Tokens adjusted", `${sub.email || sub.google_sub} now has ${exactTokens(res.adjustment.tokens_left_after)} tokens left.`);
+      toast.success(
+        "Tokens adjusted",
+        `${sub.email || sub.google_sub} now has ${exactTokens(res.adjustment.tokens_left_after)} ${bal ? balanceFamily(bal) : ""} tokens left.`,
+      );
       qc.invalidateQueries({ queryKey: QK_SUBSCRIPTIONS });
       qc.invalidateQueries({ queryKey: QK_OVERVIEW });
       qc.invalidateQueries({ queryKey: tokenAdjustmentsKey(sub.google_sub) });
@@ -1124,22 +1651,35 @@ function AdjustTokensModal({ sub, onClose }: { sub: TokenSubscription; onClose: 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     setTouched(true);
-    if (amountError || !reason.trim() || unchanged || save.isPending) return;
+    if (!bal || amountError || !reason.trim() || unchanged || save.isPending) return;
     save.mutate();
   };
 
   const owner = sub.email || sub.google_sub;
   return (
-    <Modal open onClose={save.isPending ? () => {} : onClose} title="Adjust tokens" subtitle={`Add or remove tokens for ${owner}. Use this to correct a balance, not to sell a package.`}>
+    <Modal open onClose={save.isPending ? () => {} : onClose} title="Adjust tokens" subtitle={`Add or remove tokens in one family balance of ${owner}. Use this to correct a balance, not to sell a package.`}>
       <form onSubmit={onSubmit} noValidate>
         <div className="space-y-4 px-5 py-4">
+          <Field
+            label="Family"
+            hint={balances.length > 1 ? "Each family has its own balance. Only the chosen one changes." : undefined}
+            required
+          >
+            <Select value={familyId} onChange={(e) => edit(() => setFamilyId(e.target.value))} disabled={balances.length < 2}>
+              {balances.map((b) => (
+                <option key={b.family_id} value={b.family_id}>
+                  {balanceFamily(b)}: {exactTokens(b.tokens_left)} left{b.active ? "" : ", expired"}
+                </option>
+              ))}
+            </Select>
+          </Field>
           <SegmentedControl value={mode} onChange={(m) => edit(() => setMode(m))} options={ADJUST_MODES} label="Adjustment type" />
           <Field
             label={mode === "add" ? "Tokens to add" : mode === "remove" ? "Tokens to remove" : "Tokens left"}
             error={touched || amountStr !== "" ? amountError : null}
             hint={
               mode === "set"
-                ? `${exactTokens(sub.used_tokens)} tokens used so far. The new limit is used plus tokens left.`
+                ? `${exactTokens(used)} tokens used in this family so far. The new limit is used plus tokens left.`
                 : `${exactTokens(current)} tokens left now.`
             }
             required
@@ -1164,9 +1704,9 @@ function AdjustTokensModal({ sub, onClose }: { sub: TokenSubscription; onClose: 
             </div>
           )}
           {unchanged && touched && <p className="text-[12.5px] text-fg-muted">The balance is already {exactTokens(current)} tokens.</p>}
-          {!sub.active && (
+          {bal && !bal.active && (
             <p className="text-[12.5px] text-fg-muted">
-              This subscription has expired. The key cannot spend these tokens, and they are dropped when the next token package starts a new period.
+              This family balance has expired. The key cannot spend these tokens, and they are dropped when the next package of this family starts a new period.
             </p>
           )}
           <Field label="Reason" error={reasonError} required>
