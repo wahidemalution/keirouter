@@ -255,3 +255,53 @@ func TestPostgresCompatibility(t *testing.T) {
 		require.NoError(t, db.Migrate(ctx))
 	})
 }
+
+// A family delete racing a paid order's fulfilment must not orphan the
+// balance the fulfilment grants: the delete waits on the fulfilment's share
+// lock, then counts the new balance and refuses.
+func TestPostgresTokenFamilyDeleteWaitsForFulfilment(t *testing.T) {
+	dsn := os.Getenv("KEIROUTER_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("KEIROUTER_TEST_POSTGRES_DSN is not set")
+	}
+	ctx := context.Background()
+	db, err := Open(ctx, config.DatabaseConfig{
+		Driver: "postgres", DSN: dsn, MaxOpenConns: 8, MaxIdleConns: 4,
+		ConnMaxLifetime: time.Minute, ConnMaxIdleTime: time.Minute,
+	}, t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, db.Migrate(ctx))
+
+	now := time.Now().UTC()
+	fam := fmt.Sprintf("pg-fam-%d", now.UnixNano())
+	require.NoError(t, db.TokenFamilies().Create(ctx, TokenFamily{ID: fam, Name: fam, Enabled: true, CreatedAt: now, UpdatedAt: now}))
+
+	tx, err := db.SQL().BeginTx(ctx, nil)
+	require.NoError(t, err)
+	ok, err := db.TokenFamilies().ExistsOnTx(ctx, tx, fam)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	done := make(chan error, 1)
+	go func() { done <- db.TokenFamilies().Delete(ctx, fam) }()
+	select {
+	case err := <-done:
+		t.Fatalf("delete did not wait for the fulfilment lock: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	require.NoError(t, db.TokenFamilyBalances().CreateOnTx(ctx, tx, TokenFamilyBalance{
+		ID: fam + "-bal", GoogleSub: fam + "-sub", FamilyID: fam, BudgetID: fam + "-bud",
+		ExpiresAt: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, tx.Commit())
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, ErrTokenFamilyInUse)
+	case <-time.After(5 * time.Second):
+		t.Fatal("delete still blocked after the fulfilment committed")
+	}
+	_, err = db.TokenFamilies().Get(ctx, fam)
+	require.NoError(t, err, "the family survives")
+}

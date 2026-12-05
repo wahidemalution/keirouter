@@ -13,6 +13,9 @@ import (
 // token family.
 var ErrChainInOtherFamily = errors.New("store: chain belongs to another token family")
 
+// ErrTokenFamilyInUse is returned when a family still has an active balance.
+var ErrTokenFamilyInUse = errors.New("store: token family has an active balance")
+
 // StepRef names one chain step by its provider, model, account and market
 // slug as stored on the step. With Fallback set it names the chain's final
 // fallback instead, by provider and model only.
@@ -101,13 +104,24 @@ func (r *TokenFamilyRepo) Get(ctx context.Context, id string) (TokenFamily, erro
 	return f, nil
 }
 
-// ExistsOnTx reports whether a family exists, read within a transaction.
+// ExistsOnTx reports whether a family exists, read within a transaction. On
+// Postgres it holds a share lock on the row until the transaction ends, so a
+// concurrent Delete waits for the caller to commit and then sees what it
+// wrote; SQLite already serializes writers.
 func (r *TokenFamilyRepo) ExistsOnTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
-	var n int
-	if err := tx.QueryRowContext(ctx, r.db.rebind(`SELECT COUNT(*) FROM token_families WHERE id = ?`), id).Scan(&n); err != nil {
+	q := `SELECT id FROM token_families WHERE id = ?`
+	if r.db.Dialect() == DialectPostgres {
+		q += " FOR SHARE"
+	}
+	var got string
+	err := tx.QueryRowContext(ctx, r.db.rebind(q), id).Scan(&got)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
 		return false, fmt.Errorf("store: check token family: %w", err)
 	}
-	return n > 0, nil
+	return true, nil
 }
 
 func (r *TokenFamilyRepo) chainsByFamily(ctx context.Context) (map[string][]TokenFamilyChain, error) {
@@ -222,6 +236,26 @@ func (r *TokenFamilyRepo) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("store: delete token family: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Lock the row before counting balances: a fulfilment holding its share
+	// lock commits first, and its new balance is then counted here.
+	lock := `SELECT id FROM token_families WHERE id = ?`
+	if r.db.Dialect() == DialectPostgres {
+		lock += " FOR UPDATE"
+	}
+	var got string
+	if err := tx.QueryRowContext(ctx, r.db.rebind(lock), id).Scan(&got); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return fmt.Errorf("store: lock token family: %w", err)
+	}
+	var active int
+	q := r.db.rebind(`SELECT COUNT(*) FROM token_family_balances WHERE family_id = ? AND expires_at > ?`)
+	if err := tx.QueryRowContext(ctx, q, id, formatTime(time.Now())).Scan(&active); err != nil {
+		return fmt.Errorf("store: count token family balances: %w", err)
+	}
+	if active > 0 {
+		return ErrTokenFamilyInUse
+	}
 	if _, err := tx.ExecContext(ctx, r.db.rebind(`DELETE FROM token_family_chains WHERE family_id = ?`), id); err != nil {
 		return fmt.Errorf("store: delete token family chains: %w", err)
 	}

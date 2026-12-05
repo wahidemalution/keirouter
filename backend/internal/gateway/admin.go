@@ -2761,12 +2761,25 @@ func (s *Server) adminListPlanKeys(w http.ResponseWriter, r *http.Request) {
 
 // ---- budgets ----------------------------------------------------------------
 
+// genericBudgets drops family balance budgets, which belong to the token
+// package screens and cannot be edited here.
+func genericBudgets(budgets []store.Budget) []store.Budget {
+	out := budgets[:0]
+	for _, b := range budgets {
+		if b.ScopeKind != store.ScopeTokenFamily {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 func (s *Server) adminListBudgets(w http.ResponseWriter, r *http.Request) {
 	budgets, err := s.budgets.ListByTenant(r.Context(), adminTenant)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
+	budgets = genericBudgets(budgets)
 	out := make([]map[string]any, 0, len(budgets))
 	for _, b := range budgets {
 		out = append(out, map[string]any{
@@ -2865,8 +2878,22 @@ func (s *Server) adminCreateBudget(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// tokenFamilyBudgetMsg answers edits to a family balance's budget through the
+// generic API: changing its period or limit there would refill it for free.
+const tokenFamilyBudgetMsg = "token family balances are managed with POST /token-packages/subscriptions/{sub}/tokens, not the budgets API"
+
 func (s *Server) adminDeleteBudget(w http.ResponseWriter, r *http.Request) {
-	if err := s.budgets.Delete(r.Context(), chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	existing, err := s.budgets.Get(r.Context(), id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	}
+	if err == nil && existing.ScopeKind == store.ScopeTokenFamily {
+		writeError(w, http.StatusConflict, tokenFamilyBudgetMsg)
+		return
+	}
+	if err := s.budgets.Delete(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
@@ -2884,6 +2911,10 @@ func (s *Server) adminUpdateBudget(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	}
+	if existing.ScopeKind == store.ScopeTokenFamily {
+		writeError(w, http.StatusConflict, tokenFamilyBudgetMsg)
 		return
 	}
 
@@ -2964,6 +2995,7 @@ func (s *Server) adminBudgetStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
+	budgets = genericBudgets(budgets)
 
 	now := time.Now()
 	scopes := make([]store.SpendScope, 0, len(budgets))

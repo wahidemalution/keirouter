@@ -334,6 +334,10 @@ func (s *Server) adminDeleteTokenFamily(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	err = s.db.TokenFamilies().Delete(ctx, id)
+	if errors.Is(err, store.ErrTokenFamilyInUse) {
+		writeCodedError(w, http.StatusConflict, "family_in_use", "this family cannot be deleted: users hold an active balance in it")
+		return
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "token family not found")
 		return

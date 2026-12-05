@@ -168,3 +168,34 @@ func TestSpendRollupVerifiesTokenFamilyScope(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 180, tokens)
 }
+
+// The delete re-checks active balances inside its own transaction, after the
+// family row lock, so a balance granted by a fulfilment that settled first is
+// never orphaned.
+func TestTokenFamilyDeleteRefusesActiveBalance(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	require.NoError(t, db.TokenFamilies().Create(ctx, TokenFamily{ID: "f", Name: "F", Enabled: true, CreatedAt: now, UpdatedAt: now}))
+
+	tx := mustTx(t, db)
+	ok, err := db.TokenFamilies().ExistsOnTx(ctx, tx, "f")
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = db.TokenFamilies().ExistsOnTx(ctx, tx, "missing")
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.NoError(t, db.TokenFamilyBalances().CreateOnTx(ctx, tx, TokenFamilyBalance{
+		ID: "b1", GoogleSub: "s", FamilyID: "f", BudgetID: "bud", ExpiresAt: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, tx.Commit())
+
+	require.ErrorIs(t, db.TokenFamilies().Delete(ctx, "f"), ErrTokenFamilyInUse)
+	_, err = db.TokenFamilies().Get(ctx, "f")
+	require.NoError(t, err, "the family survives")
+
+	tx = mustTx(t, db)
+	require.NoError(t, db.TokenFamilyBalances().SetExpiresOnTx(ctx, tx, "b1", now.Add(-time.Minute)))
+	require.NoError(t, tx.Commit())
+	require.NoError(t, db.TokenFamilies().Delete(ctx, "f"), "an expired balance does not hold the family")
+}

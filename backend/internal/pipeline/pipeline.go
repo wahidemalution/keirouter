@@ -307,8 +307,10 @@ func (p *Pipeline) chat(ctx context.Context, req *core.ChatRequest, opts Options
 	// Semantic cache lookup before any token-saving transform mutates the
 	// request, so cache keys are stable across slimmer/terse settings. Cached
 	// hits cost nothing and skip the upstream entirely.
+	// Cache entries are keyed on the prompt alone, not the model, so a token
+	// request could replay another family's reply against its own balance.
 	var vec []float32
-	if !opts.SkipCache {
+	if !opts.SkipCache && !opts.TokenMetered {
 		vec = p.embedPrompt(ctx, req)
 	}
 	if hit, ok := p.cacheLookup(ctx, vec); ok {
