@@ -35,13 +35,15 @@ func tokenPortalServer(t *testing.T) (*Server, string, *atomic.Int32) {
 	}))
 	t.Cleanup(gw.Close)
 	s.paymentClient = payment.NewClient(gw.URL, "k")
+	seedTokenFamily(t, s, tokenTestFamily)
 	require.NoError(t, tokenpkg.Save(ctx, s.db.Settings(), tokenpkg.Settings{
-		Enabled: true, PlanID: tokenpkg.DefaultPlanID,
+		Enabled: true, PlanID: tokenpkg.DefaultPlanID, DefaultFamilyID: tokenTestFamily,
 	}))
 	for _, id := range []string{"tp-20m", "tp-100m", "tp-days-15"} {
 		p, err := s.db.TokenPackages().Get(ctx, id)
 		require.NoError(t, err)
 		p.Enabled = true
+		p.FamilyID = tokenTestFamily
 		require.NoError(t, s.db.TokenPackages().Update(ctx, p))
 	}
 	return s, tok, calls
@@ -248,7 +250,7 @@ func TestPortalTokenStatus(t *testing.T) {
 	require.Equal(t, false, st["exists"])
 	require.Equal(t, false, st["active"])
 	require.Equal(t, "", st["expires_at"])
-	require.EqualValues(t, 0, st["limit_tokens"])
+	require.Empty(t, st["families"])
 	require.Equal(t, "", st["key_display"])
 
 	reveal := httptest.NewRecorder()
@@ -274,13 +276,15 @@ func TestPortalTokenStatus(t *testing.T) {
 	st = tokenStatus(t, s, tok)
 	require.Equal(t, true, st["exists"])
 	require.Equal(t, true, st["active"])
-	require.EqualValues(t, 100_000_000, st["limit_tokens"])
-	require.EqualValues(t, 1234, st["used_tokens"])
+	fam := statusFamily(t, st)
+	require.EqualValues(t, 100_000_000-1234, fam["tokens_remaining"])
+	require.EqualValues(t, 1234, fam["tokens_used"])
 	require.Equal(t, key.Display, st["key_display"])
 	exp, err := time.Parse(time.RFC3339, st["expires_at"].(string))
 	require.NoError(t, err)
 	require.WithinDuration(t, sub.ExpiresAt, exp, time.Second)
-	require.ElementsMatch(t, []any{"gpt-6-sol", "gpt-6-terra", "gpt-6-luna"}, st["models"])
+	// models follow the active families, not the token plan.
+	require.Equal(t, fam["models"], st["models"])
 
 	reveal = httptest.NewRecorder()
 	s.handlePortalTokenKeyReveal(reveal, portalReq(http.MethodPost, "/portal/api/token/key/reveal", "", tok))
@@ -302,6 +306,11 @@ func setTokenExpiryFor(t *testing.T, s *Server, sub string, at time.Time) {
 	tx, err := s.db.SQL().BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	require.NoError(t, s.db.TokenSubscriptions().SetExpiresOnTx(t.Context(), tx, sub, at))
+	bals, err := s.db.TokenFamilyBalances().ListBySubOnTx(t.Context(), tx, sub)
+	require.NoError(t, err)
+	for _, b := range bals {
+		require.NoError(t, s.db.TokenFamilyBalances().SetExpiresOnTx(t.Context(), tx, b.ID, at))
+	}
 	require.NoError(t, tx.Commit())
 }
 

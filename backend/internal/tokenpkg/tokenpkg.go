@@ -4,6 +4,7 @@ package tokenpkg
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +28,7 @@ const DefaultPlanID = "plan-token-packages"
 // checkout. Bump it whenever the token part of the terms page
 // (/ketentuan#paket-token) changes materially, together with
 // TOKEN_TERMS_VERSION in the frontend.
-const TermsVersion = "2026-11-11"
+const TermsVersion = "2026-12-04"
 
 // ErrNoActivePackage is returned when a days package is bought without a
 // running subscription to extend.
@@ -40,6 +41,9 @@ var errUnknownKind = errors.New("tokenpkg: unknown package kind")
 type Settings struct {
 	Enabled bool   `json:"enabled"`
 	PlanID  string `json:"plan_id"`
+	// DefaultFamilyID is the family an order without a family (made before
+	// token families existed) settles into.
+	DefaultFamilyID string `json:"default_family_id"`
 }
 
 // Load returns the saved settings, or the defaults when none are saved.
@@ -71,6 +75,15 @@ func Save(ctx context.Context, settings *store.SettingsRepo, s Settings) error {
 	return settings.Set(ctx, SettingsKey, string(b))
 }
 
+// SaveOnTx stores s within a transaction.
+func SaveOnTx(ctx context.Context, tx *sql.Tx, settings *store.SettingsRepo, s Settings) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return fmt.Errorf("tokenpkg: encode settings: %w", err)
+	}
+	return settings.SetOnTx(ctx, tx, SettingsKey, string(b))
+}
+
 // Limits are a subscription's or package's own key rate limits. A nil field
 // follows the token plan.
 type Limits struct {
@@ -84,7 +97,8 @@ type PlanLimits struct {
 	Concurrency int64
 }
 
-// State is a user's current subscription, if any.
+// State is a user's balance in one token family, plus the key-level rate
+// limits. Exists is false before the family's first purchase.
 type State struct {
 	Exists      bool
 	ExpiresAt   time.Time
@@ -93,47 +107,48 @@ type State struct {
 	Limits      Limits
 }
 
-// Result is the subscription after a purchase is applied.
+// Result is the family balance after a purchase is applied.
 type Result struct {
 	ExpiresAt   time.Time
 	LimitTokens int64
 	Limits      Limits
 }
 
-// Apply computes the subscription after buying p. A subscription is active
+// Apply computes the family balance after buying p. A balance is active
 // while now is before ExpiresAt.
 //
-// A tokens package on an active subscription adds to the limit and keeps the
+// A tokens package on an active balance adds to the limit and keeps the
 // expiry. On an expired or missing one it restarts the period; unused tokens
 // from the old period are dropped, so the new limit is the used count plus
-// the package tokens.
+// the package tokens. A days package extends an active balance and is
+// refused otherwise.
 //
-// Rate limits: a tokens package on an active subscription keeps the highest
-// of the subscription's and the package's limits, with plan as the value of
-// a nil limit. A new period takes the package's limits as they are. A days
-// package leaves them.
-func Apply(st State, p store.TokenPackage, plan PlanLimits, now time.Time) (Result, error) {
+// Rate limits belong to the key, not the family. anyFamilyActive says
+// whether the key had any active balance, in any family, before this
+// purchase. A tokens package then keeps the highest of the key's and the
+// package's limits, with plan as the value of a nil limit. With nothing
+// active it takes the package's limits as they are. A days package leaves
+// them.
+func Apply(st State, p store.TokenPackage, plan PlanLimits, anyFamilyActive bool, now time.Time) (Result, error) {
 	active := st.Exists && now.Before(st.ExpiresAt)
 	extend := time.Duration(p.Days) * 24 * time.Hour
 	switch p.Kind {
 	case store.TokenPackageTokens:
+		limits := Limits{RPM: clone(p.RPMLimit), Concurrency: clone(p.ConcurrencyLimit)}
+		if anyFamilyActive {
+			limits = Limits{
+				RPM:         stack(st.Limits.RPM, p.RPMLimit, plan.RPM),
+				Concurrency: stack(st.Limits.Concurrency, p.ConcurrencyLimit, plan.Concurrency),
+			}
+		}
 		if active {
-			return Result{
-				ExpiresAt: st.ExpiresAt, LimitTokens: st.LimitTokens + p.Tokens,
-				Limits: Limits{
-					RPM:         stack(st.Limits.RPM, p.RPMLimit, plan.RPM),
-					Concurrency: stack(st.Limits.Concurrency, p.ConcurrencyLimit, plan.Concurrency),
-				},
-			}, nil
+			return Result{ExpiresAt: st.ExpiresAt, LimitTokens: st.LimitTokens + p.Tokens, Limits: limits}, nil
 		}
 		used := int64(0)
 		if st.Exists {
 			used = st.UsedTokens
 		}
-		return Result{
-			ExpiresAt: now.Add(extend), LimitTokens: used + p.Tokens,
-			Limits: Limits{RPM: clone(p.RPMLimit), Concurrency: clone(p.ConcurrencyLimit)},
-		}, nil
+		return Result{ExpiresAt: now.Add(extend), LimitTokens: used + p.Tokens, Limits: limits}, nil
 	case store.TokenPackageDays:
 		if !active {
 			return Result{}, ErrNoActivePackage

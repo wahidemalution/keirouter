@@ -190,6 +190,9 @@ type Scope struct {
 	TenantID  string
 	ProjectID string
 	APIKeyID  string
+	// TokenBalanceID is the token family balance the request draws on; its
+	// token_family budget shares the balance id as scope id.
+	TokenBalanceID string
 	// Reservation is the id Reserve returned for this request. Confirm and
 	// Release act on that reservation only; zero means none.
 	Reservation uint64
@@ -290,6 +293,7 @@ func (e *Engine) Check(ctx context.Context, scope Scope) (Decision, error) {
 		{store.ScopeAPIKey, scope.APIKeyID},
 		{store.ScopeProject, scope.ProjectID},
 		{store.ScopeTenant, scope.TenantID},
+		{store.ScopeTokenFamily, scope.TokenBalanceID},
 	}
 
 	// Phase 1: collect all budgets and their spend scopes.
@@ -411,10 +415,20 @@ func isKeyCredit(b store.Budget) bool {
 // IsKeyCredit reports whether b is an API key's prepaid (PAYG) credit.
 func IsKeyCredit(b store.Budget) bool { return isKeyCredit(b) }
 
+const familyUsedUpMessage = "token balance for this model family is used up"
+
+// exhaustedMessage is the client-facing text for an exhausted budget.
+func exhaustedMessage(b store.Budget) string {
+	if b.ScopeKind == store.ScopeTokenFamily {
+		return familyUsedUpMessage
+	}
+	return fmt.Sprintf("budget %q exhausted for %s", b.ID, b.ScopeKind)
+}
+
 func blockedError(dec Decision) error {
 	return &core.ProviderError{
 		Kind:             core.ErrBudgetBlocked,
-		Message:          fmt.Sprintf("budget %q exhausted for %s", dec.Blocking.ID, dec.Blocking.ScopeKind),
+		Message:          exhaustedMessage(*dec.Blocking),
 		CreditsExhausted: dec.CreditsExhausted,
 	}
 }
@@ -457,7 +471,7 @@ func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reserv
 	}
 	if !dec.Allowed {
 		if est.TokenMetered && dec.TokensExhausted {
-			return Reservation{}, insufficientTokens(0)
+			return Reservation{}, insufficientTokensFor(*dec.Blocking, 0)
 		}
 		return Reservation{}, blockedError(dec)
 	}
@@ -472,6 +486,7 @@ func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reserv
 
 	var keys, tokenKeys []string
 	var tokensLeft int64
+	var tightest store.Budget // the token budget that set tokensLeft
 	tokenLimited := false
 	for _, bu := range dec.BudgetUsage {
 		b := bu.Budget
@@ -493,15 +508,16 @@ func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reserv
 			left := b.LimitTokens - spentTokens - e.reservedTokens[key]
 			if left <= 0 {
 				if est.TokenMetered {
-					return Reservation{}, insufficientTokens(0)
+					return Reservation{}, insufficientTokensFor(b, 0)
 				}
 				return Reservation{}, &core.ProviderError{
 					Kind:    core.ErrBudgetBlocked,
-					Message: fmt.Sprintf("budget %q exhausted for %s", b.ID, b.ScopeKind),
+					Message: exhaustedMessage(b),
 				}
 			}
 			if !tokenLimited || left < tokensLeft {
 				tokensLeft = left
+				tightest = b
 			}
 			tokenLimited = true
 			if !slices.Contains(tokenKeys, key) {
@@ -553,7 +569,7 @@ func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reserv
 		}
 		outputCap = min(est.MaxOutputTokens, tokensLeft-est.PromptTokens)
 		if outputCap < 1 {
-			return Reservation{}, insufficientTokens(max(tokensLeft, 0))
+			return Reservation{}, insufficientTokensFor(tightest, max(tokensLeft, 0))
 		}
 		heldTokens = est.PromptTokens + outputCap
 	} else {
@@ -574,6 +590,16 @@ func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reserv
 		e.reservedTokens[k] += heldTokens
 	}
 	return Reservation{ID: id, OutputCap: outputCap}, nil
+}
+
+// insufficientTokensFor is insufficientTokens with the family wording when b
+// is a family balance.
+func insufficientTokensFor(b store.Budget, remaining int64) *core.ProviderError {
+	err := insufficientTokens(remaining)
+	if b.ScopeKind == store.ScopeTokenFamily {
+		err.Message = familyUsedUpMessage
+	}
+	return err
 }
 
 func insufficientTokens(remaining int64) *core.ProviderError {
@@ -655,6 +681,9 @@ func scopeKeys(scope Scope) []string {
 	}
 	if scope.TenantID != "" {
 		keys = append(keys, reservationKey(store.ScopeTenant, scope.TenantID))
+	}
+	if scope.TokenBalanceID != "" {
+		keys = append(keys, reservationKey(store.ScopeTokenFamily, scope.TokenBalanceID))
 	}
 	return keys
 }

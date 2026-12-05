@@ -559,6 +559,9 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, version str
 		ImageGen:               imageGen,
 	})
 
+	// After migrations and the rollup, before any request is served.
+	gw.MigrateTokenFamilies(ctx)
+
 	srv := &http.Server{
 		Addr:              cfg.Addr(),
 		Handler:           gw.Handler(),

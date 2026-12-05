@@ -603,10 +603,13 @@ export const TH = `${EDGES} py-2.5 font-medium whitespace-nowrap`;
 export const TD = `${EDGES} py-3`;
 
 // ─── Recent Requests table ─────────────────────────────────────────────────
-export function RecentRequestsSection({ recent, showProvider = true }: {
+export function RecentRequestsSection({ recent, showProvider = true, showFamily = false, action }: {
   recent: PortalRecentRequest[];
   /** False hides who served each request; icons then show the model's maker. */
   showProvider?: boolean;
+  /** Token keys: a column naming the family each request drew on. */
+  showFamily?: boolean;
+  action?: ReactNode;
 }) {
   const { page, pages, paged, setPage, total } = useClientPagination(recent, 15);
   const showCost = useShowCost();
@@ -615,6 +618,7 @@ export function RecentRequestsSection({ recent, showProvider = true }: {
     <PanelCard
       title="Request log"
       count={recent.length}
+      action={action}
       footer={
         <TablePagination page={page} pages={pages} total={total} onPage={setPage} label="Request log pages" />
       }
@@ -634,6 +638,7 @@ export function RecentRequestsSection({ recent, showProvider = true }: {
                   <ArrowUpRight className="h-3 w-3 text-[var(--tk-chart-2)]" aria-hidden="true" /> Out
                 </span>
               </th>
+              {showFamily && <th scope="col" className={`${TH} text-left`}>Family</th>}
               {showProvider && <th scope="col" className={`${TH} text-left`}>Provider</th>}
               {showCost && <th scope="col" className={`${TH} text-right`}>Cost</th>}
               {showCost && <th scope="col" className={`${TH} text-right`}>Discount</th>}
@@ -659,6 +664,7 @@ export function RecentRequestsSection({ recent, showProvider = true }: {
                       <td className={`${TD} text-right font-mono text-[12.5px] tabular-nums text-fg`}>{formatTokens(r.completion_tokens)}</td>
                     </>
                   )}
+                  {showFamily && <td className={`${TD} whitespace-nowrap text-fg`}>{r.family || "-"}</td>}
                   {showProvider && (
                     <td className={`${TD} max-w-48 truncate text-fg`} title={r.provider_name || r.provider}>
                       {r.provider_name || r.provider}

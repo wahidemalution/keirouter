@@ -103,7 +103,9 @@ func TestStream_InflightReleased(t *testing.T) {
 		// Only token package streams are direct-eligible; PAYG needs usage.cost.
 		directOpts := inflightTargets
 		directOpts.TokenMetered = true
-		result, err := p.Stream(context.Background(), guardrailStreamRequest("hello"), directOpts)
+		directReq := guardrailStreamRequest("hello")
+		directReq.Metadata.TokenBalanceID = "bal-test"
+		result, err := p.Stream(context.Background(), directReq, directOpts)
 		require.NoError(t, err)
 		require.NotNil(t, result.DirectBody)
 		require.Equal(t, map[string]int64{"openai": 1}, tr.Snapshot())

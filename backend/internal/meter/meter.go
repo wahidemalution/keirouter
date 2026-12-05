@@ -225,8 +225,10 @@ type Event struct {
 	// ChainID is the routing chain that resolved the request ("" when the
 	// client targeted provider/model directly); FallbackCount is how many
 	// attempts failed over before the terminal one.
-	ChainID       string
-	FallbackCount int
+	ChainID string
+	// TokenBalanceID is the family balance the request drew on.
+	TokenBalanceID string
+	FallbackCount  int
 
 	// CostLookup marks a request whose cost is later reconciled from the
 	// provider's usage log. UpstreamRequestID is the provider's request id
@@ -421,7 +423,7 @@ func (m *Meter) buildRecord(ev Event) store.UsageRecord {
 		ID: uuid.NewString(), RequestID: ev.RequestID,
 		TenantID: ev.TenantID, ProjectID: ev.ProjectID, APIKeyID: ev.APIKeyID,
 		Provider: ev.Provider, Model: ev.Model, AccountID: ev.AccountID, Client: ev.Client,
-		ChainID: ev.ChainID, FallbackCount: ev.FallbackCount,
+		ChainID: ev.ChainID, TokenBalanceID: ev.TokenBalanceID, FallbackCount: ev.FallbackCount,
 		Status: status, ErrorKind: ev.ErrorKind, UsageSource: usageSource,
 		PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens,
 		CachedTokens: u.CachedTokens, CacheWriteTokens: u.CacheWriteTokens,

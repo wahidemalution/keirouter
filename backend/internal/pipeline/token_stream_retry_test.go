@@ -88,7 +88,7 @@ func TestTokenStreamOptionsRetryKeepsStrippedImages(t *testing.T) {
 			{Type: core.PartText, Text: "what is this"},
 			{Type: core.PartImage, Media: &core.MediaPayload{URL: "https://example.com/a.png"}},
 		}}},
-		Metadata: core.RequestMetadata{TenantID: store.DefaultTenantID, APIKeyID: "key-tok"},
+		Metadata: core.RequestMetadata{TenantID: store.DefaultTenantID, APIKeyID: "key-tok", TokenBalanceID: "bal-test"},
 	}
 	sr, err := p.Stream(context.Background(), req, Options{
 		Targets:      []dispatch.Target{{Provider: "cloudflare-ai", Model: "@cf/example/new-model"}},

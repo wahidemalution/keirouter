@@ -16,16 +16,16 @@ import (
 const spendRollupTable = "usage_spend_daily"
 
 // spendRollupContribSQL expands each usage row into its contribution to the
-// tenant, project and api_key scopes. Rebuild and verification share it, so
+// tenant, project, api_key and token_family scopes. Rebuild and verification share it, so
 // both use exactly the rule the triggers apply.
 const spendRollupContribSQL = `
 SELECT s.kind AS scope_kind,
-       CASE s.kind WHEN 'tenant' THEN u.tenant_id WHEN 'project' THEN u.project_id ELSE u.api_key_id END AS scope_id,
+       CASE s.kind WHEN 'tenant' THEN u.tenant_id WHEN 'project' THEN u.project_id WHEN 'token_family' THEN u.token_balance_id ELSE u.api_key_id END AS scope_id,
        substr(u.created_at, 1, 10) AS day,
        CASE WHEN u.pricing_backfilled = 0 THEN u.cost_nanos ELSE 0 END AS cost_nanos,
        u.prompt_tokens + u.completion_tokens AS tokens
 FROM usage_records u
-CROSS JOIN (SELECT 'tenant' AS kind UNION ALL SELECT 'project' UNION ALL SELECT 'api_key') s`
+CROSS JOIN (SELECT 'tenant' AS kind UNION ALL SELECT 'project' UNION ALL SELECT 'api_key' UNION ALL SELECT 'token_family') s`
 
 const spendRollupRebuildSQL = `
 INSERT INTO usage_spend_daily (scope_kind, scope_id, day, cost_nanos, tokens)
@@ -72,11 +72,11 @@ const postgresSpendRollupUpsert = `
 // %[1]s is the table and %[2]s is "" or "-".
 const postgresSpendRollupRows = `
         SELECT s.kind,
-               CASE s.kind WHEN 'tenant' THEN r.tenant_id WHEN 'project' THEN r.project_id ELSE r.api_key_id END AS id,
+               CASE s.kind WHEN 'tenant' THEN r.tenant_id WHEN 'project' THEN r.project_id WHEN 'token_family' THEN r.token_balance_id ELSE r.api_key_id END AS id,
                substr(r.created_at, 1, 10) AS day,
                %[2]s(CASE WHEN r.pricing_backfilled = 0 THEN r.cost_nanos ELSE 0 END) AS c,
                %[2]s(r.prompt_tokens + r.completion_tokens) AS t
-        FROM %[1]s r CROSS JOIN (VALUES ('tenant'), ('project'), ('api_key')) AS s(kind)`
+        FROM %[1]s r CROSS JOIN (VALUES ('tenant'), ('project'), ('api_key'), ('token_family')) AS s(kind)`
 
 // Statement-level triggers apply one aggregated upsert per statement, so a
 // batch insert touches each (scope, day) row once, and rows are locked in a
@@ -138,7 +138,8 @@ const sqliteSpendRollupApply = `
            %[2]s(%[1]s.prompt_tokens + %[1]s.completion_tokens)
     FROM (SELECT 'tenant' AS kind, %[1]s.tenant_id AS id
           UNION ALL SELECT 'project', %[1]s.project_id
-          UNION ALL SELECT 'api_key', %[1]s.api_key_id) AS v
+          UNION ALL SELECT 'api_key', %[1]s.api_key_id
+          UNION ALL SELECT 'token_family', %[1]s.token_balance_id) AS v
     WHERE v.id IS NOT NULL
       AND ((CASE WHEN %[1]s.pricing_backfilled = 0 THEN %[1]s.cost_nanos ELSE 0 END) <> 0
            OR (%[1]s.prompt_tokens + %[1]s.completion_tokens) <> 0)
@@ -157,7 +158,7 @@ END`,
 		fmt.Sprintf(sqliteSpendRollupApply, "OLD", "-") + `
 END`,
 	`CREATE TRIGGER usage_spend_rollup_update
-AFTER UPDATE OF tenant_id, project_id, api_key_id, created_at, cost_nanos, pricing_backfilled, prompt_tokens, completion_tokens
+AFTER UPDATE OF tenant_id, project_id, api_key_id, token_balance_id, created_at, cost_nanos, pricing_backfilled, prompt_tokens, completion_tokens
 ON usage_records BEGIN` +
 		fmt.Sprintf(sqliteSpendRollupApply, "OLD", "-") +
 		fmt.Sprintf(sqliteSpendRollupApply, "NEW", "") + `

@@ -137,6 +137,9 @@ type Tool struct {
 type RequestMetadata struct {
 	// ClientKind is the detected calling tool (claude-code, cursor, codex, ...).
 	ClientKind string
+	// GuardrailJudge marks a guardrail LLM judge call. The pipeline sets it
+	// from Options on every request, so a value set elsewhere never survives.
+	GuardrailJudge bool
 	// ServiceTier is the OpenAI service tier requested ("flex", "priority");
 	// it changes the billed rates.
 	ServiceTier string
@@ -170,6 +173,9 @@ type RequestMetadata struct {
 	// (empty for direct provider/model targeting). Used by the guardrails
 	// resolver for chain-scoped policy lookup.
 	ChainID string
+	// TokenBalanceID is the token family balance this request draws on;
+	// empty when the key is not metered by a family.
+	TokenBalanceID string
 	// FallbackCount is how many upstream attempts failed over to a later
 	// target before the terminal attempt. The pipeline increments it at each
 	// fallback so the persisted usage row records whether the first choice

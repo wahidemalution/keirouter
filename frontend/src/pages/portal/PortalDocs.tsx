@@ -145,19 +145,50 @@ function buildApis(baseURL: string): ApiDoc[] {
     "tokens_remaining": 19800000,
     "rpm_limit": 60,
     "concurrency_limit": 5
-  }
+  },
+  "token_families": [
+    {
+      "id": "fam_gpt",
+      "name": "GPT",
+      "active": true,
+      "expires_at": "2026-12-14T00:00:00Z",
+      "tokens_remaining": 19800000,
+      "tokens_used": 40200000,
+      "period_tokens": 60000000,
+      "models": ["gpt-6", "gpt-6.1"]
+    },
+    {
+      "id": "fam_claude",
+      "name": "Claude",
+      "active": false,
+      "expires_at": "2026-11-20T00:00:00Z",
+      "tokens_remaining": 1500000,
+      "tokens_used": 8500000,
+      "period_tokens": 0,
+      "models": ["claude-opus"]
+    }
+  ],
+  "allowed_models": ["gpt-6", "gpt-6.1"],
+  "models_source": "token_families"
 }`,
       fields: [
         ["balance.type", "payg or token_package, from the key you send."],
         ["balance.usd_remaining", "AI PAYG credit left, in USD. usd_limit is 0 when the key has no credit limit."],
         ["balance.alert", "True once spending passes the key's alert threshold."],
-        ["balance.tokens_remaining", "Token Package tokens left. 0 once the package has expired."],
-        ["balance.expires_at", "When the package ends (RFC 3339, UTC)."],
+        ["balance.tokens_remaining", "Token Package tokens left, summed over the families that are still active."],
+        ["balance.expires_at", "The latest expiry over all families (RFC 3339, UTC)."],
+        ["token_families", "Token Package keys only: one entry per family you have bought, active or not. Each family has its own balance and expiry, and tokens never move between families."],
+        ["token_families[].active", "False once the family's expiry has passed. Requests to its models are then refused, and its tokens_remaining can no longer be spent."],
+        ["token_families[].tokens_used", "Tokens used since this family balance started, across all its periods."],
+        ["token_families[].period_tokens", "Tokens granted in the current period, for a share-left figure. 0 for an expired family."],
+        ["token_families[].models", "The models this family can call right now. The list can change."],
+        ["allowed_models", "For a Token Package key, the models of its active families."],
         ["current_period", "Requests, tokens and cost since the key was created."],
         ["models, daily", "Usage per model and per day for the last 30 days."],
       ],
       notes: [
         "A Token Package key returns no cost fields: its usage is counted in tokens.",
+        "Read token_families for a Token Package key. balance and budgets[0] keep one summed figure for older integrations.",
         "The key in the header decides which balance you get. Send the token key to read the package.",
       ],
     },

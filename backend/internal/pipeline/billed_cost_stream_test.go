@@ -89,7 +89,9 @@ func TestPumpStream_EmitsBilledCost(t *testing.T) {
 
 func TestPumpStream_TokenMeteredNoBilledCost(t *testing.T) {
 	p, recs := newBilledCostPipeline(t)
-	res, err := p.Stream(context.Background(), translatedRequest(), billedCostOpts(true))
+	req := translatedRequest()
+	req.Metadata.TokenBalanceID = "bal-test"
+	res, err := p.Stream(context.Background(), req, billedCostOpts(true))
 	require.NoError(t, err)
 	for _, c := range drain(t, res) {
 		require.NotEqual(t, core.ChunkBilledCost, c.Type)
@@ -112,7 +114,9 @@ func TestStream_PAYGSkipsDirectPath(t *testing.T) {
 
 func TestStream_TokenMeteredKeepsDirectPath(t *testing.T) {
 	p, _ := newBilledCostPipeline(t)
-	res, err := p.Stream(context.Background(), guardrailStreamRequest("hello"), billedCostOpts(true))
+	req := guardrailStreamRequest("hello")
+	req.Metadata.TokenBalanceID = "bal-test"
+	res, err := p.Stream(context.Background(), req, billedCostOpts(true))
 	require.NoError(t, err)
 	require.NotNil(t, res.DirectBody)
 	_, _ = io.Copy(io.Discard, res.DirectBody)

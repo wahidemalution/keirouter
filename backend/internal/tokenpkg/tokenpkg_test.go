@@ -38,7 +38,8 @@ func TestApply(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := Apply(tt.st, tt.pkg, PlanLimits{RPM: 60, Concurrency: 3}, now)
+			anyActive := tt.st.Exists && now.Before(tt.st.ExpiresAt)
+			got, err := Apply(tt.st, tt.pkg, PlanLimits{RPM: 60, Concurrency: 3}, anyActive, now)
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
 				return
@@ -92,11 +93,42 @@ func TestApplyLimits(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := Apply(tt.st, tt.pkg, tt.plan, now)
+			anyActive := tt.st.Exists && now.Before(tt.st.ExpiresAt)
+			got, err := Apply(tt.st, tt.pkg, tt.plan, anyActive, now)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got.Limits)
 		})
 	}
+}
+
+func TestApplyLimitsStackOnlyWhileAnyFamilyActive(t *testing.T) {
+	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	p := func(n int64) *int64 { return &n }
+	plan := PlanLimits{RPM: 60, Concurrency: 3}
+	pkg := store.TokenPackage{Kind: store.TokenPackageTokens, Tokens: 1_000_000, Days: 15, RPMLimit: p(30), ConcurrencyLimit: p(2)}
+	// The bought family is missing or expired; the key holds higher limits.
+	for _, st := range []State{
+		{},
+		{Exists: true, ExpiresAt: now.Add(-time.Hour), LimitTokens: 5, Limits: Limits{RPM: p(120), Concurrency: p(10)}},
+	} {
+		st.Limits = Limits{RPM: p(120), Concurrency: p(10)}
+		stacked, err := Apply(st, pkg, plan, true, now)
+		require.NoError(t, err)
+		require.Equal(t, Limits{RPM: p(120), Concurrency: p(10)}, stacked.Limits, "another family is active: limits stack")
+
+		fresh, err := Apply(st, pkg, plan, false, now)
+		require.NoError(t, err)
+		require.Equal(t, Limits{RPM: p(30), Concurrency: p(2)}, fresh.Limits, "nothing active: package limits")
+	}
+}
+
+func TestDefaultFamilyIDRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	repo := newSettingsRepo(t)
+	require.NoError(t, Save(ctx, repo, Settings{Enabled: true, PlanID: "p", DefaultFamilyID: "fam-1"}))
+	got, err := Load(ctx, repo)
+	require.NoError(t, err)
+	require.Equal(t, "fam-1", got.DefaultFamilyID)
 }
 
 func newSettingsRepo(t *testing.T) *store.SettingsRepo {

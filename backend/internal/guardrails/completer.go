@@ -30,7 +30,8 @@ func VerificationCode() string {
 const JudgeClientKind = "guardrails-judge"
 
 // JudgeMetadata derives the metadata of a judge call from the request that
-// triggered it, so its usage is metered against the same key. detector names
+// triggered it, so its usage is metered against the same key (and, for a
+// token key, the same family balance). detector names
 // the guardrail that asked; it suffixes the request id, keeping the judge row
 // correlated with (but distinct from) the triggering request.
 func JudgeMetadata(meta core.RequestMetadata, detector string) core.RequestMetadata {
@@ -40,6 +41,11 @@ func JudgeMetadata(meta core.RequestMetadata, detector string) core.RequestMetad
 		TenantID:   meta.TenantID,
 		ProjectID:  meta.ProjectID,
 		RequestID:  meta.RequestID,
+		// The judge's usage row is charged to the family balance. Its
+		// admission skips the family budget only through the gateway's
+		// GuardrailJudge option; TokenMetered stays false so no token hold
+		// or output clamp applies.
+		TokenBalanceID: meta.TokenBalanceID,
 	}
 	if out.RequestID != "" {
 		out.RequestID += "-guardrails-" + detector

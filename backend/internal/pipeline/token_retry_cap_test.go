@@ -78,7 +78,7 @@ func runBurningChat(t *testing.T, firstUsage int) (*burningConnector, error) {
 		Model:     "gpt-4o",
 		MaxTokens: &maxTokens,
 		Messages:  []core.Message{{Role: core.RoleUser, Content: []core.ContentPart{{Type: core.PartText, Text: "hello"}}}},
-		Metadata:  core.RequestMetadata{TenantID: store.DefaultTenantID, APIKeyID: "key-tok"},
+		Metadata:  core.RequestMetadata{TenantID: store.DefaultTenantID, APIKeyID: "key-tok", TokenBalanceID: "bal-test"},
 	}
 	_, err := p.Chat(context.Background(), req, Options{
 		Targets:      []dispatch.Target{{Provider: "openai", Model: "gpt-4o"}},

@@ -22,7 +22,21 @@ import (
 	"github.com/mydisha/keirouter/backend/internal/vault"
 )
 
-const tokenTestSub = "sub-token"
+const (
+	tokenTestSub = "sub-token"
+	// tokenTestFamily is the default family: the seeded packages credit it
+	// and orders made without a family settle into it.
+	tokenTestFamily = "fam-default"
+)
+
+// seedTokenFamily creates an enabled family named after its id.
+func seedTokenFamily(t *testing.T, s *Server, id string) {
+	t.Helper()
+	now := time.Now()
+	require.NoError(t, s.db.TokenFamilies().Create(t.Context(), store.TokenFamily{
+		ID: id, TenantID: store.DefaultTenantID, Name: id, Enabled: true, CreatedAt: now, UpdatedAt: now,
+	}))
+}
 
 // newTokenTestServer returns a payment test server with a vault, a budget
 // engine and a portal user owning a PAYG key with 5 USD of credit.
@@ -47,6 +61,12 @@ func newTokenTestServer(t *testing.T) (*Server, string) {
 	require.NoError(t, s.db.PortalUsers().Upsert(ctx, store.PortalUser{
 		GoogleSub: tokenTestSub, Email: "u@example.com", KeyID: payg.Record.ID, CreatedAt: now, UpdatedAt: now,
 	}))
+	seedTokenFamily(t, s, tokenTestFamily)
+	_, err = s.db.SQL().ExecContext(ctx, `UPDATE token_packages SET family_id = ?`, tokenTestFamily)
+	require.NoError(t, err)
+	require.NoError(t, tokenpkg.Save(ctx, s.db.Settings(), tokenpkg.Settings{
+		Enabled: true, PlanID: tokenpkg.DefaultPlanID, DefaultFamilyID: tokenTestFamily,
+	}))
 	return s, payg.Record.ID
 }
 
@@ -70,27 +90,80 @@ func payTokenOrder(t *testing.T, s *Server, paygKeyID, id, pkgID string) bool {
 	return applied
 }
 
-func tokenBudget(t *testing.T, s *Server, keyID string) store.Budget {
+// familyBalance returns the test user's balance in a family and its budget.
+func familyBalance(t *testing.T, s *Server, familyID string) (store.TokenFamilyBalance, store.Budget) {
 	t.Helper()
-	bs, err := s.budgets.ListByScope(t.Context(), store.ScopeAPIKey, keyID)
-	require.NoError(t, err)
-	require.Len(t, bs, 1)
-	return bs[0]
+	return familyBalanceOf(t, s, tokenTestSub, familyID)
 }
 
+func familyBalanceOf(t *testing.T, s *Server, googleSub, familyID string) (store.TokenFamilyBalance, store.Budget) {
+	t.Helper()
+	bals, err := s.db.TokenFamilyBalances().ListBySub(t.Context(), googleSub)
+	require.NoError(t, err)
+	for _, b := range bals {
+		if b.FamilyID != familyID {
+			continue
+		}
+		bud, err := s.budgets.Get(t.Context(), b.BudgetID)
+		require.NoError(t, err)
+		require.Equal(t, store.ScopeTokenFamily, bud.ScopeKind)
+		require.Equal(t, b.ID, bud.ScopeID)
+		return b, bud
+	}
+	require.FailNow(t, "no balance in family "+familyID)
+	return store.TokenFamilyBalance{}, store.Budget{}
+}
+
+// tokenBudget returns a key's own budget (the PAYG credit), or for a token
+// key, which has none, the default family's token budget.
+func tokenBudget(t *testing.T, s *Server, keyID string) store.Budget {
+	t.Helper()
+	own, err := s.budgets.ListByScope(t.Context(), store.ScopeAPIKey, keyID)
+	require.NoError(t, err)
+	if len(own) > 0 {
+		return own[0]
+	}
+	owner, err := s.db.TokenSubscriptions().GetByKey(t.Context(), keyID)
+	require.NoError(t, err)
+	_, bud := familyBalanceOf(t, s, owner.GoogleSub, tokenTestFamily)
+	return bud
+}
+
+// setTokenExpiry moves the default family balance's expiry and the key's,
+// the way an elapsed period would.
 func setTokenExpiry(t *testing.T, s *Server, at time.Time) {
 	t.Helper()
+	bal, _ := familyBalance(t, s, tokenTestFamily)
 	tx, err := s.db.SQL().BeginTx(t.Context(), nil)
 	require.NoError(t, err)
+	require.NoError(t, s.db.TokenFamilyBalances().SetExpiresOnTx(t.Context(), tx, bal.ID, at))
 	require.NoError(t, s.db.TokenSubscriptions().SetExpiresOnTx(t.Context(), tx, tokenTestSub, at))
 	require.NoError(t, tx.Commit())
 }
 
 func recordTokens(t *testing.T, s *Server, id, keyID string, costMicros int64, tokens int) {
 	t.Helper()
+	recordFamilyTokens(t, s, id, keyID, tokenTestFamily, costMicros, tokens)
+}
+
+// recordFamilyTokens records usage drawn from the test user's balance in a
+// family; a family without a balance records none.
+func recordFamilyTokens(t *testing.T, s *Server, id, keyID, familyID string, costMicros int64, tokens int) {
+	t.Helper()
+	balanceID := ""
+	if owner, err := s.db.TokenSubscriptions().GetByKey(t.Context(), keyID); err == nil {
+		bals, err := s.db.TokenFamilyBalances().ListBySub(t.Context(), owner.GoogleSub)
+		require.NoError(t, err)
+		for _, b := range bals {
+			if b.FamilyID == familyID {
+				balanceID = b.ID
+			}
+		}
+	}
 	require.NoError(t, s.usage.Record(t.Context(), store.UsageRecord{
 		ID: id, TenantID: store.DefaultTenantID, APIKeyID: keyID, Provider: "p", Model: "gpt-6-luna",
 		Status: "success", PromptTokens: tokens, CostMicros: costMicros, CreatedAt: time.Now().UTC(),
+		TokenBalanceID: balanceID,
 	}))
 }
 
@@ -109,6 +182,9 @@ func TestTokenOrderFirstPurchaseCreatesKey(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "token:u@example.com", key.Name)
 
+	own, err := s.budgets.ListByScope(ctx, store.ScopeAPIKey, sub.KeyID)
+	require.NoError(t, err)
+	require.Empty(t, own, "a token key has no api_key budget")
 	b := tokenBudget(t, s, sub.KeyID)
 	require.EqualValues(t, 100_000_000, b.LimitTokens)
 	require.Zero(t, b.LimitMicros)
@@ -231,7 +307,8 @@ func TestTokenAndCreditIsolation(t *testing.T) {
 	recordTokens(t, s, "u-payg", paygKey, 1_000_000, 5_000_000)
 	recordTokens(t, s, "u-token", sub.KeyID, 2_000_000, 7_000_000)
 
-	dec, err := s.budgetEngine.Check(t.Context(), budget.Scope{APIKeyID: sub.KeyID})
+	bal, _ := familyBalance(t, s, tokenTestFamily)
+	dec, err := s.budgetEngine.Check(t.Context(), budget.Scope{APIKeyID: sub.KeyID, TokenBalanceID: bal.ID})
 	require.NoError(t, err)
 	require.True(t, dec.Allowed)
 	require.Len(t, dec.BudgetUsage, 1)

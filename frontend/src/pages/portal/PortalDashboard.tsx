@@ -75,11 +75,7 @@ function PaygPanel() {
 function TokenPanel() {
   const token = useQuery({ queryKey: TOKEN_STATUS_QK, queryFn: getPortalTokenStatus, retry: false });
   const st = token.data;
-  const left = st ? Math.max(0, st.limit_tokens - st.used_tokens) : 0;
-  // The bar measures this period's grant. Without it (unknown, or an older
-  // server) the all-time limit would mislead, so no bar is drawn, as on the
-  // Token Package page.
-  const granted = st?.period_tokens ?? 0;
+  const families = st?.families ?? [];
 
   return (
     <PanelCard
@@ -97,30 +93,42 @@ function TokenPanel() {
           <p className="text-[13px] text-bad">Package not available right now.</p>
         ) : !st.exists ? (
           <p className="text-[13px] text-fg-muted">
-            No package yet. A package is a separate key with its own token balance.
+            No package yet. A package is a separate key with a token balance per model family.
           </p>
-        ) : !st.active ? (
-          <p className="text-[13px] text-fg-muted">
-            Expired on <span className="tabular-nums">{formatDate(st.expires_at)}</span>. Tokens left at expiry are forfeited.
-          </p>
+        ) : families.length === 0 ? (
+          <p className="text-[13px] text-fg-muted">No family balance yet.</p>
         ) : (
-          <>
-            <div className="grid grid-cols-2 gap-4">
-              <Figure label="Tokens left" value={formatTokens(left)} />
-              <Figure label="Expires" value={formatDate(st.expires_at)} />
-            </div>
-            {granted > 0 && (
-              <BudgetProgress
-                label="Tokens"
-                used={Math.max(0, granted - left)}
-                limit={granted}
-                pct={((granted - left) / granted) * 100}
-                alert={left <= 0}
-                remaining={left}
-                format={formatTokens}
-              />
-            )}
-          </>
+          <ul className="space-y-4">
+            {families.map((f) => (
+              <li key={f.id}>
+                <p className="flex flex-wrap items-baseline justify-between gap-x-3 text-[13px]">
+                  <span className="font-medium text-fg">{f.name}</span>
+                  <span className="tabular-nums text-fg-muted">
+                    {f.active ? `until ${formatDate(f.expires_at)}` : `expired ${formatDate(f.expires_at)}`}
+                  </span>
+                </p>
+                {f.active ? (
+                  <>
+                    <p className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{formatTokens(f.tokens_remaining)}</p>
+                    {/* The bar measures this period's grant; without one the all-time limit would mislead. */}
+                    {f.period_tokens > 0 && (
+                      <BudgetProgress
+                        label={`${f.name} tokens`}
+                        used={Math.max(0, f.period_tokens - f.tokens_remaining)}
+                        limit={f.period_tokens}
+                        pct={Math.min(100, Math.max(0, ((f.period_tokens - f.tokens_remaining) / f.period_tokens) * 100))}
+                        alert={f.tokens_remaining <= 0}
+                        remaining={f.tokens_remaining}
+                        format={formatTokens}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <p className="mt-0.5 text-[13px] text-fg-muted">Tokens left at expiry are forfeited.</p>
+                )}
+              </li>
+            ))}
+          </ul>
         )}
         <div className="flex flex-wrap gap-x-6">
           {st?.exists && <FootLink to={portal("/token")}>Overview</FootLink>}

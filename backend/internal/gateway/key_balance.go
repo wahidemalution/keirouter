@@ -23,7 +23,7 @@ func (s *Server) keyBalance(ctx context.Context, key store.APIKey, now time.Time
 }
 
 func (s *Server) tokenBalance(ctx context.Context, key store.APIKey, st tokenSubEntry, now time.Time) (map[string]any, error) {
-	used, limit, err := s.tokenUsage(ctx, key.ID, now)
+	views, _, err := s.keyUsageTokenState(ctx, key, now)
 	if err != nil {
 		return nil, err
 	}
@@ -32,12 +32,10 @@ func (s *Server) tokenBalance(ctx context.Context, key store.APIKey, st tokenSub
 		return nil, err
 	}
 	active := now.Before(st.expiresAt)
-	// Unused tokens are dropped when a lapsed package is renewed, so an
-	// expired package has nothing left to spend.
-	var remaining int64
-	if active && limit > used {
-		remaining = limit - used
-	}
+	// Only active families count: unused tokens are dropped when a lapsed
+	// family is renewed, so an expired one has nothing left to spend.
+	sum := tokenCompatBudget(views)
+	used, limit, remaining := sum.TokensUsed, sum.LimitTokens, sum.TokensRemain
 	expires := ""
 	if !st.expiresAt.IsZero() {
 		expires = st.expiresAt.UTC().Format(time.RFC3339)

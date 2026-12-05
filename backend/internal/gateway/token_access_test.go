@@ -42,21 +42,35 @@ func e2eTokenKey(t *testing.T, h *e2eHarness) (string, string) {
 		GoogleSub: "sub-e2e", KeyID: issued.Record.ID, ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now,
 	}))
 	require.NoError(t, tx.Commit())
-	require.NoError(t, s.db.Budgets().Create(ctx, store.Budget{
-		ID: e2eTokenBudgetID(issued.Record.ID), TenantID: store.DefaultTenantID, ScopeKind: store.ScopeAPIKey,
-		ScopeID: issued.Record.ID, LimitTokens: 1_000_000_000, Period: "total", HardCutoff: true,
-		CreatedAt: now, UpdatedAt: now,
-	}))
 	require.NoError(t, s.chains.Create(ctx, store.Chain{
 		ID: "chain-sol", TenantID: store.DefaultTenantID, Name: "gpt-6-sol", Strategy: "fallback",
 		Steps:     []store.ChainStep{{ID: "step-sol", Position: 0, Provider: "openai", Model: "gpt-4o"}},
 		CreatedAt: now, UpdatedAt: now,
 	}))
+	// The user's balance lives in the family holding gpt-6-sol, as fulfilment
+	// stores it.
+	require.NoError(t, s.db.TokenFamilies().Create(ctx, store.TokenFamily{
+		ID: "fam-e2e", Name: "GPT", Enabled: true, Chains: []store.TokenFamilyChain{{ChainID: "chain-sol"}},
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	tx, err = s.db.SQL().BeginTx(ctx, nil)
+	require.NoError(t, err)
+	balID := "tokbal-" + issued.Record.ID
+	require.NoError(t, s.db.Budgets().CreateOnTx(ctx, tx, store.Budget{
+		ID: e2eTokenBudgetID(issued.Record.ID), TenantID: store.DefaultTenantID, ScopeKind: store.ScopeTokenFamily,
+		ScopeID: balID, LimitTokens: 1_000_000_000, Period: "total", HardCutoff: true,
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, s.db.TokenFamilyBalances().CreateOnTx(ctx, tx, store.TokenFamilyBalance{
+		ID: balID, GoogleSub: "sub-e2e", FamilyID: "fam-e2e", BudgetID: e2eTokenBudgetID(issued.Record.ID),
+		ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, tx.Commit())
 	return issued.Plaintext, issued.Record.ID
 }
 
-// e2eTokenBudgetID names the token budget e2eTokenKey gives its key; token
-// keys without one are refused.
+// e2eTokenBudgetID names the family balance budget e2eTokenKey gives its
+// key's owner; token keys without one are refused.
 func e2eTokenBudgetID(keyID string) string { return "tokbud-" + keyID }
 
 func (h *e2eHarness) get(t *testing.T, path, auth string) *http.Response {
@@ -176,7 +190,7 @@ func tokenRoute(t *testing.T, s *Server, key store.APIKey, model string) []dispa
 	if err != nil {
 		return nil
 	}
-	got, err := s.filterAllowedTargets(ctx, key.ID, key.PlanID, model, res.PlanOpts.ChainID != "", res.Targets)
+	got, err := s.filterAllowedTargets(ctx, key.ID, key.PlanID, model, res.PlanOpts.ChainID, res.Targets)
 	require.NoError(t, err)
 	return got
 }

@@ -103,6 +103,10 @@ type Target struct {
 
 	// MarketSlug is the inferhub slug bound to this step (empty = unbound).
 	MarketSlug string
+	// StepMarketSlug is the market slug as stored on the chain step. Resolve
+	// may canonicalize MarketSlug or give a slugless step the chain's slug;
+	// this one never changes, so it identifies the step.
+	StepMarketSlug string
 	// MarketRateIn/Out are the billable (post-markup) rates for MarketSlug.
 	// Zero when unbound; the meter falls back to the chain/catalog price.
 	MarketRateIn  float64
@@ -1412,7 +1416,7 @@ func TargetsFromChain(chain store.Chain) []Target {
 			s = cnyStepToUSD(s, rate)
 		}
 		t := Target{
-			Provider: s.Provider, Model: s.Model, MarketSlug: s.MarketSlug, AccountID: s.AccountID,
+			Provider: s.Provider, Model: s.Model, MarketSlug: s.MarketSlug, StepMarketSlug: s.MarketSlug, AccountID: s.AccountID,
 			InputPerM: chain.InputPerM, OutputPerM: chain.OutputPerM,
 			CacheWritePerM: chain.CacheWritePerM, CacheReadPerM: chain.CacheReadPerM,
 			StaticInputPerM: s.StaticInputPerM, StaticOutputPerM: s.StaticOutputPerM,

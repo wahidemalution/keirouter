@@ -34,8 +34,11 @@ type TokenPackage struct {
 	// follows the token plan.
 	RPMLimit         *int64
 	ConcurrencyLimit *int64
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// FamilyID is the token family the package credits; empty credits the
+	// key-wide balance.
+	FamilyID  string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // TokenPackageRepo persists token packages.
@@ -44,7 +47,7 @@ type TokenPackageRepo struct{ db *DB }
 // TokenPackages returns the token package repository.
 func (db *DB) TokenPackages() *TokenPackageRepo { return &TokenPackageRepo{db: db} }
 
-const tokenPackageCols = `id, tenant_id, name, kind, tokens, days, price_idr, enabled, featured, sort, created_at, updated_at, rpm_limit, concurrency_limit`
+const tokenPackageCols = `id, tenant_id, name, kind, tokens, days, price_idr, enabled, featured, sort, created_at, updated_at, rpm_limit, concurrency_limit, family_id`
 
 // List returns every package ordered for display.
 func (r *TokenPackageRepo) List(ctx context.Context) ([]TokenPackage, error) {
@@ -90,11 +93,11 @@ func (r *TokenPackageRepo) getOne(ctx context.Context, q sqlQueryRower, id strin
 // Create inserts a package.
 func (r *TokenPackageRepo) Create(ctx context.Context, p TokenPackage) error {
 	q := r.db.rebind(`INSERT INTO token_packages (` + tokenPackageCols + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	_, err := r.db.sql.ExecContext(ctx, q,
 		p.ID, p.TenantID, p.Name, string(p.Kind), p.Tokens, p.Days, p.PriceIDR,
 		boolToInt(p.Enabled), boolToInt(p.Featured), p.Sort, formatTime(p.CreatedAt), formatTime(p.UpdatedAt),
-		nullInt64Ptr(p.RPMLimit), nullInt64Ptr(p.ConcurrencyLimit))
+		nullInt64Ptr(p.RPMLimit), nullInt64Ptr(p.ConcurrencyLimit), nullString(p.FamilyID))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return ErrAlreadyExists
@@ -107,11 +110,11 @@ func (r *TokenPackageRepo) Create(ctx context.Context, p TokenPackage) error {
 // Update rewrites a package's editable fields.
 func (r *TokenPackageRepo) Update(ctx context.Context, p TokenPackage) error {
 	q := r.db.rebind(`UPDATE token_packages SET name = ?, kind = ?, tokens = ?, days = ?, price_idr = ?,
-		enabled = ?, featured = ?, sort = ?, rpm_limit = ?, concurrency_limit = ?, updated_at = ? WHERE id = ?`)
+		enabled = ?, featured = ?, sort = ?, rpm_limit = ?, concurrency_limit = ?, family_id = ?, updated_at = ? WHERE id = ?`)
 	res, err := r.db.sql.ExecContext(ctx, q,
 		p.Name, string(p.Kind), p.Tokens, p.Days, p.PriceIDR,
 		boolToInt(p.Enabled), boolToInt(p.Featured), p.Sort,
-		nullInt64Ptr(p.RPMLimit), nullInt64Ptr(p.ConcurrencyLimit), formatTime(p.UpdatedAt), p.ID)
+		nullInt64Ptr(p.RPMLimit), nullInt64Ptr(p.ConcurrencyLimit), nullString(p.FamilyID), formatTime(p.UpdatedAt), p.ID)
 	if err != nil {
 		return fmt.Errorf("store: update token package: %w", err)
 	}
@@ -119,6 +122,17 @@ func (r *TokenPackageRepo) Update(ctx context.Context, p TokenPackage) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetFamilyWhereEmptyOnTx puts every package that has no family into
+// familyID, within a transaction, and returns how many it moved.
+func (r *TokenPackageRepo) SetFamilyWhereEmptyOnTx(ctx context.Context, tx *sql.Tx, familyID string) (int64, error) {
+	res, err := tx.ExecContext(ctx, r.db.rebind(`UPDATE token_packages SET family_id = ? WHERE family_id IS NULL OR family_id = ''`), familyID)
+	if err != nil {
+		return 0, fmt.Errorf("store: set package family: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // Delete removes a package.
@@ -140,11 +154,13 @@ func scanTokenPackage(scan func(dest ...any) error) (TokenPackage, error) {
 		enabled, featured int
 		created, updated  string
 		rpm, conc         sql.NullInt64
+		family            sql.NullString
 	)
 	if err := scan(&p.ID, &p.TenantID, &p.Name, &kind, &p.Tokens, &p.Days, &p.PriceIDR,
-		&enabled, &featured, &p.Sort, &created, &updated, &rpm, &conc); err != nil {
+		&enabled, &featured, &p.Sort, &created, &updated, &rpm, &conc, &family); err != nil {
 		return TokenPackage{}, err
 	}
+	p.FamilyID = family.String
 	p.RPMLimit, p.ConcurrencyLimit = int64PtrOf(rpm), int64PtrOf(conc)
 	p.Kind = TokenPackageKind(kind)
 	p.Enabled = enabled == 1

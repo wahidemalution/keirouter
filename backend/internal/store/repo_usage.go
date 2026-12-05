@@ -74,7 +74,8 @@ const usageColumns = `id, request_id, tenant_id, project_id, api_key_id, provide
 	slim_rules, slim_active, caveman_active, terse_active, headroom_tokens_saved,
 	headroom_bytes_saved, headroom_active, ponytail_active, chain_id, fallback_count, created_at,
 	cache_write_1h_tokens, web_search_requests, tool_cost_nanos, guardrail_action, guardrail_detector,
-	guardrail_direction, guardrail_mid_stream, guardrail_ms, upstream_request_id, reconcile_status, est_prompt_tokens, est_cost_micros, image_count`
+	guardrail_direction, guardrail_mid_stream, guardrail_ms, upstream_request_id, reconcile_status, est_prompt_tokens, est_cost_micros, image_count,
+	token_balance_id`
 
 func insertUsageBatch(ctx context.Context, tx *sql.Tx, rebind func(string) string, records []UsageRecord) error {
 	argsPerRow := len(usageArgs(UsageRecord{}))
@@ -142,6 +143,7 @@ func usageArgs(u UsageRecord) []any {
 		u.GuardrailAction, u.GuardrailDetector, u.GuardrailDirection, boolToInt(u.GuardrailMidStream), u.GuardrailMS,
 		u.UpstreamRequestID, u.ReconcileStatus,
 		u.EstPromptTokens, u.EstCostMicros, u.ImageCount,
+		nullString(u.TokenBalanceID),
 	}
 }
 
@@ -250,6 +252,8 @@ func scopeColumn(scope BudgetScope) string {
 		return "project_id"
 	case ScopeAPIKey:
 		return "api_key_id"
+	case ScopeTokenFamily:
+		return "token_balance_id"
 	default:
 		return ""
 	}
@@ -422,6 +426,10 @@ type RecentRecord struct {
 	PonytailActive      bool // Ponytail injection was active
 
 	ImageCount int // images generated; 0 for token requests
+
+	// TokenBalanceID is the token family balance the request drew on; empty
+	// otherwise.
+	TokenBalanceID string
 
 	CreatedAt time.Time
 }
@@ -817,6 +825,12 @@ func (r *UsageRepo) SavingsByClient(ctx context.Context, tenantID string, since 
 // since the given time, newest first. Used by the customer portal to show
 // per-request details including token in/out and optimization flags.
 func (r *UsageRepo) RecentByKey(ctx context.Context, keyID string, since time.Time, limit int) ([]RecentRecord, error) {
+	return r.RecentByKeyBalance(ctx, keyID, "", since, limit)
+}
+
+// RecentByKeyBalance is RecentByKey narrowed to the requests that drew on one
+// token family balance; an empty balanceID keeps every request.
+func (r *UsageRepo) RecentByKeyBalance(ctx context.Context, keyID, balanceID string, since time.Time, limit int) ([]RecentRecord, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
@@ -825,12 +839,12 @@ func (r *UsageRepo) RecentByKey(ctx context.Context, keyID string, since time.Ti
 		       cache_write_tokens, cost_micros, cost_nanos, cache_hit, latency_ms, ttft_ms,
 		       slim_bytes_saved, slim_tokens_saved, slim_rules, slim_active, caveman_active, terse_active,
 		       headroom_tokens_saved, headroom_bytes_saved, headroom_active, ponytail_active,
-		       image_count, created_at
+		       image_count, COALESCE(token_balance_id, ''), created_at
 		FROM usage_records
-		WHERE api_key_id = ? AND created_at >= ?
+		WHERE api_key_id = ? AND created_at >= ? AND (? = '' OR token_balance_id = ?)
 		ORDER BY created_at DESC
 		LIMIT ?`)
-	rows, err := r.db.sql.QueryContext(ctx, q, keyID, formatTime(since), limit)
+	rows, err := r.db.sql.QueryContext(ctx, q, keyID, formatTime(since), balanceID, balanceID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: recent usage by key: %w", err)
 	}
@@ -849,7 +863,7 @@ func (r *UsageRepo) RecentByKey(ctx context.Context, keyID string, since time.Ti
 			&rec.CostMicros, &rec.CostNanos, &cacheHit, &rec.LatencyMS, &rec.TTFTMS,
 			&rec.SlimBytesSaved, &rec.SlimTokensSaved, &rec.SlimRules, &slimActive, &caveman, &terse,
 			&rec.HeadroomTokensSaved, &rec.HeadroomBytesSaved, &headroomActive, &ponytailActive,
-			&rec.ImageCount, &createdAt); err != nil {
+			&rec.ImageCount, &rec.TokenBalanceID, &createdAt); err != nil {
 			return nil, err
 		}
 		rec.CacheHit = cacheHit != 0

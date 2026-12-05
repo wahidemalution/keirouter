@@ -157,15 +157,16 @@ func TestTokenKeyModelsFollowPlan(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, own, "token keys carry no per-key model override")
 
-	rec := adminTokenCall(s, http.MethodPut, "/token-packages/settings",
-		`{"allowed_models":["gpt-6-luna"]}`, nil, s.adminPutTokenSettings)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	plan, err := s.db.Plans().Get(ctx, tokenpkg.DefaultPlanID)
+	require.NoError(t, err)
+	plan.AllowedModels = store.SetPlanAllowedModels([]string{"gpt-6-luna"})
+	require.NoError(t, s.db.Plans().Update(ctx, plan))
 
 	models, source, err := s.identity.Keys().EffectiveAllowedModels(ctx, key.ID, key.PlanID)
 	require.NoError(t, err)
 	require.Equal(t, "plan", source)
 	require.Equal(t, []string{"gpt-6-luna"}, models)
 
-	rec = adminTokenCall(s, http.MethodGet, "/token-packages/settings", "", nil, s.adminGetTokenSettings)
+	rec := adminTokenCall(s, http.MethodGet, "/token-packages/settings", "", nil, s.adminGetTokenSettings)
 	require.True(t, strings.Contains(rec.Body.String(), `"allowed_models":["gpt-6-luna"]`), rec.Body.String())
 }

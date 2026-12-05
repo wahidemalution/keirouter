@@ -25,6 +25,14 @@ import (
 func (s *Server) mediaOptions(r *http.Request, model string) (pipeline.MediaOptions, error) {
 	key, _ := authedKey(r.Context())
 	tenantID := tenantOf(key)
+	// Media is not metered in tokens, so a token key would run unbilled. The
+	// auth middleware already refuses these endpoints; this holds if it ever
+	// lets one through.
+	if st, err := s.tokenKeyState(r.Context(), key); err != nil {
+		return pipeline.MediaOptions{}, err
+	} else if st.isToken {
+		return pipeline.MediaOptions{}, accessDeniedError{model: model}
+	}
 	resolved, err := s.resolveTargets(r.Context(), tenantID, model)
 	if err != nil {
 		return pipeline.MediaOptions{}, err
@@ -33,7 +41,7 @@ func (s *Server) mediaOptions(r *http.Request, model string) (pipeline.MediaOpti
 		return pipeline.MediaOptions{}, errUnknownModel(model)
 	}
 	if len(resolved.Targets) > 0 {
-		filtered, ferr := s.filterAllowedTargets(r.Context(), key.ID, key.PlanID, model, resolved.PlanOpts.ChainID != "", resolved.Targets)
+		filtered, ferr := s.filterAllowedTargets(r.Context(), key.ID, key.PlanID, model, resolved.PlanOpts.ChainID, resolved.Targets)
 		if ferr != nil {
 			return pipeline.MediaOptions{}, ferr
 		}

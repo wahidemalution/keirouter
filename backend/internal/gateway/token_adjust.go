@@ -25,6 +25,9 @@ type adjustTokensRequest struct {
 	DeltaTokens    *int64 `json:"delta_tokens"`
 	Reason         string `json:"reason"`
 	IdempotencyKey string `json:"idempotency_key"`
+	// FamilyID names the family balance to adjust. It may be left out when
+	// the user holds exactly one.
+	FamilyID string `json:"family_id"`
 }
 
 // adminAdjustTokenKey sets how many tokens a subscriber's token key has left,
@@ -86,16 +89,6 @@ func (s *Server) adminAdjustTokenKey(w http.ResponseWriter, r *http.Request) {
 		idem = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	}
 
-	if idem != "" {
-		if existing, gerr := s.db.TokenAdjustments().GetByIdempotencyKey(ctx, sub.KeyID, idem); gerr == nil {
-			writeJSON(w, http.StatusOK, map[string]any{"adjustment": tokenAdjustmentView(existing)})
-			return
-		} else if !errors.Is(gerr, store.ErrNotFound) {
-			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, gerr, "internal server error"))
-			return
-		}
-	}
-
 	tx, err := s.db.SQL().BeginTx(ctx, nil)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
@@ -110,12 +103,48 @@ func (s *Server) adminAdjustTokenKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	bud, err := s.tokenBudgetOnTx(ctx, tx, sub.KeyID, now)
+	balances, err := s.db.TokenFamilyBalances().ListBySubOnTx(ctx, tx, googleSub)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
-	_, used, err := s.db.Usage().SpendAndTokens(ctx, store.ScopeAPIKey, sub.KeyID, budget.PeriodStart("total", now))
+	var bal store.TokenFamilyBalance
+	switch fam := strings.TrimSpace(body.FamilyID); {
+	case fam != "":
+		for _, b := range balances {
+			if b.FamilyID == fam {
+				bal = b
+			}
+		}
+		if bal.ID == "" {
+			writeError(w, http.StatusNotFound, "no balance in that family")
+			return
+		}
+	case len(balances) == 1:
+		bal = balances[0]
+	default:
+		writeError(w, http.StatusBadRequest, "family_id is required")
+		return
+	}
+	// The key is stored with the family: one request key reused for another
+	// family is a new adjustment, never a replay of the first.
+	if idem != "" {
+		idem = bal.FamilyID + ":" + idem
+		if s.replayTokenAdjustment(ctx, w, sub.KeyID, idem) {
+			return
+		}
+	}
+	bud, err := s.budgets.GetOnTx(ctx, tx, bal.BudgetID)
+	if errors.Is(err, store.ErrNotFound) {
+		bud = newFamilyBudget(bal.ID, now)
+		bud.ID = bal.BudgetID
+		err = s.budgets.CreateOnTx(ctx, tx, bud)
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	}
+	_, used, err := s.db.Usage().SpendAndTokens(ctx, store.ScopeTokenFamily, bal.ID, budget.PeriodStart("total", now))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
@@ -162,7 +191,7 @@ func (s *Server) adminAdjustTokenKey(w http.ResponseWriter, r *http.Request) {
 		ID: uuid.NewString(), TenantID: store.DefaultTenantID, KeyID: sub.KeyID, BudgetID: bud.ID,
 		DeltaTokens: newLimit - bud.LimitTokens, Reason: reason,
 		LimitBeforeTokens: bud.LimitTokens, LimitAfterTokens: newLimit, UsedTokens: used,
-		IdempotencyKey: idem, Actor: "dashboard", CreatedAt: now,
+		IdempotencyKey: idem, Actor: "dashboard", CreatedAt: now, FamilyID: bal.FamilyID,
 	}
 	if err := s.db.TokenAdjustments().CreateOnTx(ctx, tx, rec); err != nil {
 		// A unique-index violation means a concurrent request already applied
@@ -178,7 +207,7 @@ func (s *Server) adminAdjustTokenKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.budgetEngine != nil {
-		s.budgetEngine.InvalidateBudgetCacheForScope(store.ScopeAPIKey, sub.KeyID)
+		s.budgetEngine.InvalidateBudgetCacheForScope(store.ScopeTokenFamily, bal.ID)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"adjustment": tokenAdjustmentView(rec)})
 }
@@ -199,7 +228,7 @@ func (s *Server) replayTokenAdjustment(ctx context.Context, w http.ResponseWrite
 
 func tokenAdjustmentView(a store.KeyTokenAdjustment) map[string]any {
 	return map[string]any{
-		"id": a.ID, "key_id": a.KeyID, "delta_tokens": a.DeltaTokens, "reason": a.Reason,
+		"id": a.ID, "key_id": a.KeyID, "family_id": a.FamilyID, "delta_tokens": a.DeltaTokens, "reason": a.Reason,
 		"limit_before_tokens": a.LimitBeforeTokens, "limit_after_tokens": a.LimitAfterTokens,
 		"tokens_left_before": max(0, a.LimitBeforeTokens-a.UsedTokens),
 		"tokens_left_after":  max(0, a.LimitAfterTokens-a.UsedTokens),

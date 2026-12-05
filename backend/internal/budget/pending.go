@@ -20,11 +20,12 @@ type pendingScope struct {
 }
 
 func pendingScopes(rec store.UsageRecord) []pendingScope {
-	out := make([]pendingScope, 0, 3)
+	out := make([]pendingScope, 0, 4)
 	for _, sc := range []pendingScope{
 		{store.ScopeAPIKey, rec.APIKeyID},
 		{store.ScopeProject, rec.ProjectID},
 		{store.ScopeTenant, rec.TenantID},
+		{store.ScopeTokenFamily, rec.TokenBalanceID},
 	} {
 		if sc.id != "" {
 			out = append(out, sc)

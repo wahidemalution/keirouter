@@ -197,7 +197,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, dialect core
 	// Enforce per-key model access restrictions. Filter resolved targets to
 	// only include models the key is allowed to access.
 	if len(resolved.Targets) > 0 {
-		filtered, ferr := s.filterAllowedTargets(r.Context(), key.ID, key.PlanID, req.Model, resolved.PlanOpts.ChainID != "", resolved.Targets)
+		filtered, ferr := s.filterAllowedTargets(r.Context(), key.ID, key.PlanID, req.Model, resolved.PlanOpts.ChainID, resolved.Targets)
 		if ferr != nil {
 			tr.reject(http.StatusInternalServerError, "Model access check failed", ferr.Error(), "")
 			writeError(w, http.StatusInternalServerError, "model access check failed")
@@ -212,6 +212,18 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, dialect core
 		}
 		resolved.Targets = filtered
 	}
+
+	// A token key spends only its balance in the chain's family and runs only
+	// the steps that family's lock allows.
+	gated, tail, balanceID, status, msg := s.tokenFamilyGate(r.Context(), key, resolved.PlanOpts.ChainID, req.Model, resolved.Targets, resolved.PlanOpts.PinnedTail)
+	if status != 0 {
+		tr.reject(status, fmt.Sprintf("Rejected · key %q may not use %q", key.Name, req.Model), msg,
+			"The token package behind this key does not cover this model, has expired for its family, or allows none of its providers.")
+		writeError(w, status, msg)
+		return
+	}
+	resolved.Targets, resolved.PlanOpts.PinnedTail = gated, tail
+	req.Metadata.TokenBalanceID = balanceID
 
 	tr.routed(resolved.Targets)
 	affinityKey := requestAffinityKey(r, req)
@@ -228,6 +240,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, dialect core
 	if err != nil {
 		tr.reject(http.StatusInternalServerError, "Failed to resolve token package state", err.Error(), "")
 		writeError(w, http.StatusInternalServerError, "limit resolution failed")
+		return
+	}
+	if tokenState.isToken && req.Metadata.TokenBalanceID == "" {
+		tr.reject(http.StatusForbidden, "Rejected · token request without a family balance", "", "")
+		writeError(w, http.StatusForbidden, "access denied: this API key is not permitted to use model "+req.Model)
 		return
 	}
 
@@ -1353,17 +1370,19 @@ func isClientDisconnect(err error) bool {
 // the given API key is allowed to access. Returns empty slice if no target
 // matches the key's model access policy.
 //
-// isChain marks a request that resolved to a routing chain. A chain the key may
-// use by name (bare or "chain:") grants every step it resolves to, since the
-// key's grant is for the chain as a whole rather than its individual steps.
-func (s *Server) filterAllowedTargets(ctx context.Context, keyID, planID, requestedModel string, isChain bool, targets []dispatch.Target) ([]dispatch.Target, error) {
+// chainID is the routing chain the request resolved to, "" for none. A chain
+// the key may use by name (bare or "chain:") grants every step it resolves
+// to, since the key's grant is for the chain as a whole rather than its
+// individual steps.
+func (s *Server) filterAllowedTargets(ctx context.Context, keyID, planID, requestedModel, chainID string, targets []dispatch.Target) ([]dispatch.Target, error) {
 	tokenState, err := s.tokenKeyState(ctx, store.APIKey{ID: keyID, PlanID: planID})
 	if err != nil {
 		return nil, err
 	}
 	if tokenState.isToken {
-		return s.filterTokenTargets(ctx, tokenState.planID, requestedModel, isChain, targets)
+		return filterTokenTargets(tokenState, chainID, targets), nil
 	}
+	isChain := chainID != ""
 	keys := s.identity.Keys()
 	// Effective models: per-key override wins, otherwise the key follows its
 	// plan's models live (so plan edits propagate without per-key writes).
@@ -1394,49 +1413,48 @@ func (s *Server) filterAllowedTargets(ctx context.Context, keyID, planID, reques
 	return filtered, nil
 }
 
-// filterTokenTargets admits a token package key only to a chain named, exactly
-// and ignoring case, in the token plan's allowed models. provider/model and
-// aliases pick their own upstream, so they are refused; per-key overrides and
-// wildcards are not consulted.
-func (s *Server) filterTokenTargets(ctx context.Context, tokenPlanID, requestedModel string, isChain bool, targets []dispatch.Target) ([]dispatch.Target, error) {
-	if !isChain {
-		return nil, nil
+// filterTokenTargets admits a token package key only to a chain, by the
+// chain id resolve found, that sits in a family its owner holds a balance in.
+// provider/model and aliases resolve to no chain, so they are refused; the
+// plan's allowed models, per-key overrides and wildcards are not consulted.
+// tokenFamilyGate then checks the balance and the family's step lock.
+func filterTokenTargets(st tokenSubEntry, chainID string, targets []dispatch.Target) []dispatch.Target {
+	if chainID == "" {
+		return nil
 	}
-	plan, err := s.db.Plans().Get(ctx, tokenPlanID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, nil
+	if _, ok := st.families[chainID]; !ok {
+		return nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	name, _ := strings.CutPrefix(strings.TrimSpace(requestedModel), "chain:")
-	name = strings.TrimSpace(name)
-	for _, m := range store.GetPlanAllowedModels(plan) {
-		if strings.EqualFold(strings.TrimSpace(m), name) {
-			return targets, nil
-		}
-	}
-	return nil, nil
+	return targets
 }
 
-// tokenChainWhitelist returns the lowercased chain names a token package key
-// may call, matched as filterTokenTargets matches them. restricted is false
-// for any other key.
+// tokenChainWhitelist returns the lowercased names of the chains a token
+// package key may call: those of the families its owner holds an active
+// balance in. restricted is false for any other key.
 func (s *Server) tokenChainWhitelist(ctx context.Context, key store.APIKey) (map[string]bool, bool, error) {
 	tokenState, err := s.tokenKeyState(ctx, key)
 	if err != nil || !tokenState.isToken {
 		return nil, false, err
 	}
-	plan, err := s.db.Plans().Get(ctx, tokenState.planID)
-	if errors.Is(err, store.ErrNotFound) {
-		return map[string]bool{}, true, nil
+	allowed := map[string]bool{}
+	now := time.Now()
+	active := map[string]bool{}
+	for chainID, route := range tokenState.families {
+		if now.Before(route.expiresAt) {
+			active[chainID] = true
+		}
 	}
+	if len(active) == 0 {
+		return allowed, true, nil
+	}
+	chains, err := s.chains.ListByTenant(ctx, tenantOf(key))
 	if err != nil {
 		return nil, false, err
 	}
-	allowed := map[string]bool{}
-	for _, m := range store.GetPlanAllowedModels(plan) {
-		allowed[strings.ToLower(strings.TrimSpace(m))] = true
+	for _, c := range chains {
+		if active[c.ID] {
+			allowed[strings.ToLower(strings.TrimSpace(c.Name))] = true
+		}
 	}
 	return allowed, true, nil
 }
@@ -1458,6 +1476,12 @@ func modelMatchesAny(model string, allowed []string) bool {
 	return false
 }
 
+// keyUsageBudgets returns the budgets a key's usage page reports. A token
+// key reports none of its own: tokenCompatBudget stands in for its balances.
+func (s *Server) keyUsageBudgets(ctx context.Context, keyID string) ([]store.Budget, error) {
+	return s.budgets.ListByScope(ctx, store.ScopeAPIKey, keyID)
+}
+
 // handleKeyUsage serves GET /v1/keys/me/usage — the authenticated API key
 // owner can check their own token/cost usage and remaining budget.
 func (s *Server) handleKeyUsage(w http.ResponseWriter, r *http.Request) {
@@ -1465,23 +1489,18 @@ func (s *Server) handleKeyUsage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	// Get budgets scoped to this key.
-	budgets, err := s.budgets.ListByScope(ctx, store.ScopeAPIKey, key.ID)
+	budgets, err := s.keyUsageBudgets(ctx, key.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list budgets")
 		return
 	}
-
-	type budgetOut struct {
-		Period        string  `json:"period"`
-		LimitTokens   int64   `json:"limit_tokens"`
-		TokensUsed    int64   `json:"tokens_used"`
-		TokensRemain  int64   `json:"tokens_remaining"`
-		TokensPctUsed float64 `json:"tokens_pct_used"`
-		LimitUSD      float64 `json:"limit_usd"`
-		SpentUSD      float64 `json:"spent_usd"`
-		USDRemaining  float64 `json:"usd_remaining"`
-		USDUsed       float64 `json:"usd_pct_used"`
-		Alert         bool    `json:"alert"`
+	famViews, isToken, err := s.keyUsageTokenState(ctx, key, time.Now())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load token families")
+		return
+	}
+	if isToken {
+		budgets = nil
 	}
 
 	var budgetOuts []budgetOut
@@ -1523,12 +1542,18 @@ func (s *Server) handleKeyUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		budgetOuts = append(budgetOuts, bo)
 	}
+	if isToken {
+		budgetOuts = append(budgetOuts, tokenCompatBudget(famViews))
+	}
 
 	// Get allowed models for this key.
 	allowedModels, modelsSource, err := s.identity.Keys().EffectiveAllowedModels(ctx, key.ID, key.PlanID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to get model access")
 		return
+	}
+	if isToken {
+		allowedModels, modelsSource = activeChainNames(famViews), "token_families"
 	}
 
 	// Get current period summary scoped to this specific key.
@@ -1584,6 +1609,9 @@ func (s *Server) handleKeyUsage(w http.ResponseWriter, r *http.Request) {
 		"models":  modelOut,
 		"balance": balance,
 	}
+	if isToken {
+		out.(map[string]any)["token_families"] = familyOuts(famViews)
+	}
 	tokenState, err := s.tokenKeyState(ctx, key)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load key state")
@@ -1624,23 +1652,24 @@ func displayModel(model, chainID string, chainNames map[string]string) string {
 }
 
 func (s *Server) buildKeyUsageMap(ctx context.Context, key store.APIKey, days int) (map[string]any, error) {
+	return s.buildKeyUsageMapFamily(ctx, key, days, "")
+}
+
+// buildKeyUsageMapFamily is buildKeyUsageMap with the recent requests of a
+// token key narrowed to those that drew on its balance in familyID. An empty
+// familyID, or a key without that balance, keeps every request.
+func (s *Server) buildKeyUsageMapFamily(ctx context.Context, key store.APIKey, days int, familyID string) (map[string]any, error) {
 	// Get budgets scoped to this key.
-	budgets, err := s.budgets.ListByScope(ctx, store.ScopeAPIKey, key.ID)
+	budgets, err := s.keyUsageBudgets(ctx, key.ID)
 	if err != nil {
 		return nil, err
 	}
-
-	type budgetOut struct {
-		Period        string  `json:"period"`
-		LimitTokens   int64   `json:"limit_tokens"`
-		TokensUsed    int64   `json:"tokens_used"`
-		TokensRemain  int64   `json:"tokens_remaining"`
-		TokensPctUsed float64 `json:"tokens_pct_used"`
-		LimitUSD      float64 `json:"limit_usd"`
-		SpentUSD      float64 `json:"spent_usd"`
-		USDRemaining  float64 `json:"usd_remaining"`
-		USDUsed       float64 `json:"usd_pct_used"`
-		Alert         bool    `json:"alert"`
+	famViews, isToken, err := s.keyUsageTokenState(ctx, key, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if isToken {
+		budgets = nil
 	}
 
 	var budgetOuts []budgetOut
@@ -1681,10 +1710,23 @@ func (s *Server) buildKeyUsageMap(ctx context.Context, key store.APIKey, days in
 		}
 		budgetOuts = append(budgetOuts, bo)
 	}
+	if isToken {
+		budgetOuts = append(budgetOuts, tokenCompatBudget(famViews))
+	}
 
 	allowedModels, modelsSource, err := s.identity.Keys().EffectiveAllowedModels(ctx, key.ID, key.PlanID)
 	if err != nil {
 		return nil, err
+	}
+	if isToken {
+		allowedModels, modelsSource = activeChainNames(famViews), "token_families"
+	}
+	balanceID, familyNames := "", map[string]string{}
+	for _, v := range famViews {
+		familyNames[v.balanceID] = v.Name
+		if v.ID == familyID {
+			balanceID = v.balanceID
+		}
 	}
 
 	// Get current period summary scoped to this specific key.
@@ -1729,7 +1771,7 @@ func (s *Server) buildKeyUsageMap(ctx context.Context, key store.APIKey, days in
 	// Requests that ran through a chain are shown under the user-facing chain
 	// name, not the upstream sub-model the request happened to land on. A
 	// missing/unknown chain id falls back to the recorded model.
-	recent, _ := s.usage.RecentByKey(ctx, key.ID, now.AddDate(0, 0, -days), 200)
+	recent, _ := s.usage.RecentByKeyBalance(ctx, key.ID, balanceID, now.AddDate(0, 0, -days), 200)
 	recentOut := make([]map[string]any, 0, len(recent))
 	for _, rec := range recent {
 		entry := map[string]any{
@@ -1746,6 +1788,9 @@ func (s *Server) buildKeyUsageMap(ctx context.Context, key store.APIKey, days in
 			"latency_ms":        rec.LatencyMS,
 			"created_at":        rec.CreatedAt,
 			"optimizations":     []string{},
+		}
+		if name, ok := familyNames[rec.TokenBalanceID]; ok {
+			entry["family"] = name
 		}
 		var optNames []string
 		if rec.SlimActive || rec.SlimBytesSaved > 0 {
@@ -1778,7 +1823,7 @@ func (s *Server) buildKeyUsageMap(ctx context.Context, key store.APIKey, days in
 		recentOut = append(recentOut, entry)
 	}
 
-	return map[string]any{
+	payload := map[string]any{
 		"key_id":         key.ID,
 		"key_name":       key.Name,
 		"budgets":        budgetOuts,
@@ -1794,7 +1839,11 @@ func (s *Server) buildKeyUsageMap(ctx context.Context, key store.APIKey, days in
 		"models": modelOut,
 		"recent": recentOut,
 		"days":   days,
-	}, nil
+	}
+	if isToken {
+		payload["token_families"] = familyOuts(famViews)
+	}
+	return payload, nil
 }
 
 // detectClient identifies the calling tool from request headers, used for

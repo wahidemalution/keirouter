@@ -141,11 +141,32 @@ export interface TokenOffer {
   // unlimited. Missing from servers that predate per-package limits.
   rpm_limit?: number | null;
   concurrency_limit?: number | null;
+  // The family whose balance the package fills; models are its listed chains.
+  family?: { id: string; name: string; models: string[] };
+}
+
+/** Groups packages by family, each family placed where its first package is. */
+export function groupOffersByFamily<T extends { family?: { id: string; name: string; models: string[] } }>(
+  packages: T[],
+): { id: string; name: string; models: string[]; packages: T[] }[] {
+  const groups = new Map<string, { id: string; name: string; models: string[]; packages: T[] }>();
+  for (const p of packages) {
+    if (!p.family) continue;
+    let g = groups.get(p.family.id);
+    if (!g) {
+      g = { id: p.family.id, name: p.family.name, models: p.family.models ?? [], packages: [] };
+      groups.set(p.family.id, g);
+    }
+    g.packages.push(p);
+  }
+  return [...groups.values()];
 }
 
 export interface TokenCatalog {
   on_sale: boolean;
   packages: TokenOffer[];
+  // The token plan's models; families decide what a key may call, so the
+  // pages read the models from each package's family instead.
   models: string[];
   terms_version: string;
   // The token plan's per-key limits; null when unset.

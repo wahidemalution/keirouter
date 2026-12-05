@@ -55,7 +55,7 @@ func TestAdminTokenPackageValidation(t *testing.T) {
 func TestAdminTokenPackageCRUD(t *testing.T) {
 	s, _ := newTokenTestServer(t)
 	rec := adminTokenCall(s, http.MethodPost, "/token-packages",
-		`{"name":"Mini","kind":"tokens","tokens":5000000,"days":10,"price_idr":50000,"enabled":true,"sort":9}`,
+		`{"name":"Mini","kind":"tokens","tokens":5000000,"days":10,"price_idr":50000,"enabled":true,"sort":9,"family_id":"`+tokenTestFamily+`"}`,
 		nil, s.adminCreateTokenPackage)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	var created map[string]any
@@ -97,7 +97,7 @@ func TestAdminTokenPackageCRUD(t *testing.T) {
 func TestAdminTokenSettingsRoundTrip(t *testing.T) {
 	s, _ := newTokenTestServer(t)
 	rec := adminTokenCall(s, http.MethodPut, "/token-packages/settings",
-		`{"enabled":true,"allowed_models":["m-a"," m-b ","m-a"],"rpm_limit":30,"concurrency_limit":2}`,
+		`{"enabled":true,"rpm_limit":30,"concurrency_limit":2}`,
 		nil, s.adminPutTokenSettings)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
@@ -105,7 +105,6 @@ func TestAdminTokenSettingsRoundTrip(t *testing.T) {
 	var out map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
 	require.Equal(t, true, out["enabled"])
-	require.Equal(t, []any{"m-a", "m-b"}, out["allowed_models"])
 	require.EqualValues(t, 30, out["rpm_limit"])
 	require.EqualValues(t, 2, out["concurrency_limit"])
 
@@ -113,9 +112,15 @@ func TestAdminTokenSettingsRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 30, plan.RPMLimit)
 	require.EqualValues(t, 2, plan.ConcurrencyLimit)
-	require.Equal(t, "m-a,m-b", plan.AllowedModels)
 
-	for _, body := range []string{`{"allowed_models":[]}`, `{"allowed_models":["  "]}`, `{"rpm_limit":-1}`, `{"concurrency_limit":-1}`} {
+	before := plan.AllowedModels
+	rec = adminTokenCall(s, http.MethodPut, "/token-packages/settings", `{"allowed_models":["m-a"]}`, nil, s.adminPutTokenSettings)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	plan, err = s.db.Plans().Get(t.Context(), tokenpkg.DefaultPlanID)
+	require.NoError(t, err)
+	require.Equal(t, before, plan.AllowedModels, "settings no longer edit the plan's models")
+
+	for _, body := range []string{`{"rpm_limit":-1}`, `{"concurrency_limit":-1}`} {
 		rec = adminTokenCall(s, http.MethodPut, "/token-packages/settings", body, nil, s.adminPutTokenSettings)
 		require.Equal(t, http.StatusBadRequest, rec.Code, body)
 	}

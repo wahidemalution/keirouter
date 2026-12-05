@@ -216,6 +216,11 @@ type Options struct {
 	// internal calls whose answer must never be reused (the guardrails judge
 	// embeds a per-call verification code).
 	SkipCache bool
+	// GuardrailJudge marks a guardrail LLM judge call. Its usage is still
+	// charged to the requester's family balance, but the family budget does
+	// not gate it: the triggering request already holds that balance, and a
+	// refused judge would fail open.
+	GuardrailJudge bool
 	// PlanOpts carries strategy metadata (round-robin, chain ID, sticky limit).
 	PlanOpts dispatch.PlanOptions
 	// Slimmer / Terse / Caveman control token-saving transforms. Slimmer (RTK)
@@ -262,6 +267,9 @@ type Result struct {
 
 // Chat runs a non-streaming request through the full pipeline with fallback.
 func (p *Pipeline) Chat(ctx context.Context, req *core.ChatRequest, opts Options) (*Result, error) {
+	if err := tokenBalanceGuard(req, opts); err != nil {
+		return nil, err
+	}
 	res, err := p.chat(ctx, req, opts)
 	// Backstop: drop the budget reservation if no path settled it. Release
 	// after Confirm is a no-op.
@@ -304,8 +312,10 @@ func (p *Pipeline) chat(ctx context.Context, req *core.ChatRequest, opts Options
 	// Semantic cache lookup before any token-saving transform mutates the
 	// request, so cache keys are stable across slimmer/terse settings. Cached
 	// hits cost nothing and skip the upstream entirely.
+	// Cache entries are keyed on the prompt alone, not the model, so a token
+	// request could replay another family's reply against its own balance.
 	var vec []float32
-	if !opts.SkipCache {
+	if !opts.SkipCache && !opts.TokenMetered {
 		vec = p.embedPrompt(ctx, req)
 	}
 	if hit, ok := p.cacheLookup(ctx, vec); ok {
@@ -749,6 +759,9 @@ func streamRateLimitWait(pe *core.ProviderError, retries int, budget time.Durati
 // fallbackable, the pipeline may re-plan after a short wait. Explicit upstream
 // reset times and account-wide Kiro limits are returned immediately.
 func (p *Pipeline) Stream(ctx context.Context, req *core.ChatRequest, opts Options) (*StreamResult, error) {
+	if err := tokenBalanceGuard(req, opts); err != nil {
+		return nil, err
+	}
 	sr, err := p.stream(ctx, req, opts)
 	if err != nil {
 		// Covers error exits that neither confirm nor release; a no-op after
@@ -1764,6 +1777,16 @@ func rateLimitError(decision limits.Decision) *core.ProviderError {
 	}
 }
 
+// tokenBalanceGuard is the last line of defense for token keys: a metered
+// request with no family balance would spend unmetered, so it is refused
+// before any budget hold, provider call or usage row.
+func tokenBalanceGuard(req *core.ChatRequest, opts Options) error {
+	if opts.TokenMetered && req.Metadata.TokenBalanceID == "" {
+		return &core.ProviderError{Kind: core.ErrInternal, Message: "token request has no family balance"}
+	}
+	return nil
+}
+
 func (p *Pipeline) preflight(ctx context.Context, req *core.ChatRequest, opts Options) error {
 	if len(opts.Targets) == 0 {
 		return &core.ProviderError{Kind: core.ErrBadRequest, Message: "no routing targets resolved for model"}
@@ -1776,6 +1799,7 @@ func (p *Pipeline) preflight(ctx context.Context, req *core.ChatRequest, opts Op
 		}
 	}
 	req.Metadata.TokenMetered = opts.TokenMetered
+	req.Metadata.GuardrailJudge = opts.GuardrailJudge
 	return p.reserveBudget(ctx, req, opts)
 }
 
@@ -1910,7 +1934,11 @@ func retryOutputCap(md core.RequestMetadata, prior core.Usage) (int64, bool) {
 
 // budgetScopeFor is the budget scope of a request, carrying its reservation.
 func budgetScopeFor(md core.RequestMetadata) budget.Scope {
-	return budget.Scope{TenantID: md.TenantID, ProjectID: md.ProjectID, APIKeyID: md.APIKeyID, Reservation: md.BudgetReservation}
+	balance := md.TokenBalanceID
+	if md.GuardrailJudge {
+		balance = ""
+	}
+	return budget.Scope{TenantID: md.TenantID, ProjectID: md.ProjectID, APIKeyID: md.APIKeyID, TokenBalanceID: balance, Reservation: md.BudgetReservation}
 }
 
 // estimateRequest returns the padded prompt token estimate and the request's
@@ -2677,6 +2705,7 @@ func (p *Pipeline) recordOutcomeWithTTFT(ctx context.Context, meta core.RequestM
 	ev.ProjectID = meta.ProjectID
 	ev.APIKeyID = meta.APIKeyID
 	ev.ChainID = meta.ChainID
+	ev.TokenBalanceID = meta.TokenBalanceID
 	ev.FallbackCount = meta.FallbackCount
 	ev.Guardrail = meta.Guardrail.Summary()
 	ev.AccountID = attempt.Account.ID

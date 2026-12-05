@@ -8,6 +8,7 @@ import {
   getPortalTokenStatus,
   listPortalTokenOrders,
   PortalAPIError,
+  type PortalTokenFamily,
   type PortalTokenOrder,
   type TokenPackageOffer,
 } from "../../lib/api";
@@ -15,15 +16,26 @@ import { Badge, Button } from "../../components/ui";
 import { TurnstileWidget, useTurnstileSiteKey } from "../../components/TurnstileWidget";
 import { useToast } from "../../components/Toast";
 import { formatTokens } from "../../lib/format";
+import { groupOffersByFamily } from "../../lib/publicApi";
 import { safeHttpUrl } from "../../lib/safeUrl";
 import {
   CTA, ChoiceCell, Empty, LoadError, ORDER, PageHeader, PanelCard, SUMMARY, TD, TEXT_LINK, TH, THEAD, formatDateTime, Spinner,
 } from "./components";
 import {
-  ORDER_TONE, RequireCreditKey, TOKEN_ORDERS_QK, TOKEN_PACKAGES_QK, TOKEN_STATUS_QK, discountPct, formatIDR, paidAtLabel,
+  ORDER_TONE, RequireCreditKey, TOKEN_ORDERS_QK, TOKEN_PACKAGES_QK, TOKEN_STATUS_QK, discountPct, formatDate, formatIDR, paidAtLabel,
 } from "./tokenPackage";
 
 const TITLE = "Buy Package";
+
+const COUNT = new Intl.NumberFormat("en-US");
+
+/** Validity and key limits of a tokens package, in one line. */
+function packageTerms(p: TokenPackageOffer): string {
+  const parts = [`${p.days} ${p.days === 1 ? "day" : "days"}`];
+  if (p.rpm_limit != null) parts.push(`${COUNT.format(p.rpm_limit)} RPM`);
+  if (p.concurrency_limit != null) parts.push(`${COUNT.format(p.concurrency_limit)} concurrent`);
+  return parts.join(" · ");
+}
 
 function PackageRow({
   pkg, selected, discount, onSelect,
@@ -45,7 +57,9 @@ function PackageRow({
         <span className="tk-display text-[18px] leading-tight tabular-nums text-fg">
           {isDays ? `+${pkg.days} days` : `${formatTokens(pkg.tokens)} tokens`}
         </span>
-        {isDays && <span className="text-[12px] text-fg-muted">Extends your current package</span>}
+        <span className="text-[12px] tabular-nums text-fg-muted">
+          {isDays ? `Extends your ${pkg.family.name} expiry, no tokens` : packageTerms(pkg)}
+        </span>
       </span>
       <span className="shrink-0 self-center text-[16px] font-semibold tabular-nums text-fg">{formatIDR(pkg.price_idr)}</span>
     </ChoiceCell>
@@ -56,12 +70,43 @@ function PackageRow({
 function PackageGroup({ legend, children }: { legend: string; children: ReactNode }) {
   const id = useId();
   return (
-    <div role="group" aria-labelledby={id} className="overflow-hidden border-b border-line last:border-b-0">
+    <div role="group" aria-labelledby={id} className="overflow-hidden border-t border-line">
       <p id={id} className="border-b border-line px-4 py-2.5 text-[12px] font-medium text-fg-muted lg:px-6">{legend}</p>
       {/* Each cell draws its own right and bottom line; the outer ones are
           clipped, so an unfinished last row stays open. */}
       <div className="-mb-px -mr-px grid grid-cols-1 xl:grid-cols-2">{children}</div>
     </div>
+  );
+}
+
+/** Where the buyer stands in a family, in a few words. */
+function balanceNote(f: PortalTokenFamily | undefined): string {
+  if (!f) return "No balance yet";
+  if (!f.active) return `Expired ${formatDate(f.expires_at)}`;
+  return `${formatTokens(f.tokens_remaining)} tokens left, until ${formatDate(f.expires_at)}`;
+}
+
+/** One family's packages, with its models and the buyer's balance in it. */
+function FamilyBlock({ name, models, balance, children }: {
+  name: string;
+  models: string[];
+  balance: PortalTokenFamily | undefined;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <section aria-labelledby={id} className="border-b border-line last:border-b-0">
+      <div className="space-y-1 px-4 py-4 lg:px-6">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <h3 id={id} className="tk-display text-[16px] text-fg">{name}</h3>
+          <p className="text-[12.5px] tabular-nums text-fg-muted">{balanceNote(balance)}</p>
+        </div>
+        <p className="font-mono text-[12.5px] text-fg-muted [overflow-wrap:anywhere]">
+          {models.length > 0 ? models.join(", ") : "No model listed right now"}
+        </p>
+      </div>
+      {children}
+    </section>
   );
 }
 
@@ -85,7 +130,8 @@ function TokenBuy() {
   // sale selects nothing.
   const [params] = useSearchParams();
   const [pickedId, setPickedId] = useState<string | null>(() => params.get("package"));
-  const [noActive, setNoActive] = useState(false);
+  const wantFamily = params.get("family");
+  const [refusal, setRefusal] = useState<string | null>(null);
   const siteKey = useTurnstileSiteKey();
   const [turnstileToken, setTurnstileToken] = useState("");
   const [resetSignal, setResetSignal] = useState(0);
@@ -117,9 +163,15 @@ function TokenBuy() {
       setResetSignal((n) => n + 1);
       const code = e instanceof PortalAPIError ? e.code : undefined;
       if (code === "no_active_package") {
-        setNoActive(true);
+        setRefusal("Extra days need an active balance in their family. Buy a tokens package of that family first.");
         setPickedId(null);
         qc.invalidateQueries({ queryKey: TOKEN_STATUS_QK });
+        return;
+      }
+      if (code === "family_not_on_sale") {
+        setRefusal("That family is not on sale any more. Pick a package from another family.");
+        setPickedId(null);
+        qc.invalidateQueries({ queryKey: TOKEN_PACKAGES_QK });
         return;
       }
       if (code === "terms_not_accepted") {
@@ -160,10 +212,18 @@ function TokenBuy() {
 
   const st = tokenStatus.data;
   const onSale = offers.data.on_sale;
-  const tokenPkgs = offers.data.packages.filter((p) => p.kind === "tokens");
-  const daysPkgs = st.active ? offers.data.packages.filter((p) => p.kind === "days") : [];
-  const base = tokenPkgs.reduce<TokenPackageOffer | undefined>((a, p) => (!a || p.tokens < a.tokens ? p : a), undefined);
-  const picked = [...tokenPkgs, ...daysPkgs].find((p) => p.id === pickedId) ?? null;
+  const balances = new Map((st.families ?? []).map((f) => [f.id, f]));
+  const groups = groupOffersByFamily(offers.data.packages ?? [])
+    .map((g) => {
+      const tokens = g.packages.filter((p) => p.kind === "tokens");
+      // Extra days only extend a balance that is still running.
+      const days = balances.get(g.id)?.active ? g.packages.filter((p) => p.kind === "days") : [];
+      const base = tokens.reduce<TokenPackageOffer | undefined>((a, p) => (!a || p.tokens < a.tokens ? p : a), undefined);
+      return { ...g, tokens, days, base, hiddenDays: g.packages.some((p) => p.kind === "days") && days.length === 0 };
+    })
+    .filter((g) => g.tokens.length > 0 || g.days.length > 0)
+    .sort((a, b) => Number(b.id === wantFamily) - Number(a.id === wantFamily));
+  const picked = groups.flatMap((g) => [...g.tokens, ...g.days]).find((p) => p.id === pickedId) ?? null;
 
   return (
     <div className="tk-page">
@@ -174,11 +234,11 @@ function TokenBuy() {
 
       <PanelCard
         title="Buy tokens"
-        subtitle={st.active && !st.disabled ? "Tokens extend the limit. Days packages extend the expiry." : undefined}
+        subtitle="Each model family has its own balance and expiry. Tokens never move between families, and the models in a family can change."
       >
         {st.disabled ? (
           <Empty title="Buying is paused while your key is disabled" hint="Once the admin enables the key, you can buy here again." />
-        ) : tokenPkgs.length === 0 && daysPkgs.length === 0 ? (
+        ) : groups.length === 0 ? (
           onSale ? (
             <Empty title="No packages for sale" />
           ) : (
@@ -187,31 +247,40 @@ function TokenBuy() {
         ) : (
           <div className={ORDER}>
             <div className="min-w-0">
-              {noActive && (
+              {refusal && (
                 <p role="alert" className="border-b border-line bg-warn/10 px-4 py-3 text-[13px] text-fg lg:px-6">
-                  A days package needs an active token package. Buy a tokens package first.
+                  {refusal}
                 </p>
               )}
-              {tokenPkgs.length > 0 && (
-                <PackageGroup legend="Tokens">
-                  {tokenPkgs.map((p) => (
-                    <PackageRow
-                      key={p.id}
-                      pkg={p}
-                      selected={pickedId === p.id}
-                      discount={discountPct(p, base)}
-                      onSelect={() => setPickedId(p.id)}
-                    />
-                  ))}
-                </PackageGroup>
-              )}
-              {daysPkgs.length > 0 && (
-                <PackageGroup legend="Extra days">
-                  {daysPkgs.map((p) => (
-                    <PackageRow key={p.id} pkg={p} selected={pickedId === p.id} discount={0} onSelect={() => setPickedId(p.id)} />
-                  ))}
-                </PackageGroup>
-              )}
+              {groups.map((g) => (
+                <FamilyBlock key={g.id} name={g.name} models={g.models} balance={balances.get(g.id)}>
+                  {g.tokens.length > 0 && (
+                    <PackageGroup legend={`${g.name} tokens`}>
+                      {g.tokens.map((p) => (
+                        <PackageRow
+                          key={p.id}
+                          pkg={p}
+                          selected={pickedId === p.id}
+                          discount={discountPct(p, g.base)}
+                          onSelect={() => setPickedId(p.id)}
+                        />
+                      ))}
+                    </PackageGroup>
+                  )}
+                  {g.days.length > 0 && (
+                    <PackageGroup legend={`${g.name} extra days`}>
+                      {g.days.map((p) => (
+                        <PackageRow key={p.id} pkg={p} selected={pickedId === p.id} discount={0} onSelect={() => setPickedId(p.id)} />
+                      ))}
+                    </PackageGroup>
+                  )}
+                  {g.hiddenDays && (
+                    <p className="border-t border-line px-4 py-2.5 text-[12.5px] text-fg-muted lg:px-6">
+                      Extra days for {g.name} open once you hold an active {g.name} balance.
+                    </p>
+                  )}
+                </FamilyBlock>
+              ))}
             </div>
 
             <div className={SUMMARY}>
@@ -221,6 +290,10 @@ function TokenBuy() {
                 </p>
               )}
               <dl className="space-y-3">
+                <div className="flex items-baseline justify-between gap-3">
+                  <dt className="text-[13px] text-fg-muted">Family</dt>
+                  <dd className="min-w-0 truncate text-[13px] font-medium text-fg">{picked ? picked.family.name : "-"}</dd>
+                </div>
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-[13px] text-fg-muted">Package</dt>
                   <dd className="min-w-0 truncate text-[13px] font-medium text-fg">{picked ? picked.name : "-"}</dd>
@@ -252,7 +325,7 @@ function TokenBuy() {
                   </span>
                 </label>
                 <p className="mt-1.5 pl-[26px] text-[12px] text-fg-muted">
-                  Tokens left when the package expires are forfeited.{offers.data.terms_version ? ` Version ${offers.data.terms_version}.` : ""}
+                  Tokens left when a family expires are forfeited.{offers.data.terms_version ? ` Version ${offers.data.terms_version}.` : ""}
                 </p>
               </div>
               {termsNotice && (

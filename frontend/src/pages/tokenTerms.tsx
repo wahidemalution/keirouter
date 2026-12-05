@@ -6,8 +6,8 @@
 import { TELEGRAM_URL } from "../components/PublicLayout";
 import type { TermsSection } from "./hostingTerms";
 
-export const TOKEN_EFFECTIVE_DATE = "11 November 2026";
-export const TOKEN_TERMS_VERSION = "2026-11-11";
+export const TOKEN_EFFECTIVE_DATE = "4 Desember 2026";
+export const TOKEN_TERMS_VERSION = "2026-12-04";
 
 const LINK = "text-[var(--link)] underline underline-offset-2 hover:opacity-80";
 
@@ -34,12 +34,16 @@ export const TOKEN_SECTIONS: TermsSection[] = [
     body: (
       <>
         <p>
-          Paket Token adalah token prabayar untuk model yang tercantum di halaman{" "}
-          <a href="/token-pack" className={LINK}>Token AI Frontier</a> dan di portal. Pembelian pertama yang dibayar membuat
-          satu key token untuk akun Anda. Key ini terpisah dari API key saldo (pay-as-you-go).
+          Paket Token adalah token prabayar yang dijual per family model, misalnya GPT atau Claude. Model setiap family
+          tercantum di halaman <a href="/token-pack" className={LINK}>Token AI Frontier</a> dan di portal. Pembelian pertama
+          yang dibayar membuat satu key token untuk akun Anda, dan key yang sama dipakai untuk semua family yang Anda beli.
+          Key ini terpisah dari API key saldo (pay-as-you-go).
         </p>
         <ul className="list-disc space-y-2 pl-5">
-          <li>Key token hanya bisa dipakai untuk model yang tercantum. Permintaan ke model lain ditolak.</li>
+          <li>
+            Key token hanya bisa dipakai untuk model dari family yang saldonya masih aktif. Permintaan ke model lain
+            ditolak.
+          </li>
           <li>
             Key token hanya bisa dipakai untuk endpoint percakapan (chat). Endpoint gambar, audio, embedding, dan
             pencarian tidak tersedia untuk key token.
@@ -49,6 +53,23 @@ export const TOKEN_SECTIONS: TermsSection[] = [
             dapat ditukar menjadi saldo, dan saldo tidak dapat ditukar menjadi token.
           </li>
         </ul>
+      </>
+    ),
+  },
+  {
+    id: "paket-token-family",
+    title: "Saldo per family",
+    body: (
+      <>
+        <p>
+          Setiap family punya saldo token dan masa aktif sendiri. Pemakaian model sebuah family hanya memotong saldo
+          family itu. Tidak ada saldo gabungan, dan saldo tidak bisa dipindah ke family lain.
+        </p>
+        <p>
+          Daftar model sebuah family, beserta penyedia yang melayaninya, dapat kami ubah sewaktu-waktu. Perubahan ini
+          juga berlaku untuk saldo yang sudah Anda beli, mulai permintaan berikutnya. Jumlah token dan masa aktif yang
+          sudah Anda beli tidak berubah karenanya.
+        </p>
       </>
     ),
   },
@@ -68,12 +89,12 @@ export const TOKEN_SECTIONS: TermsSection[] = [
     body: (
       <>
         <p>
-          Masa aktif sesuai masa aktif yang tertera di paket. Masa aktif mulai dihitung saat pembayaran paket pertama
-          dalam satu periode kami terima.
+          Masa aktif berlaku per family, sesuai masa aktif yang tertera di paket. Masa aktif sebuah family mulai dihitung
+          saat pembayaran paket pertama family itu dalam satu periode kami terima.
         </p>
         <p>
-          Saat masa aktif berakhir, sisa token hangus dan key token berhenti bekerja. Permintaan dengan key tersebut
-          ditolak sampai Anda membeli paket token baru.
+          Saat masa aktif sebuah family berakhir, sisa token family itu hangus dan permintaan ke model family itu ditolak
+          sampai Anda membeli paket token family itu lagi. Family lain yang masih aktif tetap bisa dipakai.
         </p>
       </>
     ),
@@ -84,15 +105,16 @@ export const TOKEN_SECTIONS: TermsSection[] = [
     body: (
       <ul className="list-disc space-y-2 pl-5">
         <li>
-          Membeli paket token lagi saat paket masih aktif hanya menambah token. Tanggal berakhir tidak berubah.
+          Membeli paket token sebuah family lagi saat saldo family itu masih aktif hanya menambah token family itu.
+          Tanggal berakhir tidak berubah.
         </li>
         <li>
-          Paket masa aktif (misalnya +15 hari) hanya memperpanjang tanggal berakhir dan tidak menambah token. Paket ini
-          hanya bisa dibeli saat paket token masih aktif.
+          Paket masa aktif (misalnya +15 hari) hanya memperpanjang tanggal berakhir family-nya dan tidak menambah token.
+          Paket ini hanya bisa dibeli saat saldo family itu masih aktif.
         </li>
         <li>
-          Membeli paket token setelah masa aktif berakhir memulai periode baru dengan masa aktif dari paket itu. Sisa
-          token dari periode lama tidak ikut terbawa.
+          Membeli paket token sebuah family setelah masa aktifnya berakhir memulai periode baru family itu dengan masa
+          aktif dari paket tersebut. Sisa token dari periode lama tidak ikut terbawa.
         </li>
       </ul>
     ),
@@ -104,10 +126,10 @@ export const TOKEN_SECTIONS: TermsSection[] = [
       <>
         <p>
           Token yang dihitung adalah token input ditambah token output menurut pencatatan gateway kami, termasuk token
-          reasoning dan token input yang di-cache. Hitungannya 1 token = 1 token untuk semua model yang tercantum, tanpa
+          reasoning dan token input yang di-cache. Hitungannya 1 token = 1 token untuk semua model dalam satu family, tanpa
           bobot per model.
         </p>
-        <p>Sisa token dan tanggal berakhir dapat Anda lihat di portal.</p>
+        <p>Sisa token dan tanggal berakhir setiap family dapat Anda lihat di portal.</p>
       </>
     ),
   },
@@ -118,7 +140,7 @@ export const TOKEN_SECTIONS: TermsSection[] = [
       <ul className="list-disc space-y-2 pl-5">
         <li>
           Batas output setiap permintaan (misalnya <code className="font-mono text-[13px]">max_tokens</code>) kami
-          turunkan bila perlu, sehingga tidak melebihi sisa token dikurangi perkiraan token input. Jika tidak Anda isi,
+          turunkan bila perlu, sehingga tidak melebihi sisa token di family model tersebut dikurangi perkiraan token input. Jika tidak Anda isi,
           kami memakai batas output bawaan model, dengan aturan yang sama.
         </li>
         <li>
@@ -167,12 +189,12 @@ export const TOKEN_SECTIONS: TermsSection[] = [
         </p>
         <p>
           Pembayaran yang tidak dapat diterapkan tidak menambah token maupun masa aktif. Contohnya pembayaran paket masa
-          aktif yang baru kami terima setelah paket Anda berakhir. Pembayaran seperti ini kami tahan untuk ditinjau
+          aktif yang baru kami terima setelah saldo family-nya berakhir. Pembayaran seperti ini kami tahan untuk ditinjau
           admin. Hubungi kami melalui{" "}
           <a href={TELEGRAM_URL} target="_blank" rel="noopener noreferrer" className={LINK}>Telegram</a> dengan bukti
           pembayaran.
         </p>
-        <p>Token tidak dapat diuangkan atau dipindahkan ke akun lain.</p>
+        <p>Token tidak dapat diuangkan, dipindahkan ke akun lain, atau dipindahkan ke family lain.</p>
       </>
     ),
   },
@@ -181,8 +203,9 @@ export const TOKEN_SECTIONS: TermsSection[] = [
     title: "Perubahan harga dan paket",
     body: (
       <p>
-        Kami dapat mengubah harga, isi, dan daftar paket, serta daftar model yang tercantum. Perubahan harga dan isi
-        paket berlaku untuk checkout berikutnya, tidak untuk pesanan yang sudah Anda checkout.
+        Kami dapat mengubah harga, isi, dan daftar paket, serta daftar family dan modelnya. Perubahan harga dan isi
+        paket berlaku untuk checkout berikutnya, tidak untuk pesanan yang sudah Anda checkout. Family yang tidak lagi
+        dijual tetap bisa dipakai pemilik saldonya selama masa aktif family itu belum berakhir.
       </p>
     ),
   },

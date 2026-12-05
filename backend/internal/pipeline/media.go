@@ -31,7 +31,9 @@ type MediaOptions struct {
 	// ChainID is the chain that resolved Targets; the gateway names the
 	// provider in response headers from it. The pipeline does not read it.
 	ChainID string
-	Limits  limits.EffectiveLimits
+	// TokenBalanceID is the token family balance the request draws on.
+	TokenBalanceID string
+	Limits         limits.EffectiveLimits
 	// AccountID pins operations tied to upstream state, such as polling an
 	// asynchronous video job, to the credential that created that state.
 	AccountID string
@@ -509,5 +511,5 @@ func orInternal(err error) error {
 
 // budgetScope adapts media options to the budget engine's scope type.
 func budgetScope(opts MediaOptions) budget.Scope {
-	return budget.Scope{TenantID: opts.TenantID, ProjectID: opts.ProjectID, APIKeyID: opts.APIKeyID}
+	return budget.Scope{TenantID: opts.TenantID, ProjectID: opts.ProjectID, APIKeyID: opts.APIKeyID, TokenBalanceID: opts.TokenBalanceID}
 }
