@@ -533,18 +533,24 @@ func (s *Server) publicModelDetail(w http.ResponseWriter, r *http.Request) {
 	if ref, ok := s.chainOfficialPrice(c); ok {
 		in.Official = &ref
 	}
-	// Only trusted offers are shown, so a chain without a surplus-trusted
+	// Trusted offers are shown, plus every offer of a provider a step pins
+	// with surplus-any. A chain without a surplus-trusted or surplus-any
 	// slug does not route through them and gets no price.
 	trusted := prefix == market.SurplusTrustedPrefix
+	anyProviders := detailAnyProviders(c, name)
 	if snap, ok := s.detailSnapshot(c, slug); trusted && ok {
 		blocked := slices.Clone(settings.SurplusBlockedProviders)
 		slices.Sort(blocked)
 		// Chains sharing a Surplus model with different floors get their own
 		// slot; the blocked list only invalidates it.
+		// The any-pinned providers shape the book, so they are part of the slot.
 		slot := name + "|" + strconv.Itoa(floor)
+		if len(anyProviders) > 0 {
+			slot += "|any:" + strings.Join(anyProviders, ",")
+		}
 		key := slot + "|" + strings.Join(blocked, ",")
 		book, ok, err := s.detail.book(slot, key, func() ([]market.TrustedOffer, error) {
-			return market.FetchSurplusDetail(fetchCtx, s.surplusURL, name, floor, blocked)
+			return market.FetchSurplusDetailAny(fetchCtx, s.surplusURL, name, floor, blocked, anyProviders)
 		})
 		if err != nil {
 			s.log.Warn("model detail: order book fetch failed", "model", name, "err", err)
@@ -600,8 +606,8 @@ func detailSurplusModel(c store.Chain) (name, prefix, slug string, ok bool) {
 		}
 	}
 	for _, s := range slugs {
-		if provider, n, found := market.ParseProviderSlug(s); found {
-			return n, market.SurplusTrustedPrefix, market.ProviderSlug(provider, n), true
+		if kind, provider, n, found := market.ParsePinnedSlug(s); found {
+			return n, market.SurplusTrustedPrefix, market.PinnedSlug(kind, provider, n), true
 		}
 	}
 	for _, s := range slugs {
@@ -610,6 +616,24 @@ func detailSurplusModel(c store.Chain) (name, prefix, slug string, ok bool) {
 		}
 	}
 	return "", "", "", false
+}
+
+// detailAnyProviders is the sorted lowercase ids of the providers the chain
+// pins with surplus-any for model, whose untrusted offers the popup lists too.
+// An any step for another model routes none of this model's offers.
+func detailAnyProviders(c store.Chain, model string) []string {
+	set := map[string]bool{}
+	for _, slug := range surplusSlugs(c) {
+		if kind, provider, m, ok := market.ParsePinnedSlug(slug); ok && kind == market.PinAny && m == model {
+			set[provider] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for p := range set {
+		out = append(out, p)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // detailSnapshot returns the routing snapshot entry for slug with its

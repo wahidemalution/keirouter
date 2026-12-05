@@ -77,3 +77,18 @@ func TestBindTrustedSurplusProviderSlugs(t *testing.T) {
 		t.Fatalf("fast bindings = %+v, want none", fast)
 	}
 }
+
+func TestBindBothKindsSameProvider(t *testing.T) {
+	chains := []ChainRoute{{Steps: []StepRoute{
+		{MarketSlug: "surplus-trusted@zai:m", Model: "m", Provider: "p"},
+		{MarketSlug: "surplus-any@zai:m", Model: "m", Provider: "p"},
+	}}}
+	got := BindTrustedSurplus(chains, SurplusTrustedPrefix, map[string]int{"p": 5})
+	want := []TrustedBinding{
+		{Name: "m", Provider: "zai", Kind: PinTrusted, FloorPct: 5},
+		{Name: "m", Provider: "zai", Kind: PinAny, FloorPct: 5},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v", got)
+	}
+}

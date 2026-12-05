@@ -331,3 +331,45 @@ func TestEnrichSurplusFailoverReusesSyncBooks(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncQuotesSurplusAnyBinding(t *testing.T) {
+	db := newSyncTestDB(t)
+	ctx := context.Background()
+	book := `{"offers":[
+ {"provider_id":"inferhub","price_input_per_1m":100000,"price_output_per_1m":400000,"direct_input_per_1m":1000000,"direct_output_per_1m":4000000,"available":true,"healthy":true,"trusted":false}
+]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/glm-5.3" {
+			_, _ = w.Write([]byte(`{"models":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(book))
+	}))
+	t.Cleanup(srv.Close)
+	if err := db.Chains().Create(ctx, store.Chain{
+		ID: "c1", TenantID: store.DefaultTenantID, Name: "glm", Strategy: "priority",
+		Steps: []store.ChainStep{
+			{ID: "s1", ChainID: "c1", Position: 0, Provider: "p", Model: "glm-5.3", MarketSlug: "surplus-any@inferhub:glm-5.3"},
+			{ID: "s2", ChainID: "c1", Position: 1, Provider: "p", Model: "glm-5.3", MarketSlug: "surplus-trusted@inferhub:glm-5.3"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := newSyncTestApp(t, db)
+	a.surplusURL, a.marketURL = srv.URL, srv.URL+"/inferhub"
+	models, err := a.fetchMergedModels(ctx)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	bySlug := map[string]market.Model{}
+	for _, m := range models {
+		bySlug[m.Slug] = m
+	}
+	m, ok := bySlug["surplus-any@inferhub:glm-5.3"]
+	if !ok || m.MinAskIn != 0.1 {
+		t.Fatalf("surplus-any key = %+v ok=%v, want the untrusted offer at 0.1; have %v", m, ok, bySlug)
+	}
+	if _, ok := bySlug["surplus-trusted@inferhub:glm-5.3"]; ok {
+		t.Fatal("trusted key must be absent: the only offer is untrusted")
+	}
+}

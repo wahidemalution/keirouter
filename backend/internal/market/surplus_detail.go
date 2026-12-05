@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -109,6 +110,35 @@ func FetchSurplusDetail(ctx context.Context, marketsURL, model string, floorPct 
 		return nil, err
 	}
 	return EligibleTrustedOffers(bytes.NewReader(data), floorPct, blocked)
+}
+
+// FetchSurplusDetailAny is FetchSurplusDetail that also lists every eligible
+// offer, trusted or not, of the surplus-any pinned providers. For those
+// providers the untrusted-inclusive list replaces their trusted-only one.
+func FetchSurplusDetailAny(ctx context.Context, marketsURL, model string, floorPct int, blocked, anyProviders []string) ([]TrustedOffer, error) {
+	data, _, err := getCapped(ctx, SurplusBookURL(marketsURL, model), false)
+	if err != nil {
+		return nil, err
+	}
+	offers, err := eligibleTrustedOffers(bytes.NewReader(data), floorPct, blocked, "", true)
+	if err != nil || len(anyProviders) == 0 {
+		return offers, err
+	}
+	pinned := providerSet(anyProviders)
+	kept := offers[:0:0]
+	for _, o := range offers {
+		if !pinned[strings.ToLower(o.ProviderID)] {
+			kept = append(kept, o)
+		}
+	}
+	for _, p := range anyProviders {
+		more, err := eligibleTrustedOffers(bytes.NewReader(data), floorPct, blocked, p, false)
+		if err != nil {
+			return nil, err
+		}
+		kept = append(kept, more...)
+	}
+	return kept, nil
 }
 
 // FetchSurplusBookRaw downloads one model's order book as raw JSON, so a caller

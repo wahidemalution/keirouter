@@ -79,3 +79,46 @@ func TestValidateStepSlug(t *testing.T) {
 		}
 	}
 }
+
+func TestParsePinnedSlugKinds(t *testing.T) {
+	k, p, m, ok := ParsePinnedSlug("surplus-any@Inferhub:glm-5.3")
+	if !ok || k != PinAny || p != "inferhub" || m != "glm-5.3" {
+		t.Fatalf("any: %v %q %q %v", k, p, m, ok)
+	}
+	k, p, m, ok = ParsePinnedSlug("surplus-trusted@zai:glm-5.3")
+	if !ok || k != PinTrusted || p != "zai" || m != "glm-5.3" {
+		t.Fatalf("trusted: %v %q %q %v", k, p, m, ok)
+	}
+	for _, bad := range []string{"surplus-any@x:", "surplus-any@:m", "surplus-any@x", "surplus-anyy@x:m", "surplus-any:m"} {
+		if _, _, _, ok := ParsePinnedSlug(bad); ok {
+			t.Errorf("ParsePinnedSlug(%q) accepted", bad)
+		}
+	}
+	if p, m, ok := ParseProviderSlug("surplus-any@x:m"); !ok || p != "x" || m != "m" {
+		t.Errorf("wrapper rejects any kind")
+	}
+	if s := PinnedSlug(PinAny, "x", "m"); s != "surplus-any@x:m" {
+		t.Errorf("PinnedSlug = %q", s)
+	}
+}
+
+func TestValidateStepSlugAnyChainLevel(t *testing.T) {
+	if err := ValidateStepSlug("surplus-any@x:m", true); err == nil {
+		t.Error("chain level accepted")
+	}
+	if err := ValidateStepSlug("surplus-any@x:m", false); err != nil {
+		t.Errorf("step level rejected: %v", err)
+	}
+	if err := ValidateStepSlug("surplus-any@:m", false); err == nil {
+		t.Error("malformed accepted")
+	}
+}
+
+func TestIsUpstreamCostSlugAny(t *testing.T) {
+	if !IsUpstreamCostSlug("surplus-any@x:m") {
+		t.Error("not an upstream cost slug")
+	}
+	if n, ok := CutUpstreamCostSlug("surplus-any@x:m"); !ok || n != "m" {
+		t.Errorf("got %q %v", n, ok)
+	}
+}

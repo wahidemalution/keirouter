@@ -17,11 +17,13 @@ type StepRoute struct {
 
 // TrustedBinding is one surplus-trusted or surplus-fast model referenced by
 // the chains, with the /min{N} floor of the provider base URL serving it.
-// Provider is the Surplus provider a surplus-trusted@<provider>:<model> step
-// pins, lowercased; "" for the plain forms.
+// Provider is the Surplus provider a surplus-trusted@ or surplus-any@
+// <provider>:<model> step pins, lowercased; "" for the plain forms. Kind says
+// which of the two pinned forms it is and is PinTrusted for the plain ones.
 type TrustedBinding struct {
 	Name     string
 	Provider string
+	Kind     PinKind
 	FloorPct int
 }
 
@@ -33,36 +35,40 @@ type TrustedBinding struct {
 // that can reach Surplus.
 //
 // With the surplus-trusted: prefix, per-step surplus-trusted@<provider>:<model>
-// slugs also bind, one binding per distinct (model, provider). Chain-level
+// and surplus-any@<provider>:<model> slugs also bind, one binding per distinct
+// (model, provider, kind). Chain-level
 // slugs never pin a provider.
 func BindTrustedSurplus(chains []ChainRoute, prefix string, floors map[string]int) []TrustedBinding {
-	type key struct{ name, provider string }
+	type key struct {
+		name, provider string
+		kind           PinKind
+	}
 	idx := map[key]int{}
 	var out []TrustedBinding
-	bind := func(name, surplusProvider, provider string) {
+	bind := func(name, surplusProvider string, kind PinKind, provider string) {
 		floor := floors[provider]
-		k := key{name, surplusProvider}
+		k := key{name, surplusProvider, kind}
 		if i, seen := idx[k]; seen {
 			out[i].FloorPct = min(out[i].FloorPct, floor)
 			return
 		}
 		idx[k] = len(out)
-		out = append(out, TrustedBinding{Name: name, Provider: surplusProvider, FloorPct: floor})
+		out = append(out, TrustedBinding{Name: name, Provider: surplusProvider, Kind: kind, FloorPct: floor})
 	}
 	add := func(slug, provider string) {
 		name, ok := strings.CutPrefix(slug, prefix)
 		if !ok || name == "" {
 			return
 		}
-		bind(name, "", provider)
+		bind(name, "", PinTrusted, provider)
 	}
 	var unserved []string
 	for _, c := range chains {
 		for _, st := range c.Steps {
 			if st.MarketSlug != "" {
-				if surplusProvider, name, ok := ParseProviderSlug(st.MarketSlug); ok {
+				if kind, surplusProvider, name, ok := ParsePinnedSlug(st.MarketSlug); ok {
 					if prefix == SurplusTrustedPrefix {
-						bind(name, surplusProvider, st.Provider)
+						bind(name, surplusProvider, kind, st.Provider)
 					}
 					continue
 				}
@@ -80,7 +86,7 @@ func BindTrustedSurplus(chains []ChainRoute, prefix string, floors map[string]in
 	// A chain-level slug no step serves is still quoted for display, without a
 	// floor, unless some step already bound it.
 	for _, slug := range unserved {
-		if _, seen := idx[key{strings.TrimPrefix(slug, prefix), ""}]; !seen {
+		if _, seen := idx[key{strings.TrimPrefix(slug, prefix), "", PinTrusted}]; !seen {
 			add(slug, "")
 		}
 	}

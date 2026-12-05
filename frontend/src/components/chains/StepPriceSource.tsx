@@ -23,6 +23,14 @@ const autoHint = (input: string, factor: number) => {
   return input.trim() !== "" && Number.isFinite(n) && n > 0 ? `auto: ${Number((n * factor).toFixed(6))}` : "auto";
 };
 
+// True when current is the surplus-any form of the surplus-trusted suggestion:
+// taking the suggestion would silently drop the untrusted offers.
+function isAnyFormOf(current: string, suggested: string): boolean {
+  const trusted = /^surplus-trusted@([^:]+):(.+)$/.exec(suggested);
+  const any = /^surplus-any@([^:]+):(.+)$/.exec(current.trim());
+  return !!trusted && !!any && trusted[1].toLowerCase() === any[1].toLowerCase() && trusted[2] === any[2];
+}
+
 // StepPriceSource picks how one route step is billed: by its market slug, by
 // a fixed provider price plus markup, or by a discount off the list price. For a static price it shows what the
 // customer pays per 1M tokens, recomputed on every keystroke, so the operator
@@ -103,10 +111,10 @@ export function StepPriceSource({
 
       {step.priceSource === "market" ? (
         <div>
-          <Field label="Market slug" hint={<>Market slug for this step (optional): an inferhub slug, surplus:, surplus-trusted: or surplus-fast:. Per provider: <span className="font-mono text-fg">surplus-trusted@&lt;provider&gt;:&lt;model&gt;</span>, for example <span className="font-mono text-fg">surplus-trusted@openrouter:deepseek-v4.1-flash</span>.</>}>
+          <Field label="Market slug" hint={<>Market slug for this step (optional): an inferhub slug, surplus:, surplus-trusted: or surplus-fast:. Per provider: <span className="font-mono text-fg">surplus-trusted@&lt;provider&gt;:&lt;model&gt;</span>, for example <span className="font-mono text-fg">surplus-trusted@openrouter:deepseek-v4.1-flash</span>. For a provider's untrusted offers too, use <span className="font-mono text-fg">surplus-any@&lt;provider&gt;:&lt;model&gt;</span>.</>}>
             <Input value={step.marketSlug} onChange={(event) => onChange({ marketSlug: event.target.value })} placeholder="e.g. cbcn/deepseek-v4.1-flash" className="font-mono" />
           </Field>
-          {suggestedSlug && step.marketSlug.trim() !== suggestedSlug && (
+          {suggestedSlug && step.marketSlug.trim() !== suggestedSlug && !isAnyFormOf(step.marketSlug, suggestedSlug) && (
             <button
               type="button"
               onClick={() => onChange({ marketSlug: suggestedSlug })}
