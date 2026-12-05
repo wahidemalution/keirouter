@@ -137,6 +137,9 @@ type Tool struct {
 type RequestMetadata struct {
 	// ClientKind is the detected calling tool (claude-code, cursor, codex, ...).
 	ClientKind string
+	// GuardrailJudge marks a guardrail LLM judge call. The pipeline sets it
+	// from Options on every request, so a value set elsewhere never survives.
+	GuardrailJudge bool
 	// ServiceTier is the OpenAI service tier requested ("flex", "priority");
 	// it changes the billed rates.
 	ServiceTier string

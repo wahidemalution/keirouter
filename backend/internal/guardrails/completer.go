@@ -41,8 +41,10 @@ func JudgeMetadata(meta core.RequestMetadata, detector string) core.RequestMetad
 		TenantID:   meta.TenantID,
 		ProjectID:  meta.ProjectID,
 		RequestID:  meta.RequestID,
-		// TokenMetered stays false: the judge counts against the family
-		// balance but is never capped or refused by the token guard.
+		// The judge's usage row is charged to the family balance. Its
+		// admission skips the family budget only through the gateway's
+		// GuardrailJudge option; TokenMetered stays false so no token hold
+		// or output clamp applies.
 		TokenBalanceID: meta.TokenBalanceID,
 	}
 	if out.RequestID != "" {

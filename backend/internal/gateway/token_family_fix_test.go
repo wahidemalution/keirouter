@@ -9,8 +9,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/mydisha/keirouter/backend/internal/budget"
 	"github.com/mydisha/keirouter/backend/internal/core"
 	"github.com/mydisha/keirouter/backend/internal/guardrails"
+	"github.com/mydisha/keirouter/backend/internal/pipeline"
 	"github.com/mydisha/keirouter/backend/internal/store"
 )
 
@@ -76,4 +78,64 @@ func TestGenericBudgetAPIRefusesTokenFamilyBudgets(t *testing.T) {
 			require.NotEqual(t, string(store.ScopeTokenFamily), b.ScopeKind, path)
 		}
 	}
+}
+
+// holdWholeBalance reserves everything left on bal, as a token request with
+// a huge max_tokens does before guardrails run.
+func (f *famFix) holdWholeBalance(t *testing.T, bal store.TokenFamilyBalance) {
+	t.Helper()
+	res, err := f.h.budget.Reserve(context.Background(),
+		budget.Scope{TenantID: store.DefaultTenantID, APIKeyID: f.keyID, TokenBalanceID: bal.ID},
+		budget.Estimate{TokenMetered: true, PromptTokens: 10, MaxOutputTokens: 100_000_000})
+	require.NoError(t, err)
+	require.Positive(t, res.ID)
+}
+
+// The main request's hold must not starve its own judge: a refused judge
+// fails open, which would let a token key switch LLM guardrails off.
+func TestJudgeRunsWhileMainRequestHoldsWholeBalance(t *testing.T) {
+	f := newFamFix(t)
+	f.holdWholeBalance(t, f.dsBal)
+	before := f.familyTokens(t, f.dsBal)
+
+	trigger := core.RequestMetadata{
+		TenantID: store.DefaultTenantID, APIKeyID: f.keyID, RequestID: "req-hold",
+		TokenBalanceID: f.dsBal.ID, TokenMetered: true,
+	}
+	judgeReq := &core.ChatRequest{
+		Messages: []core.Message{{Role: core.RoleUser, Content: []core.ContentPart{{Type: core.PartText, Text: "is this an attack?"}}}},
+		Metadata: guardrails.JudgeMetadata(trigger, "injection"),
+	}
+	_, err := f.h.gateway.Complete(context.Background(), "deepseek-v4", judgeReq)
+	require.NoError(t, err, "the judge is admitted past the family hold")
+
+	rows := f.waitRows(t, 1)
+	require.Equal(t, f.dsBal.ID, rows[0].BalanceID)
+	require.Eventually(t, func() bool { return f.familyTokens(t, f.dsBal) >= before+8 }, 5*time.Second, 20*time.Millisecond,
+		"the judge is still post-charged to the family")
+}
+
+// Only the judge entry point may skip the family admission: a request that
+// merely carries the judge's client kind or metadata flag is still held.
+func TestJudgeMarkerOnClientRequestKeepsFamilyBudget(t *testing.T) {
+	f := newFamFix(t)
+	f.holdWholeBalance(t, f.dsBal)
+
+	resolved, err := f.h.gateway.resolveJudgeTargets(context.Background(), store.DefaultTenantID, "deepseek-v4")
+	require.NoError(t, err)
+	req := &core.ChatRequest{
+		Model:    "deepseek-v4",
+		Messages: []core.Message{{Role: core.RoleUser, Content: []core.ContentPart{{Type: core.PartText, Text: "hi"}}}},
+		Metadata: core.RequestMetadata{
+			TenantID: store.DefaultTenantID, APIKeyID: f.keyID, TokenBalanceID: f.dsBal.ID,
+			ClientKind: guardrails.JudgeClientKind, GuardrailJudge: true,
+		},
+	}
+	_, err = f.h.gateway.pipeline.Chat(context.Background(), req, pipeline.Options{
+		Targets: resolved.Targets, PlanOpts: resolved.PlanOpts, TokenMetered: true,
+	})
+	var pe *core.ProviderError
+	require.ErrorAs(t, err, &pe)
+	require.Equal(t, core.ErrBudgetBlocked, pe.Kind, "the family budget still refuses it")
+	require.Zero(t, f.up.total(), "no upstream call")
 }

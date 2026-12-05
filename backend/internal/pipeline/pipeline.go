@@ -216,6 +216,11 @@ type Options struct {
 	// internal calls whose answer must never be reused (the guardrails judge
 	// embeds a per-call verification code).
 	SkipCache bool
+	// GuardrailJudge marks a guardrail LLM judge call. Its usage is still
+	// charged to the requester's family balance, but the family budget does
+	// not gate it: the triggering request already holds that balance, and a
+	// refused judge would fail open.
+	GuardrailJudge bool
 	// PlanOpts carries strategy metadata (round-robin, chain ID, sticky limit).
 	PlanOpts dispatch.PlanOptions
 	// Slimmer / Terse / Caveman control token-saving transforms. Slimmer (RTK)
@@ -1794,6 +1799,7 @@ func (p *Pipeline) preflight(ctx context.Context, req *core.ChatRequest, opts Op
 		}
 	}
 	req.Metadata.TokenMetered = opts.TokenMetered
+	req.Metadata.GuardrailJudge = opts.GuardrailJudge
 	return p.reserveBudget(ctx, req, opts)
 }
 
@@ -1928,7 +1934,11 @@ func retryOutputCap(md core.RequestMetadata, prior core.Usage) (int64, bool) {
 
 // budgetScopeFor is the budget scope of a request, carrying its reservation.
 func budgetScopeFor(md core.RequestMetadata) budget.Scope {
-	return budget.Scope{TenantID: md.TenantID, ProjectID: md.ProjectID, APIKeyID: md.APIKeyID, TokenBalanceID: md.TokenBalanceID, Reservation: md.BudgetReservation}
+	balance := md.TokenBalanceID
+	if md.GuardrailJudge {
+		balance = ""
+	}
+	return budget.Scope{TenantID: md.TenantID, ProjectID: md.ProjectID, APIKeyID: md.APIKeyID, TokenBalanceID: balance, Reservation: md.BudgetReservation}
 }
 
 // estimateRequest returns the padded prompt token estimate and the request's

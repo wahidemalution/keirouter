@@ -37,9 +37,10 @@ func (s *Server) Complete(ctx context.Context, model string, req *core.ChatReque
 	req.Metadata.Provider = resolved.Targets[0].Provider
 	req.Metadata.ChainID = resolved.PlanOpts.ChainID
 	res, err := s.pipeline.Chat(guardrails.Bypass(ctx), req, pipeline.Options{
-		Targets:   resolved.Targets,
-		PlanOpts:  resolved.PlanOpts,
-		SkipCache: true,
+		Targets:        resolved.Targets,
+		PlanOpts:       resolved.PlanOpts,
+		SkipCache:      true,
+		GuardrailJudge: true,
 	})
 	if err != nil {
 		return nil, err
