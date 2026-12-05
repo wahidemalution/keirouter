@@ -116,7 +116,7 @@ function TokenPanel() {
                         label={`${f.name} tokens`}
                         used={Math.max(0, f.period_tokens - f.tokens_remaining)}
                         limit={f.period_tokens}
-                        pct={((f.period_tokens - f.tokens_remaining) / f.period_tokens) * 100}
+                        pct={Math.min(100, Math.max(0, ((f.period_tokens - f.tokens_remaining) / f.period_tokens) * 100))}
                         alert={f.tokens_remaining <= 0}
                         remaining={f.tokens_remaining}
                         format={formatTokens}

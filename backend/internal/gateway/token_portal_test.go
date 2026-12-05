@@ -283,7 +283,8 @@ func TestPortalTokenStatus(t *testing.T) {
 	exp, err := time.Parse(time.RFC3339, st["expires_at"].(string))
 	require.NoError(t, err)
 	require.WithinDuration(t, sub.ExpiresAt, exp, time.Second)
-	require.ElementsMatch(t, []any{"gpt-6-sol", "gpt-6-terra", "gpt-6-luna"}, st["models"])
+	// models follow the active families, not the token plan.
+	require.Equal(t, fam["models"], st["models"])
 
 	reveal = httptest.NewRecorder()
 	s.handlePortalTokenKeyReveal(reveal, portalReq(http.MethodPost, "/portal/api/token/key/reveal", "", tok))

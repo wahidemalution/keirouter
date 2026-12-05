@@ -201,6 +201,26 @@ func tokenCompatBudget(views []tokenFamilyView) budgetOut {
 }
 
 // activeChainNames returns the chain names of the active families, sorted.
+// activeFamilyModels is the sorted union of the listed models of the active
+// families, the same names token_families[].models shows.
+func activeFamilyModels(views []tokenFamilyView) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, v := range views {
+		if !v.Active {
+			continue
+		}
+		for _, m := range v.Models {
+			if !seen[m] {
+				seen[m] = true
+				out = append(out, m)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func activeChainNames(views []tokenFamilyView) []string {
 	seen := map[string]bool{}
 	out := []string{}

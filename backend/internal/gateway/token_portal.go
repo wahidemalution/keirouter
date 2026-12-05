@@ -27,7 +27,9 @@ func (s *Server) tokenOnSale(st tokenpkg.Settings) bool {
 // models are empty while the product is off. It needs no
 // session so the public page can show them before sign-in. The catalog shows
 // whenever the product is enabled, even while payment is off; on_sale tells
-// whether checkout is open.
+// whether checkout is open. A disabled family's packages are listed only for
+// a portal session that holds an active balance in it, the same rule
+// checkoutFamily applies.
 func (s *Server) handlePortalTokenPackages(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	st, err := tokenpkg.Load(ctx, s.db.Settings())
@@ -60,7 +62,16 @@ func (s *Server) handlePortalTokenPackages(w http.ResponseWriter, r *http.Reques
 	}
 	famInfo := map[string]map[string]any{}
 	if len(pkgs) > 0 {
-		if famInfo, err = s.enabledFamilyInfo(ctx); err != nil {
+		held, err := s.activeHeldFamilies(r, time.Now())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+			return
+		}
+		if len(held) > 0 {
+			// The list now depends on who asks.
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+		if famInfo, err = s.sellableFamilyInfo(ctx, held); err != nil {
 			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 			return
 		}
@@ -92,9 +103,30 @@ func (s *Server) handlePortalTokenPackages(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-// enabledFamilyInfo maps the id of every enabled family to the {id, name,
-// models} block packages carry. models are the family's listed chain names.
-func (s *Server) enabledFamilyInfo(ctx context.Context) (map[string]map[string]any, error) {
+// activeHeldFamilies returns the ids of the families in which the portal
+// session of r holds a balance that has not expired; empty without a session.
+func (s *Server) activeHeldFamilies(r *http.Request, now time.Time) (map[string]bool, error) {
+	sessionSub, ok := s.portalSubject(r)
+	if !ok {
+		return nil, nil
+	}
+	bals, err := s.db.TokenFamilyBalances().ListBySub(r.Context(), portalGoogleSub(sessionSub))
+	if err != nil {
+		return nil, err
+	}
+	held := map[string]bool{}
+	for _, b := range bals {
+		if now.Before(b.ExpiresAt) {
+			held[b.FamilyID] = true
+		}
+	}
+	return held, nil
+}
+
+// sellableFamilyInfo maps the id of every family a buyer may buy (enabled,
+// or disabled but in held) to the {id, name, models} block packages carry.
+// models are the family's listed chain names.
+func (s *Server) sellableFamilyInfo(ctx context.Context, held map[string]bool) (map[string]map[string]any, error) {
 	families, err := s.db.TokenFamilies().List(ctx)
 	if err != nil {
 		return nil, err
@@ -109,7 +141,7 @@ func (s *Server) enabledFamilyInfo(ctx context.Context) (map[string]map[string]a
 	}
 	out := map[string]map[string]any{}
 	for _, f := range families {
-		if !f.Enabled {
+		if !f.Enabled && !held[f.ID] {
 			continue
 		}
 		models := []string{}
@@ -126,7 +158,7 @@ func (s *Server) enabledFamilyInfo(ctx context.Context) (map[string]map[string]a
 
 // handlePortalTokenStatus returns the caller's token package: whether it is
 // active or disabled, its latest expiry, one entry per family balance and the
-// key's models.
+// models of its active families.
 func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request) {
 	sessionSub, ok := s.portalSubject(r)
 	if !ok {
@@ -134,19 +166,9 @@ func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ctx := r.Context()
-	settings, err := tokenpkg.Load(ctx, s.db.Settings())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-		return
-	}
-	plan, err := s.db.Plans().Get(ctx, settings.PlanID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-		return
-	}
 	out := map[string]any{
 		"active": false, "exists": false, "disabled": false, "expires_at": "",
-		"families": []tokenFamilyOut{}, "key_display": "", "models": tokenPlanModels(plan),
+		"families": []tokenFamilyOut{}, "key_display": "", "models": []string{},
 	}
 	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, portalGoogleSub(sessionSub))
 	if errors.Is(err, store.ErrNotFound) {
@@ -168,14 +190,7 @@ func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
-	models, _, err := s.identity.Keys().EffectiveAllowedModels(ctx, sub.KeyID, key.PlanID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-		return
-	}
-	if len(models) > 0 {
-		out["models"] = models
-	}
+	out["models"] = activeFamilyModels(views)
 	out["exists"] = true
 	out["disabled"] = key.Disabled
 	out["active"] = now.Before(sub.ExpiresAt)
@@ -449,8 +464,8 @@ func (s *Server) handlePortalCreateTokenOrder(w http.ResponseWriter, r *http.Req
 }
 
 // checkoutFamily applies the family rules to a checkout: the package needs a
-// family, a disabled family sells only to users who already hold a balance
-// in it, and a days package needs that balance to be active. It writes the
+// family, a disabled family sells only to users whose balance in it is still
+// active, and a days package needs that balance to be active. It writes the
 // error response itself.
 func (s *Server) checkoutFamily(w http.ResponseWriter, ctx context.Context, sub string, pkg store.TokenPackage, now time.Time) (store.TokenFamily, bool) {
 	notOnSale := func() (store.TokenFamily, bool) {
@@ -482,7 +497,7 @@ func (s *Server) checkoutFamily(w http.ResponseWriter, ctx context.Context, sub 
 			held = &balances[i]
 		}
 	}
-	if !fam.Enabled && held == nil {
+	if !fam.Enabled && (held == nil || !now.Before(held.ExpiresAt)) {
 		return notOnSale()
 	}
 	if pkg.Kind == store.TokenPackageDays && (held == nil || !now.Before(held.ExpiresAt)) {
