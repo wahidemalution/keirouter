@@ -15,6 +15,9 @@ type SnapshotCache struct {
 	skips   *SlugSkips
 	// labels maps a Surplus provider id to its display label.
 	labels map[string]string
+	// refresh is the configured market refresh interval; zero means the
+	// default from DefaultSettings.
+	refresh time.Duration
 }
 
 func NewSnapshotCache() *SnapshotCache {
@@ -79,6 +82,31 @@ func (c *SnapshotCache) Age() time.Duration {
 		return time.Duration(1<<62 - 1)
 	}
 	return time.Since(f)
+}
+
+// SetRefreshInterval records the configured market refresh interval, which
+// UntrustedStale measures the snapshot's age against.
+func (c *SnapshotCache) SetRefreshInterval(d time.Duration) {
+	c.mu.Lock()
+	c.refresh = d
+	c.mu.Unlock()
+}
+
+// UntrustedStale reports whether the snapshot is too old to route a
+// surplus-untrusted step: older than twice the refresh interval, or never
+// filled. A seller can turn trusted between refreshes, and an old untrusted
+// allow-list would then still name it.
+func (c *SnapshotCache) UntrustedStale() bool {
+	if c == nil {
+		return true
+	}
+	c.mu.RLock()
+	refresh := c.refresh
+	c.mu.RUnlock()
+	if refresh <= 0 {
+		refresh = time.Duration(DefaultSettings().RefreshIntervalSeconds) * time.Second
+	}
+	return c.Age() > 2*refresh
 }
 
 // Lookup returns the full snapshot model for slug, including source-specific

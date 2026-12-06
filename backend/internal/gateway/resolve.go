@@ -486,6 +486,11 @@ func stampSurplusTrustedWith(steps []dispatch.Target, chainSlugs []string, cache
 		if cache.Skips().Has(slug) {
 			continue
 		}
+		// An old untrusted allow-list may name a seller that has since turned
+		// trusted; skip the step until the market sync catches up.
+		if strings.HasPrefix(slug, market.SurplusUntrustedPrefix) && cache.UntrustedStale() {
+			continue
+		}
 		var m market.Model
 		ok := false
 		if cache != nil {
