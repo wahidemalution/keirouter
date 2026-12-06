@@ -127,3 +127,26 @@ func ValidateStepSlug(slug string, chainLevel bool) error {
 	}
 	return nil
 }
+
+// ValidateChainSlugs checks a chain's chain-level slugs: each must pass
+// ValidateStepSlug at chain level, and no two upstream-cost families
+// (surplus-trusted:, surplus-untrusted:, surplus-fast:) may name the same
+// model, since a step without its own slug adopts the chain slug for its
+// model and could not tell which one is meant.
+func ValidateChainSlugs(slugs []string) error {
+	byModel := map[string]string{}
+	for _, slug := range slugs {
+		if err := ValidateStepSlug(slug, true); err != nil {
+			return err
+		}
+		name, ok := CutUpstreamCostSlug(slug)
+		if !ok {
+			continue
+		}
+		if prev, seen := byModel[name]; seen && prev != slug {
+			return fmt.Errorf("chain slugs %q and %q both price model %q; keep one at chain level and set the other on a step", prev, slug, name)
+		}
+		byModel[name] = slug
+	}
+	return nil
+}

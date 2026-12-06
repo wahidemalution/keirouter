@@ -2088,10 +2088,8 @@ func (s *Server) adminListChains(w http.ResponseWriter, r *http.Request) {
 // validateChainMarketSlugs returns the 400 message for the first chain-level
 // slug a chain may not carry, "" when all are valid.
 func validateChainMarketSlugs(slugs []string) string {
-	for _, slug := range slugs {
-		if err := market.ValidateStepSlug(slug, true); err != nil {
-			return err.Error()
-		}
+	if err := market.ValidateChainSlugs(slugs); err != nil {
+		return err.Error()
 	}
 	return ""
 }
