@@ -348,8 +348,8 @@ func orderStepsByMarket(steps []dispatch.Target, chainSlugs []string, cache *mar
 // step that actually served the request rather than the chain's cheapest
 // aggregate. A step whose slug has no live quote is dropped: it cannot be
 // priced, and billing it at the chain aggregate could undercut what the
-// upstream charges. Slugless steps keep the chain price. surplus-trusted steps
-// are left to stampSurplusTrusted. A nil cache means no market data is wired,
+// upstream charges. Slugless steps keep the chain price. Steps on an upstream
+// cost slug (market.IsUpstreamCostSlug) are left to stampSurplusTrusted. A nil cache means no market data is wired,
 // and the steps are returned unchanged.
 //
 // An inferhub slug's minAsk is only the cheapest posted ask; those sellers are
@@ -430,14 +430,16 @@ func stampMarketRate(t *dispatch.Target, r market.Rate, mult float64) {
 	t.UpstreamReasoningRate = r.ReasoningPerM
 }
 
-// stampSurplusTrusted marks every surplus-trusted and surplus-fast step for
+// stampSurplusTrusted marks every surplus-trusted, surplus-untrusted,
+// surplus-any and surplus-fast step for
 // upstream-cost billing. A step without its own slug adopts a chain-level
 // slug of either kind naming the same model. The Market*/Upstream* rates carry the X-Min-Discount
 // ceiling price (the most Surplus can charge), used only when a response
 // reports no cost, so the fallback bill can never undercut a Surplus failover.
-// Each step also carries the trusted provider allow-list; a step with no live
-// trusted quote is dropped, since without that list Surplus could route the
-// request to an untrusted seller. surplus-fast steps also carry the provider
+// Each step also carries its quote's provider allow-list (trusted sellers for
+// surplus-trusted, untrusted ones for surplus-untrusted); a step with no live
+// quote is dropped, since without that list Surplus could route the request
+// to any seller. surplus-fast steps also carry the provider
 // order, fastest first, minus providers FastHealth has set aside (a step
 // left with none is dropped), and a short first-output timeout so a stuck
 // seller hands over to the next step quickly.

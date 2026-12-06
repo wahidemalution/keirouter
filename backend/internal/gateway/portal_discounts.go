@@ -221,9 +221,10 @@ func (s *Server) keyChains(r *http.Request, key store.APIKey, planID string) ([]
 }
 
 // chainMaxGuaranteedDiscount is the highest minimum discount (0..100) the
-// chain can guarantee. It is 100 when any step routes through a
-// surplus-trusted or surplus-fast slug (Surplus refuses a request it cannot
-// serve at the floor), mirroring how chains bind those slugs (per step, or
+// chain can guarantee. It is 100 when any step routes through an
+// upstream-cost slug (surplus-trusted, surplus-untrusted, surplus-any or
+// surplus-fast; Surplus refuses a request it cannot serve at the floor),
+// mirroring how chains bind those slugs (per step, or
 // chain-level slugs matched to a step's model). Otherwise it is the largest
 // whole-percent discount among static discount steps, and 0 when none.
 func chainMaxGuaranteedDiscount(c store.Chain) int {
