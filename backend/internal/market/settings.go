@@ -19,15 +19,17 @@ type Settings struct {
 	// dark cannot make a chain sell below its fallback cost.
 	SafetyMarginEnabled bool    `json:"safety_margin_enabled"`
 	SafetyMarginPercent float64 `json:"safety_margin_percent"`
-	// SurplusFallbackDepth is how many distinct trusted price levels Surplus may
-	// fail over across for surplus-trusted slugs (sent as X-Min-Discount).
-	// Zero disables the ceiling: Surplus may then fail over to any trusted offer.
+	// SurplusFallbackDepth is how many distinct price levels Surplus may fail
+	// over across for surplus-trusted and surplus-untrusted slugs (sent as
+	// X-Min-Discount). Zero disables the ceiling: Surplus may then fail over to
+	// any offer on the slug's allow-list.
 	SurplusFallbackDepth int `json:"surplus_fallback_depth"`
 	// SurplusFastTolerancePct is how far above the cheapest available offer a
 	// surplus-fast offer may ask and still be routed to (0 = cheapest only).
 	SurplusFastTolerancePct float64 `json:"surplus_fast_tolerance_pct"`
 	// SurplusBlockedProviders are Surplus provider ids (order-book
-	// provider_id) left out of surplus-trusted and surplus-fast quotes. Block
+	// provider_id) left out of surplus-trusted, surplus-untrusted and
+	// surplus-fast quotes. Block
 	// them on the Surplus account too: this only keeps them out of the shown
 	// price, the allow-list and the ceiling.
 	SurplusBlockedProviders []string `json:"surplus_blocked_providers"`

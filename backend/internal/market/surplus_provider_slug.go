@@ -13,6 +13,10 @@ const SurplusTrustedProviderPrefix = "surplus-trusted@"
 // surplusFastProviderPrefix is reserved: surplus-fast has no per-provider form.
 const surplusFastProviderPrefix = "surplus-fast@"
 
+// surplusUntrustedProviderPrefix is reserved: surplus-untrusted has no
+// per-provider form, surplus-any@ already pins one provider's untrusted offers.
+const surplusUntrustedProviderPrefix = "surplus-untrusted@"
+
 var surplusProviderID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
 // SurplusAnyProviderPrefix keys a model pinned to one Surplus provider that
@@ -26,6 +30,14 @@ const (
 	PinTrusted PinKind = iota
 	PinAny
 )
+
+// Trust is the trust mode a pinned slug of this kind quotes with.
+func (k PinKind) Trust() TrustMode {
+	if k == PinAny {
+		return AnyTrust
+	}
+	return TrustedOnly
+}
 
 func (k PinKind) prefix() string {
 	if k == PinAny {
@@ -84,13 +96,16 @@ func SlugProvider(slug string) string {
 }
 
 // ValidateStepSlug rejects the Surplus slug forms a chain step may not use:
-// surplus-fast@ anywhere, surplus-trusted@ and surplus-any@ at chain level (a provider is
+// surplus-fast@ and surplus-untrusted@ anywhere, surplus-trusted@ and surplus-any@ at chain level (a provider is
 // pinned per key, not per chain), and surplus-trusted@ with a malformed
 // provider id or model. Empty slugs and slugs outside the Surplus families
 // pass.
 func ValidateStepSlug(slug string, chainLevel bool) error {
 	if strings.HasPrefix(slug, surplusFastProviderPrefix) {
 		return fmt.Errorf("slug %q: surplus-fast has no per-provider form, use surplus-fast:<model>", slug)
+	}
+	if strings.HasPrefix(slug, surplusUntrustedProviderPrefix) {
+		return fmt.Errorf("slug %q: surplus-untrusted has no per-provider form; use surplus-untrusted:<model>, or surplus-any@<provider>:<model> on a step to pin a provider", slug)
 	}
 	var family string
 	switch {

@@ -19,6 +19,10 @@ const (
 	// routed through such a slug are billed from the upstream's actual cost
 	// (usage.buyer_cost_micro), not from the displayed rate.
 	SurplusTrustedPrefix = "surplus-trusted:"
+	// SurplusUntrustedPrefix keys Surplus models priced and routed only from
+	// untrusted, available and healthy offers. Billing works as for
+	// SurplusTrustedPrefix.
+	SurplusUntrustedPrefix = "surplus-untrusted:"
 	// DefaultSurplusFallbackDepth is how many distinct price levels Surplus may
 	// fail over across before the X-Min-Discount ceiling refuses the request.
 	DefaultSurplusFallbackDepth = 3
@@ -28,6 +32,21 @@ const (
 	// lower than the book discount on small requests; a ceiling set exactly at
 	// the book discount would refuse offers it is meant to admit.
 	ceilingMarginPct = 2
+)
+
+// TrustMode selects the offers a quote may use by their trusted flag.
+type TrustMode int
+
+const (
+	// TrustedOnly keeps trusted offers (surplus-trusted).
+	TrustedOnly TrustMode = iota
+	// AnyTrust keeps trusted and untrusted offers (surplus-any).
+	AnyTrust
+	// UntrustedOnly keeps untrusted offers of providers that sell no trusted
+	// offer anywhere in the book (surplus-untrusted). The allow-list names
+	// providers, not offers, so a provider selling both could be served on
+	// its trusted offer.
+	UntrustedOnly
 )
 
 // TrustedQuote is the trusted-only view of one Surplus order book, in USD/M.
@@ -50,7 +69,7 @@ type TrustedQuote struct {
 	FloorCapIn, FloorCapOut float64
 	// Providers is the sorted allow-list of provider ids behind the eligible
 	// offers. It is sent upstream as the body field `provider`, so Surplus
-	// cannot route the request to an untrusted seller.
+	// cannot route the request outside the offers the quote was built from.
 	Providers []string
 	// ProviderOrder, when set, is the preferred attempt order sent upstream
 	// as `provider_order` (surplus-fast: fastest first).
@@ -73,6 +92,12 @@ type OfferPrice struct {
 // Model converts the quote into a snapshot model keyed surplus-trusted:<name>.
 func (q TrustedQuote) Model(name string) Model {
 	return q.model(SurplusTrustedPrefix + name)
+}
+
+// UntrustedModel converts the quote into a snapshot model keyed
+// surplus-untrusted:<name>.
+func (q TrustedQuote) UntrustedModel(name string) Model {
+	return q.model(SurplusUntrustedPrefix + name)
 }
 
 // ProviderModel converts the quote into a snapshot model keyed
@@ -137,21 +162,29 @@ type TrustedOffer struct {
 // floor: offers that cannot prove at least that discount below list on both
 // rates are dropped, as Surplus would skip them.
 func EligibleTrustedOffers(r io.Reader, floorPct int, blocked []string) ([]TrustedOffer, error) {
-	return eligibleTrustedOffers(r, floorPct, blocked, "", true)
+	return eligibleTrustedOffers(r, floorPct, blocked, "", TrustedOnly)
 }
 
 // eligibleTrustedOffers is EligibleTrustedOffers narrowed to one provider id
-// (case-insensitive) when provider is non-empty. requireTrusted false also
-// keeps untrusted offers.
-func eligibleTrustedOffers(r io.Reader, floorPct int, blocked []string, provider string, requireTrusted bool) ([]TrustedOffer, error) {
+// (case-insensitive) when provider is non-empty, keeping the offers mode
+// admits.
+func eligibleTrustedOffers(r io.Reader, floorPct int, blocked []string, provider string, mode TrustMode) ([]TrustedOffer, error) {
 	var body trustedBookEnvelope
 	if err := json.NewDecoder(r).Decode(&body); err != nil {
 		return nil, err
 	}
 	var offers []TrustedOffer
 	skip := providerSet(blocked)
+	if mode == UntrustedOnly {
+		// Any trusted offer, even one unavailable now, rules its provider out.
+		for _, o := range body.Offers {
+			if o.Trusted && o.ProviderID != "" {
+				skip[strings.ToLower(o.ProviderID)] = true
+			}
+		}
+	}
 	for _, o := range body.Offers {
-		if (requireTrusted && !o.Trusted) || !o.Available || !o.Healthy || o.ProviderID == "" || skip[strings.ToLower(o.ProviderID)] {
+		if !mode.admits(o.Trusted) || !o.Available || !o.Healthy || o.ProviderID == "" || skip[strings.ToLower(o.ProviderID)] {
 			continue
 		}
 		if provider != "" && !strings.EqualFold(o.ProviderID, provider) {
@@ -180,21 +213,33 @@ func eligibleTrustedOffers(r io.Reader, floorPct int, blocked []string, provider
 	return offers, nil
 }
 
+func (m TrustMode) admits(trusted bool) bool {
+	switch m {
+	case AnyTrust:
+		return true
+	case UntrustedOnly:
+		return !trusted
+	default:
+		return trusted
+	}
+}
+
 // ParseSurplusTrustedBook reads GET /api/markets/:model and quotes only the
 // offers EligibleTrustedOffers keeps. depth (>=1) is how many distinct price
 // levels the ceiling admits; fewer levels use the deepest. floorPct and
 // blocked are passed through to the filter.
 func ParseSurplusTrustedBook(r io.Reader, depth, floorPct int, blocked []string) (TrustedQuote, error) {
-	return ParseSurplusTrustedBookFor(r, depth, floorPct, blocked, "", true)
+	return ParseSurplusTrustedBookFor(r, depth, floorPct, blocked, "", TrustedOnly)
 }
 
 // ParseSurplusTrustedBookFor is ParseSurplusTrustedBook restricted to one
 // Surplus provider (case-insensitive). The ceiling, caps and allow-list are
 // computed from that provider's offers alone, so a pinned request is never
 // billed against another provider's cheaper rate. An empty provider quotes the
-// whole book. requireTrusted false (surplus-any) accepts untrusted offers.
-func ParseSurplusTrustedBookFor(r io.Reader, depth, floorPct int, blocked []string, provider string, requireTrusted bool) (TrustedQuote, error) {
-	offers, err := eligibleTrustedOffers(r, floorPct, blocked, provider, requireTrusted)
+// whole book. mode picks the offers by trust: TrustedOnly for surplus-trusted,
+// AnyTrust for surplus-any, UntrustedOnly for surplus-untrusted.
+func ParseSurplusTrustedBookFor(r io.Reader, depth, floorPct int, blocked []string, provider string, mode TrustMode) (TrustedQuote, error) {
+	offers, err := eligibleTrustedOffers(r, floorPct, blocked, provider, mode)
 	if err != nil {
 		return TrustedQuote{}, err
 	}
