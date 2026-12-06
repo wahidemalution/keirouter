@@ -199,6 +199,12 @@ func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, b
 	}
 	var models []market.Model
 	for _, b := range bound {
+		// surplus-untrusted has no provider-pinned form and BindTrustedSurplus
+		// never pins under its prefix; skip a pinned binding rather than quote
+		// it under the plain untrusted key.
+		if untrusted && b.provider != "" {
+			continue
+		}
 		book, ok := books[b.name]
 		if !ok {
 			continue
@@ -411,6 +417,7 @@ func (a *App) runMarketSync(ctx context.Context) {
 		case <-ticker.C:
 			settings := market.LoadSettings(ctx, a.db.Settings().Get)
 			interval := time.Duration(settings.RefreshIntervalSeconds) * time.Second
+			a.marketCache.SetRefreshInterval(interval)
 			if time.Since(lastRun) < interval {
 				continue
 			}

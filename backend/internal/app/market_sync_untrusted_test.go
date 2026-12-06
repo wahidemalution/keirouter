@@ -91,3 +91,18 @@ func TestSyncDropsSurplusUntrustedWithOnlyTrustedOffers(t *testing.T) {
 		t.Fatalf("untrusted key quoted from trusted offers only: %+v", m)
 	}
 }
+
+// A provider-pinned binding never reaches the untrusted quote path; if one
+// did, it is skipped rather than quoted as a plain surplus-untrusted slug.
+func TestFetchSurplusUntrustedSkipsPinnedBindings(t *testing.T) {
+	a := newSyncTestApp(t, newSyncTestDB(t))
+	books := map[string][]byte{"glm-5.3": []byte(untrustedSyncBook)}
+	bound := []trustedBinding{{name: "glm-5.3", provider: "inferhub", kind: market.PinAny}}
+	if got := a.fetchSurplusTrusted(context.Background(), bound, books, true); len(got) != 0 {
+		t.Fatalf("pinned binding quoted on the untrusted path: %+v", got)
+	}
+	plain := []trustedBinding{{name: "glm-5.3"}}
+	if got := a.fetchSurplusTrusted(context.Background(), plain, books, true); len(got) != 1 || got[0].Slug != "surplus-untrusted:glm-5.3" {
+		t.Fatalf("plain binding = %+v", got)
+	}
+}
