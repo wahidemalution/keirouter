@@ -1,14 +1,21 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/mydisha/keirouter/backend/internal/core"
 	"github.com/mydisha/keirouter/backend/internal/dispatch"
+	"github.com/mydisha/keirouter/backend/internal/observ"
 	"github.com/mydisha/keirouter/backend/internal/store"
 	"github.com/mydisha/keirouter/backend/internal/transform"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,5 +68,76 @@ func TestSurplusUpstreamRequestCarriesAllowListAndCeiling(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, string(body), `"provider":["chutes","inferhub"]`)
 		})
+	}
+}
+
+// servedByConnector reports a Surplus serving provider in the response headers.
+type servedByConnector struct {
+	plannerConnector
+	served string
+}
+
+func (c servedByConnector) Stream(ctx context.Context, _ *core.ChatRequest, _ core.Credentials, _ core.StreamConfig) (<-chan core.StreamChunk, error) {
+	core.ObserveResponseHeader(ctx, http.Header{"X-Si-Provider-Family": {c.served}})
+	return streamOf(
+		core.StreamChunk{Type: core.ChunkText, Delta: "ok"},
+		core.StreamChunk{Type: core.ChunkFinish, FinishReason: core.FinishStop},
+	), nil
+}
+
+func (c servedByConnector) Chat(ctx context.Context, _ *core.ChatRequest, _ core.Credentials) (*core.ChatResponse, error) {
+	core.ObserveResponseHeader(ctx, http.Header{"X-Si-Provider-Family": {c.served}})
+	return &core.ChatResponse{Model: "glm", FinishReason: core.FinishStop}, nil
+}
+
+func TestSurplusUntrustedWarnsWhenServedOutsideAllowList(t *testing.T) {
+	cases := []struct {
+		name, slug, served string
+		warn               bool
+	}{
+		{"outside", "surplus-untrusted:glm", "zai", true},
+		{"inside", "surplus-untrusted:glm", "InferHub", false},
+		{"unknown", "surplus-untrusted:glm", "unknown", false},
+		{"trusted slug untouched", "surplus-trusted:glm", "zai", false},
+	}
+	for _, tc := range cases {
+		for _, stream := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/stream=%v", tc.name, stream), func(t *testing.T) {
+				var logs bytes.Buffer
+				metrics := observ.New()
+				d := newPlannerDispatcherWithConnector(t, servedByConnector{served: tc.served}, "acc-1")
+				p := New(Deps{Dispatcher: d, Metrics: metrics, Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))})
+				req := &core.ChatRequest{
+					Model:    "glm",
+					Stream:   stream,
+					Messages: []core.Message{{Role: core.RoleUser, Content: []core.ContentPart{{Type: core.PartText, Text: "hello"}}}},
+					Metadata: core.RequestMetadata{TenantID: store.DefaultTenantID, SourceDialect: core.DialectOpenAI, RequestID: "req-42"},
+				}
+				opts := Options{Targets: []dispatch.Target{{
+					Provider: "openai", Model: "glm", MarketSlug: tc.slug,
+					BillUpstreamCost: true, UpstreamCostMult: 1, UpstreamProviders: "chutes,inferhub",
+				}}}
+				if stream {
+					result, err := p.Stream(context.Background(), req, opts)
+					require.NoError(t, err)
+					for range result.Chunks {
+					}
+				} else {
+					_, _ = p.Chat(context.Background(), req, opts)
+				}
+				out := logs.String()
+				miss := testutil.ToFloat64(metrics.SurplusAllowListMisses.WithLabelValues("glm", strings.ToLower(tc.served)))
+				if !tc.warn {
+					require.NotContains(t, out, "outside its allow-list")
+					require.Zero(t, miss)
+					return
+				}
+				require.Contains(t, out, "outside its allow-list")
+				require.Contains(t, out, "request_id=req-42")
+				require.Contains(t, out, "model=glm")
+				require.Contains(t, out, "surplus_provider=zai")
+				require.Equal(t, 1.0, miss)
+			})
+		}
 	}
 }

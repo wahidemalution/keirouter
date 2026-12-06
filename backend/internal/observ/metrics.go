@@ -15,17 +15,20 @@ import (
 type Metrics struct {
 	registry *prometheus.Registry
 
-	RequestsTotal   *prometheus.CounterVec
-	RequestDuration *prometheus.HistogramVec
+	RequestsTotal    *prometheus.CounterVec
+	RequestDuration  *prometheus.HistogramVec
 	TimeToFirstToken *prometheus.HistogramVec
-	TokensTotal     *prometheus.CounterVec
-	CostMicros      *prometheus.CounterVec
-	Fallbacks       *prometheus.CounterVec
-	CacheHits       prometheus.Counter
-	CacheMisses     prometheus.Counter
-	CacheLatency    *prometheus.HistogramVec
-	CacheSize       prometheus.Gauge
-	UpstreamErrors  *prometheus.CounterVec
+	TokensTotal      *prometheus.CounterVec
+	CostMicros       *prometheus.CounterVec
+	Fallbacks        *prometheus.CounterVec
+	CacheHits        prometheus.Counter
+	CacheMisses      prometheus.Counter
+	CacheLatency     *prometheus.HistogramVec
+	CacheSize        prometheus.Gauge
+	UpstreamErrors   *prometheus.CounterVec
+	// SurplusAllowListMisses counts surplus-untrusted responses Surplus
+	// reported serving from a provider outside the step's allow-list.
+	SurplusAllowListMisses *prometheus.CounterVec
 
 	// Token-saving analytics.
 	SlimBytesSaved  *prometheus.CounterVec // by rule
@@ -93,6 +96,10 @@ func New() *Metrics {
 			Name: "keirouter_upstream_errors_total",
 			Help: "Upstream errors, labeled by provider and error kind.",
 		}, []string{"provider", "kind"}),
+		SurplusAllowListMisses: factory.NewCounterVec(prometheus.CounterOpts{
+			Name: "keirouter_surplus_allow_list_misses_total",
+			Help: "surplus-untrusted responses served by a provider outside the step's allow-list, by model and provider.",
+		}, []string{"model", "provider"}),
 		SlimBytesSaved: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "keirouter_slim_bytes_saved_total",
 			Help: "Total bytes saved by RTK slimmer, labeled by rule.",
@@ -153,6 +160,12 @@ func (m *Metrics) RecordFallback(kind string) {
 // RecordUpstreamError counts an upstream error by provider and kind.
 func (m *Metrics) RecordUpstreamError(provider, kind string) {
 	m.UpstreamErrors.WithLabelValues(provider, kind).Inc()
+}
+
+// RecordSurplusAllowListMiss counts a surplus-untrusted response served by a
+// provider outside the step's allow-list.
+func (m *Metrics) RecordSurplusAllowListMiss(model, provider string) {
+	m.SurplusAllowListMisses.WithLabelValues(model, provider).Inc()
 }
 
 // RecordCache notes a cache hit or miss.
