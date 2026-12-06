@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agoLabel, detailState, fmtLatency, fmtPct, fmtPricePair, fmtTps } from "./modelDetail.ts";
+import { agoLabel, detailState, noOffersText, fmtLatency, fmtPct, fmtPricePair, fmtTps } from "./modelDetail.ts";
 import type { PublicModelDetail } from "./publicApi.ts";
 
 const base: PublicModelDetail = {
@@ -74,4 +74,9 @@ test("fmtPricePair shows input and output per 1M token", () => {
   assert.equal(fmtPricePair(0.0003, 0.015), "$0,0003 / $0,015");
   assert.equal(fmtPricePair(null, 0.015), "–");
   assert.equal(fmtPricePair(0.0003, null), "–");
+});
+
+test("noOffersText: neutral for an untrusted chain, trusted otherwise", () => {
+  assert.equal(noOffersText(base), "Belum ada penawaran trusted saat ini");
+  assert.equal(noOffersText({ ...base, offer_trust: "untrusted" }), "Belum ada penawaran saat ini");
 });
