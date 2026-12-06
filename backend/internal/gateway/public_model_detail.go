@@ -41,6 +41,9 @@ type modelDetail struct {
 	OfferCount         *int        `json:"offer_count"`
 	Requests24h        int64       `json:"requests_24h"`
 	Performance        *detailPerf `json:"performance"`
+	// OfferTrust is "untrusted" when the offers come from a surplus-untrusted
+	// slug; empty (omitted) for the trusted book.
+	OfferTrust string `json:"offer_trust,omitempty"`
 }
 
 type detailBest struct {
@@ -102,12 +105,17 @@ type detailInputs struct {
 	// Extra holds the chain's non-Surplus steps (static price, inferhub),
 	// already priced, one row per provider.
 	Extra []detailRoute
+	// Untrusted marks a popup priced from a surplus-untrusted book.
+	Untrusted bool
 }
 
 // buildModelDetail prices each eligible offer with the same rate function the
 // market sync uses, then shapes the public payload.
 func buildModelDetail(in detailInputs) modelDetail {
 	d := modelDetail{Model: in.Chain.Name, Requests24h: in.Requests}
+	if in.Untrusted {
+		d.OfferTrust = "untrusted"
+	}
 	if in.Official != nil {
 		d.OfficialInputPerM, d.OfficialOutputPerM = price(in.Official.InputPerM), price(in.Official.OutputPerM)
 	}
@@ -529,7 +537,7 @@ func (s *Server) publicModelDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	in := detailInputs{Chain: c, Settings: settings, Requests: reqs[c.ID]}
+	in := detailInputs{Chain: c, Settings: settings, Requests: reqs[c.ID], Untrusted: prefix == market.SurplusUntrustedPrefix}
 	if ref, ok := s.chainOfficialPrice(c); ok {
 		in.Official = &ref
 	}

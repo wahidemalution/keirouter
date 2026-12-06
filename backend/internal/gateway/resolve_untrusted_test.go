@@ -197,6 +197,8 @@ func TestModelDetailSurplusUntrustedListsUntrustedOffers(t *testing.T) {
 	require.EqualValues(t, 2, trusted["offer_count"])
 	_, untrusted := getDetail(t, gw.routes(), "?model=untrusted-model")
 	require.EqualValues(t, 2, untrusted["offer_count"], "inferhub and chutes only")
+	require.Equal(t, "untrusted", untrusted["offer_trust"])
+	require.NotContains(t, trusted, "offer_trust", "trusted popup payload unchanged")
 	require.NotNil(t, untrusted["best"])
 	require.True(t, publicRowsByName(t, gw)["untrusted-model"].HasDetail)
 
@@ -206,4 +208,43 @@ func TestModelDetailSurplusUntrustedListsUntrustedOffers(t *testing.T) {
 	_, prefix, _, _ = detailSurplusModel(store.Chain{MarketSlugs: []string{"surplus-untrusted:glm", "surplus-trusted:glm"}})
 	require.Equal(t, market.SurplusTrustedPrefix, prefix, "a trusted slug still leads the popup")
 	require.True(t, slices.Contains(surplusSlugs(store.Chain{MarketSlugs: []string{"surplus-untrusted:glm"}}), "surplus-untrusted:glm"))
+}
+
+// A snapshot older than twice the refresh interval may name sellers that have
+// since turned trusted, so only surplus-untrusted steps are dropped.
+func TestSurplusUntrustedStepDroppedOnStaleSnapshot(t *testing.T) {
+	cache := untrustedCache(t)
+	steps := []dispatch.Target{
+		{Provider: "p", Model: "glm", MarketSlug: "surplus-untrusted:glm"},
+		{Provider: "p", Model: "glm", MarketSlug: "surplus-trusted:glm"},
+	}
+	cache.SetRefreshInterval(time.Hour)
+	fresh := stampSurplusTrusted(steps, nil, cache, 0)
+	require.Len(t, fresh, 2)
+
+	cache.SetRefreshInterval(time.Millisecond)
+	time.Sleep(5 * time.Millisecond)
+	stale := stampSurplusTrusted(steps, nil, cache, 0)
+	require.Len(t, stale, 1)
+	require.Equal(t, "surplus-trusted:glm", stale[0].MarketSlug, "trusted step keeps its old behaviour")
+	require.Equal(t, "mixed,zai", stale[0].UpstreamProviders)
+}
+
+func TestAdminChainRejectsTwoCostFamiliesForOneModel(t *testing.T) {
+	s, db, cookie := newMarketPricingTestServer(t)
+	s.chains = db.Chains()
+	rec := marketRequest(t, s, cookie, http.MethodPost, "/api/chains",
+		`{"name":"dup","steps":[{"provider":"openai","model":"glm"}],"market_slugs":["surplus-trusted:glm","surplus-untrusted:glm"]}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "surplus-untrusted:glm")
+	rec = marketRequest(t, s, cookie, http.MethodPost, "/api/chains",
+		`{"name":"ok","steps":[{"provider":"openai","model":"glm"}],"market_slugs":["surplus-untrusted:glm"]}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var created struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	rec = marketRequest(t, s, cookie, http.MethodPatch, "/api/chains/"+created.ID,
+		`{"market_slugs":["surplus-untrusted:glm","surplus-fast:glm"]}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 }

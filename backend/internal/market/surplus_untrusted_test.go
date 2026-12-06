@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // mixedTrustBook: list $1/M in, $4/M out on every offer.
@@ -145,5 +146,47 @@ func TestBindUntrustedSurplus(t *testing.T) {
 		if strings.HasPrefix(b.Name, "surplus-untrusted") || (b.Provider == "" && (b.Name == "m1" || b.Name == "m2")) {
 			t.Fatalf("trusted binding %+v came from an untrusted slug", b)
 		}
+	}
+}
+
+func TestSnapshotUntrustedStale(t *testing.T) {
+	c := NewSnapshotCache()
+	if !c.UntrustedStale() {
+		t.Fatal("a never-filled snapshot must count as stale")
+	}
+	c.Replace(nil)
+	if c.UntrustedStale() {
+		t.Fatal("a fresh snapshot under the default interval is stale")
+	}
+	c.SetRefreshInterval(time.Millisecond)
+	time.Sleep(5 * time.Millisecond)
+	if !c.UntrustedStale() {
+		t.Fatal("snapshot older than twice the interval must be stale")
+	}
+	c.SetRefreshInterval(time.Hour)
+	if c.UntrustedStale() {
+		t.Fatal("snapshot younger than twice the interval is stale")
+	}
+}
+
+func TestValidateChainSlugsRejectsTwoCostFamiliesForOneModel(t *testing.T) {
+	err := ValidateChainSlugs([]string{"surplus-trusted:glm", "surplus:glm", "surplus-untrusted:glm"})
+	if err == nil || !strings.Contains(err.Error(), "surplus-trusted:glm") || !strings.Contains(err.Error(), "surplus-untrusted:glm") {
+		t.Fatalf("err = %v, want both slugs named", err)
+	}
+	if err := ValidateChainSlugs([]string{"surplus-fast:glm", "surplus-trusted:glm"}); err == nil {
+		t.Fatal("fast and trusted for one model accepted")
+	}
+	for _, ok := range [][]string{
+		{"surplus-trusted:glm", "surplus-untrusted:kimi", "surplus:glm", "cbcn/glm"},
+		{"surplus-untrusted:glm", "surplus-untrusted:glm"},
+		nil,
+	} {
+		if err := ValidateChainSlugs(ok); err != nil {
+			t.Errorf("%v rejected: %v", ok, err)
+		}
+	}
+	if err := ValidateChainSlugs([]string{"surplus-trusted@x:m"}); err == nil {
+		t.Error("per-slug rules no longer applied")
 	}
 }
