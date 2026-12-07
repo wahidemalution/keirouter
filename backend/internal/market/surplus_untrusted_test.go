@@ -190,3 +190,45 @@ func TestValidateChainSlugsRejectsTwoCostFamiliesForOneModel(t *testing.T) {
 		t.Error("per-slug rules no longer applied")
 	}
 }
+
+// unknownTrustBook builds a book where ghost sells one offer whose trust flag
+// is trustField (a missing key or null) and one explicit untrusted offer;
+// chutes sells only an explicit untrusted offer.
+func unknownTrustBook(trustField string) string {
+	return `{"offers":[
+ {"provider_id":"ghost","price_input_per_1m":50000,"price_output_per_1m":200000,"direct_input_per_1m":1000000,"direct_output_per_1m":4000000,"available":true,"healthy":true` + trustField + `},
+ {"provider_id":"ghost","price_input_per_1m":100000,"price_output_per_1m":400000,"direct_input_per_1m":1000000,"direct_output_per_1m":4000000,"available":true,"healthy":true,"trusted":false},
+ {"provider_id":"chutes","price_input_per_1m":500000,"price_output_per_1m":2000000,"direct_input_per_1m":1000000,"direct_output_per_1m":4000000,"available":true,"healthy":true,"trusted":false}
+]}`
+}
+
+// Regression (I-1): an offer whose trust flag is missing or null may be a
+// trusted seller, so the untrusted mode must neither quote it nor allow-list
+// its provider. Trusted-only still needs an explicit true; any-trust keeps
+// such an offer eligible, as it accepts both values.
+func TestUnknownTrustFlag(t *testing.T) {
+	for name, field := range map[string]string{"missing": "", "null": `,"trusted":null`} {
+		t.Run(name, func(t *testing.T) {
+			book := unknownTrustBook(field)
+			q, err := ParseSurplusTrustedBookFor(strings.NewReader(book), 3, 0, nil, "", UntrustedOnly)
+			if err != nil || !reflect.DeepEqual(q.Providers, []string{"chutes"}) || q.Eligible != 1 {
+				t.Fatalf("untrusted: allow-list %v eligible %d err %v, want [chutes] and 1 offer", q.Providers, q.Eligible, err)
+			}
+			if !approx(q.BestIn, 0.5) {
+				t.Fatalf("untrusted: best in %v, want the chutes ask 0.5", q.BestIn)
+			}
+			q, err = ParseSurplusTrustedBookFor(strings.NewReader(book), 3, 0, nil, "ghost", UntrustedOnly)
+			if err != nil || q.Found {
+				t.Fatalf("untrusted pinned ghost: %+v err %v, want none", q, err)
+			}
+			q, err = ParseSurplusTrustedBookFor(strings.NewReader(book), 3, 0, nil, "", TrustedOnly)
+			if err != nil || q.Found {
+				t.Fatalf("trusted-only: %+v err %v, want none", q, err)
+			}
+			q, err = ParseSurplusTrustedBookFor(strings.NewReader(book), 3, 0, nil, "ghost", AnyTrust)
+			if err != nil || !reflect.DeepEqual(q.Providers, []string{"ghost"}) || q.Eligible != 2 || !approx(q.BestIn, 0.05) {
+				t.Fatalf("any-trust ghost: %+v err %v, want both ghost offers, best 0.05", q, err)
+			}
+		})
+	}
+}

@@ -138,14 +138,16 @@ type trustedBookEnvelope struct {
 		ProviderID string `json:"provider_id"`
 		// Provider is a display label only; raw so a malformed one cannot fail
 		// the whole book that billing decodes.
-		Provider          json.RawMessage `json:"provider"`
-		Trusted           bool            `json:"trusted"`
-		Available         bool            `json:"available"`
-		Healthy           bool            `json:"healthy"`
-		PriceInputPer1M   *float64        `json:"price_input_per_1m"`
-		PriceOutputPer1M  *float64        `json:"price_output_per_1m"`
-		DirectInputPer1M  *float64        `json:"direct_input_per_1m"`
-		DirectOutputPer1M *float64        `json:"direct_output_per_1m"`
+		Provider json.RawMessage `json:"provider"`
+		// Trusted is nil when the book omits the flag or sends null: unknown
+		// trust, which only AnyTrust accepts.
+		Trusted           *bool    `json:"trusted"`
+		Available         bool     `json:"available"`
+		Healthy           bool     `json:"healthy"`
+		PriceInputPer1M   *float64 `json:"price_input_per_1m"`
+		PriceOutputPer1M  *float64 `json:"price_output_per_1m"`
+		DirectInputPer1M  *float64 `json:"direct_input_per_1m"`
+		DirectOutputPer1M *float64 `json:"direct_output_per_1m"`
 	} `json:"offers"`
 }
 
@@ -177,8 +179,9 @@ func eligibleTrustedOffers(r io.Reader, floorPct int, blocked []string, provider
 	skip := providerSet(blocked)
 	if mode == UntrustedOnly {
 		// Any trusted offer, even one unavailable now, rules its provider out.
+		// So does an offer of unknown trust, which may be a trusted seller.
 		for _, o := range body.Offers {
-			if o.Trusted && o.ProviderID != "" {
+			if (o.Trusted == nil || *o.Trusted) && o.ProviderID != "" {
 				skip[strings.ToLower(o.ProviderID)] = true
 			}
 		}
@@ -213,14 +216,14 @@ func eligibleTrustedOffers(r io.Reader, floorPct int, blocked []string, provider
 	return offers, nil
 }
 
-func (m TrustMode) admits(trusted bool) bool {
+func (m TrustMode) admits(trusted *bool) bool {
 	switch m {
 	case AnyTrust:
 		return true
 	case UntrustedOnly:
-		return !trusted
+		return trusted != nil && !*trusted
 	default:
-		return trusted
+		return trusted != nil && *trusted
 	}
 }
 
