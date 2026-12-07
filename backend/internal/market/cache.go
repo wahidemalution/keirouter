@@ -132,24 +132,26 @@ func (c *SnapshotCache) UntrustedStale() bool {
 const (
 	// MaxSurplusBooksPerSync bounds the distinct order books one sync fetches.
 	MaxSurplusBooksPerSync = 50
-	// SurplusBookFetchConcurrency is how many order books, and how many
-	// surplus-fast speed lookups, a sync fetches at once.
+	// SurplusBookFetchConcurrency is how many order books, surplus-fast speed
+	// lookups or safety-margin books a sync fetches at once.
 	SurplusBookFetchConcurrency = 8
 	// SurplusPerformanceTimeout is the client timeout of one speed lookup.
 	SurplusPerformanceTimeout = 15 * time.Second
-	// syncWaves is how many rounds of fetches the book phase, and the speed
-	// lookups for one fast binding per book, take at most.
+	// syncWaves is how many rounds of fetches each phase takes at most: the
+	// books, the speed lookups (fast bindings are deduplicated per model, so
+	// one per book) and the safety-margin books (also capped at
+	// MaxSurplusBooksPerSync).
 	syncWaves = (MaxSurplusBooksPerSync + SurplusBookFetchConcurrency - 1) / SurplusBookFetchConcurrency
-	// syncSlack covers the database reads, parsing and failover enrichment
-	// around the fetches.
+	// syncSlack covers the database reads and parsing around the fetches.
 	syncSlack = 15 * time.Second
 	// SyncDeadline bounds every network fetch of one market sync, from its
-	// first fetch through the failover enrichment (local chain-price writes
-	// after it are not cut). It is at least the worst successful
-	// sync: every book wave then every speed-lookup wave hitting its timeout
-	// (the feeds run alongside, under 15 s). A sync past it fails and the
-	// previous snapshot stays until it goes stale.
-	SyncDeadline = syncWaves*detailFetchTimeout + syncWaves*SurplusPerformanceTimeout + syncSlack
+	// first fetch through the safety-margin enrichment (local chain-price
+	// writes after it are not cut). It is at least the worst successful sync:
+	// every wave of books, then of speed lookups, then of safety-margin books
+	// hitting its timeout (the feeds run alongside, under 15 s). A sync whose
+	// fetch phase overruns it fails and the previous snapshot stays until it
+	// goes stale; a chain whose margin it cut keeps its stored price.
+	SyncDeadline = 2*syncWaves*detailFetchTimeout + syncWaves*SurplusPerformanceTimeout + syncSlack
 	// staleIntervalFloor keeps a short refresh interval from shrinking the
 	// threshold below the scheduler's own jitter.
 	staleIntervalFloor = 30 * time.Second

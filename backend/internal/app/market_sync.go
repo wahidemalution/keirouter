@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -297,9 +298,10 @@ func (a *App) fetchSurplusFast(ctx context.Context, bound []trustedBinding, book
 // enrichSurplusFailover stamps the next-best ask of each Surplus model actually
 // bound by a chain onto the snapshot model, so the safety margin can floor
 // against the fallback cost. It reads the books this sync already fetched and
-// downloads only the missing ones, at most maxSurplusBooksPerSync. It is only
-// called when the safety margin is enabled, and best-effort: a failed book
-// leaves the model's failover unknown (the floor then stays inert for it).
+// downloads only the missing ones, at most maxSurplusBooksPerSync,
+// market.SurplusBookFetchConcurrency at a time. It is only called when the
+// safety margin is enabled, and best-effort: a failed book leaves the model's
+// failover unknown (the floor then stays inert for it).
 func (a *App) enrichSurplusFailover(ctx context.Context, models []market.Model, slugs map[string]bool) []market.Model {
 	if len(slugs) == 0 {
 		return models
@@ -311,6 +313,12 @@ func (a *App) enrichSurplusFailover(ctx context.Context, models []market.Model, 
 	a.surplusBooksMu.Lock()
 	shared := a.surplusBooks
 	a.surplusBooksMu.Unlock()
+	type target struct {
+		idx  int
+		name string
+		book []byte
+	}
+	var targets []target
 	fetched, capped := 0, false
 	for slug := range slugs {
 		idx, ok := bySlug[slug]
@@ -328,21 +336,42 @@ func (a *App) enrichSurplusFailover(ctx context.Context, models []market.Model, 
 				continue
 			}
 			fetched++
-			var err error
-			if book, err = market.FetchSurplusBookRaw(ctx, a.surplusURL, name); err != nil {
-				a.log.Debug("surplus book fetch failed", "model", name, "err", err)
-				continue
-			}
 		}
-		_, _, nextIn, nextOut, found, err := market.ParseSurplusBook(bytes.NewReader(book))
+		targets = append(targets, target{idx: idx, name: name, book: book})
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, market.SurplusBookFetchConcurrency)
+	for i := range targets {
+		if targets[i].book != nil {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			book, err := market.FetchSurplusBookRaw(ctx, a.surplusURL, targets[i].name)
+			if err != nil {
+				a.log.Debug("surplus book fetch failed", "model", targets[i].name, "err", err)
+				return
+			}
+			targets[i].book = book
+		}()
+	}
+	wg.Wait()
+	for _, t := range targets {
+		if t.book == nil {
+			continue
+		}
+		_, _, nextIn, nextOut, found, err := market.ParseSurplusBook(bytes.NewReader(t.book))
 		if err != nil || !found {
 			if err != nil {
-				a.log.Debug("surplus book parse failed", "model", name, "err", err)
+				a.log.Debug("surplus book parse failed", "model", t.name, "err", err)
 			}
 			continue
 		}
-		models[idx].FailoverIn = nextIn
-		models[idx].FailoverOut = nextOut
+		models[t.idx].FailoverIn = nextIn
+		models[t.idx].FailoverOut = nextOut
 	}
 	return models
 }
@@ -392,6 +421,11 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 		return 0, err
 	}
 
+	// marginCut is set when the sync deadline (or shutdown) stopped the
+	// safety-margin book fetches. A chain relying on a surplus: model left
+	// without its failover ask then keeps its stored price: writing one
+	// without the margin could under-price it.
+	marginCut := false
 	if settings.SafetyMarginEnabled {
 		bound := make(map[string]bool)
 		for _, c := range chains {
@@ -400,12 +434,27 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 			}
 		}
 		models = a.enrichSurplusFailover(fetchCtx, models, bound)
+		marginCut = fetchCtx.Err() != nil
+	}
+	unmargined := map[string]bool{}
+	if marginCut {
+		for _, m := range models {
+			if strings.HasPrefix(m.Slug, market.SurplusPrefix) && (m.FailoverIn <= 0 || m.FailoverOut <= 0) {
+				unmargined[m.Slug] = true
+			}
+		}
 	}
 
 	changed := 0
 	failed := 0
+	kept := 0
 	for _, c := range chains {
 		if len(c.MarketSlugs) == 0 {
+			continue
+		}
+		if slices.ContainsFunc(c.MarketSlugs, func(s string) bool { return unmargined[s] }) {
+			a.log.Warn("market price kept: safety-margin book cut by the sync deadline", "chain", c.Name)
+			kept++
 			continue
 		}
 		rate, ok := market.ComputeChainRateWithSafety(c.MarketSlugs, models, market.EffectiveMarkup(c.MarkupPercent, settings.MarkupPercent), marketCacheReadMult, marketCacheWriteMult, settings.SafetyMarginEnabled, settings.SafetyMarginPercent)
@@ -425,6 +474,9 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 	}
 	if failed > 0 {
 		return changed, fmt.Errorf("%d chain price writes failed", failed)
+	}
+	if kept > 0 {
+		return changed, fmt.Errorf("%d chain prices kept: the sync deadline cut their safety-margin books", kept)
 	}
 	return changed, nil
 }
