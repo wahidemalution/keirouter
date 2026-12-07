@@ -36,8 +36,12 @@ func untrustedCache(t *testing.T) *market.SnapshotCache {
 	tr, err := market.ParseSurplusTrustedBookFor(strings.NewReader(untrustedBook), 3, 0, nil, "", market.TrustedOnly)
 	require.NoError(t, err)
 	cache := market.NewSnapshotCache()
-	cache.Replace([]market.Model{u.UntrustedModel("glm"), tr.Model("glm"), {Slug: "surplus:glm", MinAskIn: 0.05, MinAskOut: 0.2}})
+	cache.Replace(untrustedCacheModels(u, tr))
 	return cache
+}
+
+func untrustedCacheModels(u, tr market.TrustedQuote) []market.Model {
+	return []market.Model{u.UntrustedModel("glm"), tr.Model("glm"), {Slug: "surplus:glm", MinAskIn: 0.05, MinAskOut: 0.2}}
 }
 
 func TestResolveSurplusUntrustedStepCarriesUntrustedAllowList(t *testing.T) {
@@ -222,8 +226,12 @@ func TestSurplusUntrustedStepDroppedOnStaleSnapshot(t *testing.T) {
 	fresh := stampSurplusTrusted(steps, nil, cache, 0)
 	require.Len(t, fresh, 2)
 
-	cache.SetRefreshInterval(time.Millisecond)
-	time.Sleep(5 * time.Millisecond)
+	cache.SetRefreshInterval(time.Second)
+	cache.ReplaceAt(cache.Models([]string{"surplus-untrusted:glm", "surplus-trusted:glm", "surplus:glm"}), time.Now().Add(-50*time.Second))
+	slow := stampSurplusTrusted(steps, nil, cache, 0)
+	require.Len(t, slow, 2, "a slow sync under a 1s interval must not drop the untrusted step")
+
+	cache.ReplaceAt(cache.Models([]string{"surplus-untrusted:glm", "surplus-trusted:glm", "surplus:glm"}), time.Now().Add(-2*market.StaleThreshold(time.Second)))
 	stale := stampSurplusTrusted(steps, nil, cache, 0)
 	require.Len(t, stale, 1)
 	require.Equal(t, "surplus-trusted:glm", stale[0].MarketSlug, "trusted step keeps its old behaviour")

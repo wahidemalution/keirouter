@@ -159,9 +159,9 @@ func TestSnapshotUntrustedStale(t *testing.T) {
 		t.Fatal("a fresh snapshot under the default interval is stale")
 	}
 	c.SetRefreshInterval(time.Millisecond)
-	time.Sleep(5 * time.Millisecond)
+	c.ReplaceAt(nil, time.Now().Add(-10*time.Minute))
 	if !c.UntrustedStale() {
-		t.Fatal("snapshot older than twice the interval must be stale")
+		t.Fatal("snapshot older than twice the interval plus the sync allowance must be stale")
 	}
 	c.SetRefreshInterval(time.Hour)
 	if c.UntrustedStale() {
@@ -230,5 +230,64 @@ func TestUnknownTrustFlag(t *testing.T) {
 				t.Fatalf("any-trust ghost: %+v err %v, want both ghost offers, best 0.05", q, err)
 			}
 		})
+	}
+}
+
+// A sync that outlasts twice a short refresh interval must not mark the
+// snapshot stale: the allowance covers the slowest sync the timeouts permit.
+func TestUntrustedStaleAllowsSlowSync(t *testing.T) {
+	c := NewSnapshotCache()
+	c.SetRefreshInterval(time.Second)
+	c.Replace(nil)
+	time.Sleep(2100 * time.Millisecond)
+	if c.UntrustedStale() {
+		t.Fatal("a 2s-old snapshot under a 1s interval is stale; the sync allowance must cover it")
+	}
+}
+
+// Provider ids are trimmed before they are compared, so a trusted offer with
+// a padded id still rules its provider out of the untrusted allow-list.
+func TestUntrustedAllowListTrimsProviderIDs(t *testing.T) {
+	book := `{"offers":[
+ {"provider_id":"Mixed ","price_input_per_1m":700000,"price_output_per_1m":2800000,"available":false,"healthy":true,"trusted":true},
+ {"provider_id":"mixed","price_input_per_1m":60000,"price_output_per_1m":240000,"available":true,"healthy":true,"trusted":false},
+ {"provider_id":" chutes ","price_input_per_1m":500000,"price_output_per_1m":2000000,"available":true,"healthy":true,"trusted":false},
+ {"provider_id":"  ","price_input_per_1m":10000,"price_output_per_1m":40000,"available":true,"healthy":true,"trusted":false}
+]}`
+	q, err := ParseSurplusTrustedBookFor(strings.NewReader(book), 3, 0, nil, "", UntrustedOnly)
+	if err != nil || !reflect.DeepEqual(q.Providers, []string{"chutes"}) || q.Eligible != 1 {
+		t.Fatalf("allow-list %v eligible %d err %v, want [chutes] and 1 offer", q.Providers, q.Eligible, err)
+	}
+	q, _ = ParseSurplusTrustedBookFor(strings.NewReader(book), 3, 0, []string{"chutes"}, "", UntrustedOnly)
+	if q.Found {
+		t.Fatalf("blocked padded id still quoted: %+v", q)
+	}
+}
+
+// Staleness runs from the start of the sync that built the snapshot: a slow
+// sync installed just now is fresh, a sync that began long ago is not.
+func TestUntrustedStaleFromSyncStart(t *testing.T) {
+	c := NewSnapshotCache()
+	c.SetRefreshInterval(time.Second)
+	c.ReplaceAt(nil, time.Now().Add(-50*time.Second))
+	if c.UntrustedStale() {
+		t.Fatal("a sync that took 50s must not leave a stale snapshot")
+	}
+	c.ReplaceAt(nil, time.Now().Add(-5*time.Minute))
+	if !c.UntrustedStale() {
+		t.Fatal("a snapshot from a sync begun 5 minutes ago must be stale under a 1s interval")
+	}
+	c.SetRefreshInterval(time.Hour)
+	if c.UntrustedStale() {
+		t.Fatal("5 minutes is within twice a 1h interval")
+	}
+	c.SetRefreshInterval(30 * time.Second)
+	c.ReplaceAt(nil, time.Now().Add(-90*time.Second))
+	if c.UntrustedStale() {
+		t.Fatal("90s is within twice 30s plus the sync allowance")
+	}
+	c.ReplaceAt(nil, time.Now().Add(-5*time.Minute))
+	if !c.UntrustedStale() {
+		t.Fatal("5 minutes exceeds twice 30s plus the sync allowance")
 	}
 }

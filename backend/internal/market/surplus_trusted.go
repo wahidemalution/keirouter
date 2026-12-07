@@ -181,16 +181,18 @@ func eligibleTrustedOffers(r io.Reader, floorPct int, blocked []string, provider
 		// Any trusted offer, even one unavailable now, rules its provider out.
 		// So does an offer of unknown trust, which may be a trusted seller.
 		for _, o := range body.Offers {
-			if (o.Trusted == nil || *o.Trusted) && o.ProviderID != "" {
-				skip[strings.ToLower(o.ProviderID)] = true
+			if id := strings.TrimSpace(o.ProviderID); (o.Trusted == nil || *o.Trusted) && id != "" {
+				skip[strings.ToLower(id)] = true
 			}
 		}
 	}
 	for _, o := range body.Offers {
+		// Trimmed so a padded id matches its trusted offers and blocked entry.
+		o.ProviderID = strings.TrimSpace(o.ProviderID)
 		if !mode.admits(o.Trusted) || !o.Available || !o.Healthy || o.ProviderID == "" || skip[strings.ToLower(o.ProviderID)] {
 			continue
 		}
-		if provider != "" && !strings.EqualFold(o.ProviderID, provider) {
+		if provider != "" && !strings.EqualFold(o.ProviderID, strings.TrimSpace(provider)) {
 			continue
 		}
 		if o.PriceInputPer1M == nil || o.PriceOutputPer1M == nil {

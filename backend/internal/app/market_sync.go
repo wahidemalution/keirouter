@@ -17,7 +17,7 @@ const (
 	marketCacheWriteMult = market.CacheWriteMult
 	// maxSurplusBooksPerSync bounds the distinct order books one sync fetches,
 	// so a large slug set cannot fan out unboundedly.
-	maxSurplusBooksPerSync = 50
+	maxSurplusBooksPerSync = market.MaxSurplusBooksPerSync
 )
 
 // MarketCache exposes the live market snapshot for routing decisions.
@@ -147,7 +147,7 @@ func (a *App) fetchSurplusBooks(ctx context.Context, models []string) map[string
 	}
 	bodies := make([][]byte, len(distinct))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
+	sem := make(chan struct{}, market.SurplusBookFetchConcurrency)
 	for i, name := range distinct {
 		wg.Add(1)
 		go func() {
@@ -348,11 +348,12 @@ func (a *App) enrichSurplusFailover(ctx context.Context, models []market.Model, 
 // absent from the snapshot keep their existing price. Returns the number of
 // chains whose price changed and a non-nil error when any write failed.
 func (a *App) syncChainMarketPrices(ctx context.Context) (int, error) {
+	start := time.Now()
 	models, err := a.fetchMergedModels(ctx)
 	if err != nil {
 		return 0, err
 	}
-	a.marketCache.Replace(models)
+	a.marketCache.ReplaceAt(models, start)
 	settings := market.LoadSettings(ctx, a.db.Settings().Get)
 	return a.syncChainMarketPricesWithModels(ctx, models, settings)
 }
@@ -427,7 +428,7 @@ func (a *App) runMarketSync(ctx context.Context) {
 				a.log.Debug("market fetch failed", "err", err)
 				continue
 			}
-			a.marketCache.Replace(models)
+			a.marketCache.ReplaceAt(models, lastRun)
 			if !settings.AutoRefresh {
 				continue
 			}

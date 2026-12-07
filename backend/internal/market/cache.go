@@ -18,6 +18,8 @@ type SnapshotCache struct {
 	// refresh is the configured market refresh interval; zero means the
 	// default from DefaultSettings.
 	refresh time.Duration
+	// dataAt is when the fetch behind the current snapshot started.
+	dataAt time.Time
 }
 
 func NewSnapshotCache() *SnapshotCache {
@@ -40,8 +42,16 @@ func (c *SnapshotCache) Skips() *SlugSkips {
 	return c.skips
 }
 
-// Replace installs a new snapshot and clears the out-of-stock slug list.
+// Replace installs a new snapshot and clears the out-of-stock slug list. Its
+// data counts as fetched now; a sync passes its start time to ReplaceAt.
 func (c *SnapshotCache) Replace(models []Model) {
+	c.ReplaceAt(models, time.Now())
+}
+
+// ReplaceAt is Replace for a snapshot whose fetch started at at.
+// UntrustedStale measures from at, so a slow sync's data does not look
+// fresher than it is.
+func (c *SnapshotCache) ReplaceAt(models []Model, at time.Time) {
 	next := make(map[string]Model, len(models))
 	for _, m := range models {
 		next[m.Slug] = m
@@ -49,6 +59,7 @@ func (c *SnapshotCache) Replace(models []Model) {
 	c.mu.Lock()
 	c.bySlug = next
 	c.fetched = time.Now()
+	c.dataAt = at
 	c.mu.Unlock()
 	c.skips.Reset()
 }
@@ -93,20 +104,46 @@ func (c *SnapshotCache) SetRefreshInterval(d time.Duration) {
 }
 
 // UntrustedStale reports whether the snapshot is too old to route a
-// surplus-untrusted step: older than twice the refresh interval, or never
-// filled. A seller can turn trusted between refreshes, and an old untrusted
-// allow-list would then still name it.
+// surplus-untrusted step: its fetch started more than StaleThreshold ago, or
+// it was never filled. A seller can turn trusted between refreshes, and an
+// old untrusted allow-list would then still name it.
 func (c *SnapshotCache) UntrustedStale() bool {
 	if c == nil {
 		return true
 	}
 	c.mu.RLock()
-	refresh := c.refresh
+	refresh, at := c.refresh, c.dataAt
 	c.mu.RUnlock()
+	if at.IsZero() {
+		return true
+	}
 	if refresh <= 0 {
 		refresh = time.Duration(DefaultSettings().RefreshIntervalSeconds) * time.Second
 	}
-	return c.Age() > 2*refresh
+	return time.Since(at) > StaleThreshold(refresh)
+}
+
+const (
+	// MaxSurplusBooksPerSync bounds the distinct order books one sync fetches.
+	MaxSurplusBooksPerSync = 50
+	// SurplusBookFetchConcurrency is how many order books a sync fetches at once.
+	SurplusBookFetchConcurrency = 8
+	// syncAllowance is the longest the order-book phase of a sync can take:
+	// every wave of fetches hitting its timeout.
+	syncAllowance = (MaxSurplusBooksPerSync + SurplusBookFetchConcurrency - 1) / SurplusBookFetchConcurrency * detailFetchTimeout
+	// staleIntervalFloor keeps a short refresh interval from shrinking the
+	// threshold below two slow syncs back to back.
+	staleIntervalFloor = 30 * time.Second
+)
+
+// StaleThreshold is the snapshot age, counted from the start of its fetch,
+// past which UntrustedStale reports true: twice the refresh interval (at
+// least staleIntervalFloor) plus syncAllowance. Syncs run back to back, so
+// just before a new snapshot lands its predecessor's data is one interval (or
+// one sync, if longer) plus one sync old; with syncs bounded by syncAllowance
+// this stays under the threshold, while a run of failed syncs still trips it.
+func StaleThreshold(refresh time.Duration) time.Duration {
+	return 2*max(refresh, staleIntervalFloor) + syncAllowance
 }
 
 // Lookup returns the full snapshot model for slug, including source-specific
