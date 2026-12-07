@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -421,14 +422,13 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 		return 0, err
 	}
 
-	// A chain relying on a surplus: model left without its failover ask has
-	// an incomplete margin: its book failed, was capped, or the sync deadline
-	// (or shutdown) cut it. Such a chain is only ever raised: each rate is
-	// the higher of its stored value and the fresh one, so a cut neither
-	// writes a price without the margin below the stored one nor leaves the
-	// row under a rising market.
-	marginCut := false
-	unmargined := map[string]bool{}
+	// A bound surplus: model left without its failover ask (its book failed,
+	// was capped, or the sync deadline or shutdown cut it) is floored from a
+	// stand-in: its own live ask, so the floor is ask × (1 + safety%). That
+	// never goes below the fresh price without the margin, follows the market
+	// both ways and needs no stored state. It may sit below the real failover
+	// ask, so the sync reports it as a warning.
+	var standIn []string
 	if settings.SafetyMarginEnabled {
 		bound := make(map[string]bool)
 		for _, c := range chains {
@@ -437,17 +437,26 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 			}
 		}
 		models = a.enrichSurplusFailover(fetchCtx, models, bound)
-		marginCut = fetchCtx.Err() != nil
-		for _, m := range models {
-			if bound[m.Slug] && strings.HasPrefix(m.Slug, market.SurplusPrefix) && (m.FailoverIn <= 0 || m.FailoverOut <= 0) {
-				unmargined[m.Slug] = true
+		for i, m := range models {
+			if !bound[m.Slug] || !strings.HasPrefix(m.Slug, market.SurplusPrefix) || (m.FailoverIn > 0 && m.FailoverOut > 0) {
+				continue
+			}
+			standIn = append(standIn, m.Slug)
+			if m.FailoverIn <= 0 {
+				models[i].FailoverIn = m.MinAskIn
+			}
+			if m.FailoverOut <= 0 {
+				models[i].FailoverOut = m.MinAskOut
 			}
 		}
+	}
+	if len(standIn) > 0 {
+		slices.Sort(standIn)
+		a.log.Warn("safety margin priced from a stand-in: failover ask missing", "slugs", standIn, "deadline_cut", fetchCtx.Err() != nil)
 	}
 
 	changed := 0
 	failed := 0
-	raiseOnly := 0
 	for _, c := range chains {
 		if len(c.MarketSlugs) == 0 {
 			continue
@@ -455,14 +464,6 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 		rate, ok := market.ComputeChainRateWithSafety(c.MarketSlugs, models, market.EffectiveMarkup(c.MarkupPercent, settings.MarkupPercent), marketCacheReadMult, marketCacheWriteMult, settings.SafetyMarginEnabled, settings.SafetyMarginPercent)
 		if !ok {
 			continue
-		}
-		if slices.ContainsFunc(c.MarketSlugs, func(s string) bool { return unmargined[s] }) {
-			raiseOnly++
-			a.log.Debug("market price raise-only: safety margin incomplete", "chain", c.Name, "deadline_cut", marginCut)
-			rate.InputPerM = max(rate.InputPerM, c.InputPerM)
-			rate.OutputPerM = max(rate.OutputPerM, c.OutputPerM)
-			rate.CacheWritePerM = max(rate.CacheWritePerM, c.CacheWritePerM)
-			rate.CachedInputPerM = max(rate.CachedInputPerM, c.CacheReadPerM)
 		}
 		if c.InputPerM == rate.InputPerM && c.OutputPerM == rate.OutputPerM &&
 			c.CacheWritePerM == rate.CacheWritePerM && c.CacheReadPerM == rate.CachedInputPerM {
@@ -478,10 +479,32 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 	if failed > 0 {
 		return changed, fmt.Errorf("%d chain price writes failed", failed)
 	}
-	if marginCut && raiseOnly > 0 {
-		return changed, fmt.Errorf("%d chain prices raise-only: the sync deadline cut their safety-margin books", raiseOnly)
+	if len(standIn) > 0 {
+		cause := "order book failed or capped"
+		if fetchCtx.Err() != nil {
+			cause = "the sync deadline cut the order books"
+		}
+		return changed, &market.SyncWarning{Msg: fmt.Sprintf("safety margin priced from the live ask (%s): %s", cause, strings.Join(standIn, ", "))}
 	}
 	return changed, nil
+}
+
+// recordSyncResult stores a scheduled sync's outcome in s. A
+// market.SyncWarning counts as a completed sync whose message stays visible
+// in LastFetchError; any other error leaves LastFetchedAt and the count as
+// they were.
+func recordSyncResult(s *market.Settings, n int, err error) {
+	var warn *market.SyncWarning
+	if err != nil && !errors.As(err, &warn) {
+		s.LastFetchError = err.Error()
+		return
+	}
+	s.LastFetchedAt = time.Now().UTC().Format(time.RFC3339)
+	s.LastFetchError = ""
+	if warn != nil {
+		s.LastFetchError = warn.Error()
+	}
+	s.LastSyncedCount = n
 }
 
 // runMarketSync polls the market feed on the configured interval. The live
@@ -518,15 +541,10 @@ func (a *App) runMarketSync(ctx context.Context) {
 			n, err := a.syncChainMarketPricesWithModels(sctx, models, settings)
 			cancel()
 			if err != nil {
-				settings.LastFetchError = err.Error()
-				_ = market.SaveSettings(ctx, a.db.Settings().Set, settings)
-				a.log.Debug("market sync failed", "err", err)
-			} else {
-				settings.LastFetchedAt = time.Now().UTC().Format(time.RFC3339)
-				settings.LastFetchError = ""
-				settings.LastSyncedCount = n
-				_ = market.SaveSettings(ctx, a.db.Settings().Set, settings)
+				a.log.Debug("market sync", "err", err)
 			}
+			recordSyncResult(&settings, n, err)
+			_ = market.SaveSettings(ctx, a.db.Settings().Set, settings)
 		}
 	}
 }

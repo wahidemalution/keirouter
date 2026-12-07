@@ -542,6 +542,7 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, version str
 		Refresher:              tokenRefresher,
 		ReloadPricing:          reloadPricing,
 		SyncMarketPrices:       app.syncChainMarketPrices,
+		CatalogPriced:          catalogPricedBy(mtr),
 		MarketCache:            app.MarketCache(),
 		References:             references,
 		CNYRates:               cnyRates,
@@ -1158,6 +1159,15 @@ func loadCustomProviders(ctx context.Context, db *store.DB, log *slog.Logger) {
 }
 
 // buildPricing projects the connector catalog into a meter pricing table.
+// catalogPricedBy reports whether m's catalog prices a provider/model, the
+// same lookup the meter bills a chain-row step from when the row has no price.
+func catalogPricedBy(m *meter.Meter) func(provider, model string) bool {
+	return func(provider, model string) bool {
+		st := m.ResolvePrice(provider, model).Status
+		return st != "missing" && st != "none"
+	}
+}
+
 func buildPricing() map[string]meter.Price {
 
 	specs := connectors.Catalog()

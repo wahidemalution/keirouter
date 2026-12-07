@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -101,9 +102,9 @@ func TestMarketSyncOverrunKeepsOldSnapshot(t *testing.T) {
 	}
 }
 
-// marginSyncApp prices chain "m" from surplus:glm with the safety margin on.
+// marginSyncApp prices chain "m" from surplus:glm with a 20% safety margin.
 // The best-ask list answers at once (1/2 per M, so 1.1/2.2 after the 10%
-// markup); the order book the margin needs takes bookDelay, or answers 502
+// markup, 1.2/2.4 as the stand-in floor ask × 1.2); the order book the margin needs takes bookDelay, or answers 502
 // when bookFails. The chain row starts at stored/stored.
 func marginSyncApp(t *testing.T, bookDelay time.Duration, bookFails bool, stored float64) (*App, *store.DB) {
 	t.Helper()
@@ -141,7 +142,7 @@ func marginSyncApp(t *testing.T, bookDelay time.Duration, bookFails bool, stored
 		t.Fatal(err)
 	}
 	if err := market.SaveSettings(ctx, db.Settings().Set, market.Settings{
-		RefreshIntervalSeconds: 2, MarkupPercent: 10, SafetyMarginEnabled: true, SafetyMarginPercent: 10,
+		RefreshIntervalSeconds: 2, MarkupPercent: 10, SafetyMarginEnabled: true, SafetyMarginPercent: 20,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func chainPriceOf(t *testing.T, db *store.DB) (float64, float64) {
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
 // With time to fetch the book, the price is floored at the failover ask
-// plus the safety margin: max(1×1.1, 2×1.1) in, max(2×1.1, 4×1.1) out, even
+// plus the safety margin: max(1×1.1, 2×1.2) in, max(2×1.1, 4×1.2) out, even
 // below the stored price.
 func TestMarketSyncAppliesSafetyMargin(t *testing.T) {
 	withSyncDeadline(t, 5*time.Second)
@@ -170,50 +171,68 @@ func TestMarketSyncAppliesSafetyMargin(t *testing.T) {
 	if _, err := a.syncChainMarketPrices(context.Background()); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
-	if in, out := chainPriceOf(t, db); !near(in, 2.2) || !near(out, 4.4) {
-		t.Fatalf("price = (%v,%v), want the margined (2.2,4.4)", in, out)
+	if in, out := chainPriceOf(t, db); !near(in, 2.4) || !near(out, 4.8) {
+		t.Fatalf("price = (%v,%v), want the margined (2.4,4.8)", in, out)
 	}
 }
 
-// When the sync deadline cuts the margin's book fetch, the chain never goes
-// below its stored price (falling market) and the sync reports it.
-func TestMarketSyncKeepsPriceWhenMarginCutByDeadline(t *testing.T) {
+// requireSyncWarning asserts err is a market.SyncWarning naming the slug.
+func requireSyncWarning(t *testing.T, err error) {
+	t.Helper()
+	var w *market.SyncWarning
+	if !errors.As(err, &w) || !strings.Contains(w.Error(), "surplus:glm") {
+		t.Fatalf("err = %v, want a SyncWarning naming surplus:glm", err)
+	}
+}
+
+// When the margin's failover ask is missing (the deadline cut its book, or
+// the book fails), the stand-in floor is the live ask × (1 + safety%): never
+// below the fresh price without the margin, and following the market down
+// as well as up. The sync reports it as a warning.
+func TestMarketSyncStandInMarginWhenCutByDeadline(t *testing.T) {
 	withSyncDeadline(t, 300*time.Millisecond)
-	a, db := marginSyncApp(t, 2*time.Second, false, 9)
-	if _, err := a.syncChainMarketPrices(context.Background()); err == nil {
-		t.Fatal("a sync that could not apply the margin must report it")
-	}
-	if in, out := chainPriceOf(t, db); in != 9 || out != 9 {
-		t.Fatalf("price = (%v,%v), want the stored (9,9) kept", in, out)
-	}
-	if _, ok := a.MarketCache().Rate("surplus:glm"); !ok {
-		t.Fatal("the snapshot itself was fetched in time and must be installed")
-	}
-}
-
-// A rising market during a margin cut still raises the row to the fresh
-// price without the margin, never leaving it at the stale lower one.
-func TestMarketSyncRaisesPriceWhenMarginCutInRisingMarket(t *testing.T) {
-	withSyncDeadline(t, 300*time.Millisecond)
-	a, db := marginSyncApp(t, 2*time.Second, false, 0.5)
-	_, _ = a.syncChainMarketPrices(context.Background())
-	if in, out := chainPriceOf(t, db); !near(in, 1.1) || !near(out, 2.2) {
-		t.Fatalf("price = (%v,%v), want the fresh unmargined (1.1,2.2)", in, out)
+	for _, stored := range []float64{9, 0.5} {
+		a, db := marginSyncApp(t, 2*time.Second, false, stored)
+		_, err := a.syncChainMarketPrices(context.Background())
+		requireSyncWarning(t, err)
+		if in, out := chainPriceOf(t, db); !near(in, 1.2) || !near(out, 2.4) {
+			t.Fatalf("stored %v: price = (%v,%v), want the stand-in (1.2,2.4)", stored, in, out)
+		}
+		if _, ok := a.MarketCache().Rate("surplus:glm"); !ok {
+			t.Fatal("the snapshot itself was fetched in time and must be installed")
+		}
 	}
 }
 
-// A margin book that fails outright (502) follows the same rule: never
-// below the stored price, never below the fresh one.
-func TestMarketSyncMarginBookFailureRaisesOnly(t *testing.T) {
+// A book that always fails while the market falls must not lock the price:
+// each sync writes the stand-in from the live ask.
+func TestMarketSyncStandInMarginOnPersistentBookFailure(t *testing.T) {
 	withSyncDeadline(t, 5*time.Second)
 	a, db := marginSyncApp(t, 0, true, 9)
-	_, _ = a.syncChainMarketPrices(context.Background())
-	if in, out := chainPriceOf(t, db); in != 9 || out != 9 {
-		t.Fatalf("falling: price = (%v,%v), want the stored (9,9)", in, out)
+	for range 2 {
+		_, err := a.syncChainMarketPrices(context.Background())
+		requireSyncWarning(t, err)
+		if in, out := chainPriceOf(t, db); !near(in, 1.2) || !near(out, 2.4) {
+			t.Fatalf("price = (%v,%v), want the stand-in (1.2,2.4)", in, out)
+		}
 	}
-	a, db = marginSyncApp(t, 0, true, 0.5)
-	_, _ = a.syncChainMarketPrices(context.Background())
-	if in, out := chainPriceOf(t, db); !near(in, 1.1) || !near(out, 2.2) {
-		t.Fatalf("rising: price = (%v,%v), want (1.1,2.2)", in, out)
+}
+
+// The scheduled sync records a warning in LastFetchError while still
+// counting the sync as done; a real failure leaves LastFetchedAt alone.
+func TestRecordSyncResult(t *testing.T) {
+	var s market.Settings
+	recordSyncResult(&s, 3, &market.SyncWarning{Msg: "stand-in margin: surplus:glm"})
+	if s.LastFetchedAt == "" || s.LastSyncedCount != 3 || !strings.Contains(s.LastFetchError, "surplus:glm") {
+		t.Fatalf("warning: %+v", s)
+	}
+	recordSyncResult(&s, 5, nil)
+	if s.LastFetchError != "" || s.LastSyncedCount != 5 {
+		t.Fatalf("success: %+v", s)
+	}
+	at := s.LastFetchedAt
+	recordSyncResult(&s, 0, errors.New("2 chain price writes failed"))
+	if s.LastFetchError == "" || s.LastFetchedAt != at || s.LastSyncedCount != 5 {
+		t.Fatalf("failure: %+v", s)
 	}
 }

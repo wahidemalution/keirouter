@@ -77,7 +77,7 @@ func (s *Server) resolveTargets(ctx context.Context, tenantID, model string) (re
 	if s.settings != nil {
 		markup = market.LoadSettings(ctx, s.settings.Get).MarkupPercent
 	}
-	res, err := resolveTargetsWith(ctx, s.chains, s.aliases, s.latencyReader(), s.marketCache, markup, tenantID, model)
+	res, err := resolveTargetsWith(withCatalogPriced(ctx, s.unpricedGuard(ctx)), s.chains, s.aliases, s.latencyReader(), s.marketCache, markup, tenantID, model)
 	if err != nil {
 		return res, err
 	}
@@ -205,7 +205,7 @@ func chainResultWith(ctx context.Context, chains ChainSource, latency LatencyRea
 			steps = priceStaticSteps(steps, markupPercent)
 			steps = priceImageSteps(steps, markupPercent)
 			steps = stampSurplusTrusted(steps, c.MarketSlugs, cache, markupPercent)
-			steps = dropUnpricedChainSteps(steps, c, cache)
+			steps = dropUnpricedChainSteps(steps, c, cache, catalogPricedFrom(ctx))
 			if len(steps) == 0 && !useFallback {
 				if hasFallback {
 					return resolveResult{}, errSoldOutFallbackOff(name)
@@ -537,19 +537,54 @@ func stampSurplusTrustedWith(steps []dispatch.Target, chainSlugs []string, cache
 	return out
 }
 
+// catalogPricedKey carries, on a resolution context, the check that the
+// meter's catalog can price a provider/model (see Server.unpricedGuard).
+type catalogPricedKey struct{}
+
+// withCatalogPriced returns ctx carrying fn for dropUnpricedChainSteps; a nil
+// fn leaves ctx unchanged, so nothing is dropped.
+func withCatalogPriced(ctx context.Context, fn func(provider, model string) bool) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, catalogPricedKey{}, fn)
+}
+
+func catalogPricedFrom(ctx context.Context) func(provider, model string) bool {
+	fn, _ := ctx.Value(catalogPricedKey{}).(func(provider, model string) bool)
+	return fn
+}
+
+// unpricedGuard returns the catalog check routing applies to the request in
+// ctx, or nil to drop nothing. Token-package keys debit token usage rather
+// than the chain price, so a missing price never makes their route
+// unbillable; if their state cannot be read the guard stays on.
+func (s *Server) unpricedGuard(ctx context.Context) func(provider, model string) bool {
+	if s.catalogPriced == nil {
+		return nil
+	}
+	if key, ok := authedKey(ctx); ok && s.db != nil {
+		if st, err := s.tokenKeyState(ctx, key); err == nil && st.isToken {
+			return nil
+		}
+	}
+	return s.catalogPriced
+}
+
 // dropUnpricedChainSteps drops the steps of a market-priced chain that would
-// bill from a chain row the market sync never priced (0/0, e.g. its first
-// sync failed): slugless, non-static, non-image steps. The meter would bill
-// them from the catalog, which may not know the model and bill nothing.
-// Chains without market slugs keep their catalog billing, and a nil cache
-// (no market wired) leaves the steps unchanged.
-func dropUnpricedChainSteps(steps []dispatch.Target, c store.Chain, cache *market.SnapshotCache) []dispatch.Target {
-	if cache == nil || len(c.MarketSlugs) == 0 || c.InputPerM > 0 || c.OutputPerM > 0 {
+// bill nothing: slugless, non-static, non-image steps of a chain whose row
+// the market sync never priced (0/0, e.g. its first sync failed), for a
+// model the meter's catalog cannot price either (catalogPriced false). The
+// meter would bill such a step from the catalog and, with no entry, charge
+// nothing. A nil catalogPriced, a nil cache (no market wired) or a chain
+// without market slugs leaves the steps unchanged.
+func dropUnpricedChainSteps(steps []dispatch.Target, c store.Chain, cache *market.SnapshotCache, catalogPriced func(provider, model string) bool) []dispatch.Target {
+	if catalogPriced == nil || cache == nil || len(c.MarketSlugs) == 0 || c.InputPerM > 0 || c.OutputPerM > 0 {
 		return steps
 	}
 	out := steps[:0:0]
 	for _, t := range steps {
-		if t.MarketSlug == "" && !isStaticStep(t) && !isImageStep(t) {
+		if t.MarketSlug == "" && !isStaticStep(t) && !isImageStep(t) && !catalogPriced(t.Provider, t.Model) {
 			continue
 		}
 		out = append(out, t)

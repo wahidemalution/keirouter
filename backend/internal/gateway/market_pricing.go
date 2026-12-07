@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"math"
 	"net/http"
 	"time"
@@ -105,9 +106,12 @@ func (s *Server) adminRefreshMarketPrices(w http.ResponseWriter, r *http.Request
 	}
 	current := market.LoadSettings(r.Context(), s.settings.Get)
 	synced := 0
+	// A SyncWarning means the prices were written; it stays visible in
+	// LastFetchError and the response.
+	var warn *market.SyncWarning
 	if s.syncMarketPrices != nil {
 		n, err := s.syncMarketPrices(r.Context())
-		if err != nil {
+		if err != nil && !errors.As(err, &warn) {
 			current.LastFetchError = err.Error()
 			_ = market.SaveSettings(r.Context(), s.settings.Set, current)
 			writeError(w, http.StatusBadGateway, err.Error())
@@ -117,7 +121,10 @@ func (s *Server) adminRefreshMarketPrices(w http.ResponseWriter, r *http.Request
 	}
 	current.LastFetchedAt = time.Now().UTC().Format(time.RFC3339)
 	current.LastFetchError = ""
+	if warn != nil {
+		current.LastFetchError = warn.Error()
+	}
 	current.LastSyncedCount = synced
 	_ = market.SaveSettings(r.Context(), s.settings.Set, current)
-	writeJSON(w, http.StatusOK, map[string]any{"synced": synced, "last_fetched_at": current.LastFetchedAt})
+	writeJSON(w, http.StatusOK, map[string]any{"synced": synced, "last_fetched_at": current.LastFetchedAt, "warning": current.LastFetchError})
 }

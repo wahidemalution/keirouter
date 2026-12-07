@@ -109,6 +109,7 @@ type Server struct {
 	refresher        dispatch.TokenRefresher
 	reloadPricing    func(context.Context) error
 	syncMarketPrices func(context.Context) (int, error)
+	catalogPriced    func(provider, model string) bool
 	marketCache      *market.SnapshotCache
 	references       *market.ReferenceCache
 	// cnyRates fetches a CNY provider's rate when the operator saves it.
@@ -211,6 +212,7 @@ type Deps struct {
 	Refresher            dispatch.TokenRefresher
 	ReloadPricing        func(context.Context) error
 	SyncMarketPrices     func(context.Context) (int, error)
+	CatalogPriced        func(provider, model string) bool // meter catalog check for dropUnpricedChainSteps; nil disables it
 	MarketCache          *market.SnapshotCache
 	References           *market.ReferenceCache // models.dev official prices and context windows
 	CNYRates             *cnyrate.Refresher
@@ -293,6 +295,7 @@ func New(d Deps) *Server {
 		refresher:           d.Refresher,
 		reloadPricing:       d.ReloadPricing,
 		syncMarketPrices:    d.SyncMarketPrices,
+		catalogPriced:       d.CatalogPriced,
 		marketCache:         d.MarketCache,
 		references:          d.References,
 		cnyRates:            d.CNYRates,

@@ -208,6 +208,7 @@ func (s *Server) stepCustomerQuote(c store.Chain, t dispatch.Target, markup floa
 	steps = priceMarketSteps(steps, s.marketCache, markup)
 	steps = priceStaticSteps(steps, markup)
 	steps = stampSurplusTrustedWith(steps, c.MarketSlugs, s.marketCache, markup, peekFastProviders)
+	steps = dropUnpricedChainSteps(steps, c, s.marketCache, s.catalogPriced)
 	if len(steps) == 0 {
 		return stepQuote{}
 	}
