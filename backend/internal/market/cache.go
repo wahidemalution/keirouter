@@ -48,9 +48,8 @@ func (c *SnapshotCache) Replace(models []Model) {
 	c.ReplaceAt(models, time.Now())
 }
 
-// ReplaceAt is Replace for a snapshot whose fetch started at at.
-// UntrustedStale measures from at, so a slow sync's data does not look
-// fresher than it is.
+// ReplaceAt is Replace for a snapshot whose fetch started at at. Stale
+// measures from at, so a slow sync's data does not look fresher than it is.
 func (c *SnapshotCache) ReplaceAt(models []Model, at time.Time) {
 	next := make(map[string]Model, len(models))
 	for _, m := range models {
@@ -96,18 +95,18 @@ func (c *SnapshotCache) Age() time.Duration {
 }
 
 // SetRefreshInterval records the configured market refresh interval, which
-// UntrustedStale measures the snapshot's age against.
+// Stale measures the snapshot's age against.
 func (c *SnapshotCache) SetRefreshInterval(d time.Duration) {
 	c.mu.Lock()
 	c.refresh = d
 	c.mu.Unlock()
 }
 
-// UntrustedStale reports whether the snapshot is too old to route a
-// surplus-untrusted step: its fetch started more than StaleThreshold ago, or
-// it was never filled. A seller can turn trusted between refreshes, and an
-// old untrusted allow-list would then still name it.
-func (c *SnapshotCache) UntrustedStale() bool {
+// Stale reports whether the snapshot is too old to route a surplus-trusted
+// step: its fetch started more than StaleThreshold ago, or it was never
+// filled. A trusted seller can start selling untrusted offers between
+// refreshes, and an old allow-list would still name it.
+func (c *SnapshotCache) Stale() bool {
 	if c == nil {
 		return true
 	}
@@ -123,27 +122,49 @@ func (c *SnapshotCache) UntrustedStale() bool {
 	return time.Since(at) > StaleThreshold(refresh)
 }
 
+// UntrustedStale reports whether the snapshot is too old to route a
+// surplus-untrusted step. It is Stale: a seller can turn trusted between
+// refreshes, so both trust modes share one guard and one threshold.
+func (c *SnapshotCache) UntrustedStale() bool {
+	return c.Stale()
+}
+
 const (
 	// MaxSurplusBooksPerSync bounds the distinct order books one sync fetches.
 	MaxSurplusBooksPerSync = 50
-	// SurplusBookFetchConcurrency is how many order books a sync fetches at once.
+	// SurplusBookFetchConcurrency is how many order books, and how many
+	// surplus-fast speed lookups, a sync fetches at once.
 	SurplusBookFetchConcurrency = 8
-	// syncAllowance is the longest the order-book phase of a sync can take:
-	// every wave of fetches hitting its timeout.
-	syncAllowance = (MaxSurplusBooksPerSync + SurplusBookFetchConcurrency - 1) / SurplusBookFetchConcurrency * detailFetchTimeout
+	// SurplusPerformanceTimeout is the client timeout of one speed lookup.
+	SurplusPerformanceTimeout = 15 * time.Second
+	// syncWaves is how many rounds of fetches the book phase, and the speed
+	// lookups for one fast binding per book, take at most.
+	syncWaves = (MaxSurplusBooksPerSync + SurplusBookFetchConcurrency - 1) / SurplusBookFetchConcurrency
+	// syncSlack covers the database reads, parsing and failover enrichment
+	// around the fetches.
+	syncSlack = 15 * time.Second
+	// SyncDeadline bounds every network fetch of one market sync, from its
+	// first fetch through the failover enrichment (local chain-price writes
+	// after it are not cut). It is at least the worst successful
+	// sync: every book wave then every speed-lookup wave hitting its timeout
+	// (the feeds run alongside, under 15 s). A sync past it fails and the
+	// previous snapshot stays until it goes stale.
+	SyncDeadline = syncWaves*detailFetchTimeout + syncWaves*SurplusPerformanceTimeout + syncSlack
 	// staleIntervalFloor keeps a short refresh interval from shrinking the
-	// threshold below two slow syncs back to back.
+	// threshold below the scheduler's own jitter.
 	staleIntervalFloor = 30 * time.Second
 )
 
 // StaleThreshold is the snapshot age, counted from the start of its fetch,
-// past which UntrustedStale reports true: twice the refresh interval (at
-// least staleIntervalFloor) plus syncAllowance. Syncs run back to back, so
-// just before a new snapshot lands its predecessor's data is one interval (or
-// one sync, if longer) plus one sync old; with syncs bounded by syncAllowance
-// this stays under the threshold, while a run of failed syncs still trips it.
+// past which Stale reports true:
+// max(interval, SyncDeadline) + SyncDeadline + max(interval, 30 s).
+// Syncs run back to back, each within SyncDeadline, so the next one starts at
+// most max(interval, SyncDeadline) plus a 1 s tick after this one did, and
+// lands at most SyncDeadline later; the last term covers the tick with room
+// to spare. A sync that finishes within its deadline therefore never lets a
+// snapshot go stale, while one that fails leaves it to age out.
 func StaleThreshold(refresh time.Duration) time.Duration {
-	return 2*max(refresh, staleIntervalFloor) + syncAllowance
+	return max(refresh, SyncDeadline) + SyncDeadline + max(refresh, staleIntervalFloor)
 }
 
 // Lookup returns the full snapshot model for slug, including source-specific

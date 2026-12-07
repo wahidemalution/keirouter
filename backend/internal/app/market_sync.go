@@ -20,6 +20,10 @@ const (
 	maxSurplusBooksPerSync = market.MaxSurplusBooksPerSync
 )
 
+// marketSyncDeadline bounds one market sync (see market.SyncDeadline); tests
+// shorten it.
+var marketSyncDeadline = market.SyncDeadline
+
 // MarketCache exposes the live market snapshot for routing decisions.
 func (a *App) MarketCache() *market.SnapshotCache { return a.marketCache }
 
@@ -255,7 +259,7 @@ func (a *App) fetchSurplusFast(ctx context.Context, bound []trustedBinding, book
 	out := make([]market.Model, len(bound))
 	ok := make([]bool, len(bound))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
+	sem := make(chan struct{}, market.SurplusBookFetchConcurrency)
 	for i, b := range bound {
 		book, found := books[b.name]
 		if !found {
@@ -349,18 +353,40 @@ func (a *App) enrichSurplusFailover(ctx context.Context, models []market.Model, 
 // chains whose price changed and a non-nil error when any write failed.
 func (a *App) syncChainMarketPrices(ctx context.Context) (int, error) {
 	start := time.Now()
-	models, err := a.fetchMergedModels(ctx)
+	sctx, cancel := context.WithDeadline(ctx, start.Add(marketSyncDeadline))
+	defer cancel()
+	models, err := a.syncSnapshot(sctx, start)
 	if err != nil {
 		return 0, err
 	}
-	a.marketCache.ReplaceAt(models, start)
 	settings := market.LoadSettings(ctx, a.db.Settings().Get)
-	return a.syncChainMarketPricesWithModels(ctx, models, settings)
+	return a.syncChainMarketPricesWithModels(sctx, models, settings)
+}
+
+// syncSnapshot fetches the market under ctx, which carries the sync deadline,
+// and installs the result stamped with start. A sync that overran the
+// deadline fails, even with partial results, so the previous snapshot stays
+// and ages out (market.SnapshotCache.Stale) instead of being refreshed from
+// an incomplete fetch.
+func (a *App) syncSnapshot(ctx context.Context, start time.Time) ([]market.Model, error) {
+	models, err := a.fetchMergedModels(ctx)
+	if err == nil && ctx.Err() != nil {
+		err = fmt.Errorf("market sync overran its %v deadline: %w", marketSyncDeadline, ctx.Err())
+	}
+	if err != nil {
+		return nil, err
+	}
+	a.marketCache.ReplaceAt(models, start)
+	return models, nil
 }
 
 // syncChainMarketPricesWithModels applies an already-fetched snapshot to the
 // stored chains, writing derived rates for any chain whose price changed.
+// ctx's deadline bounds the failover book fetches only; the local reads and
+// writes run to completion.
 func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []market.Model, settings market.Settings) (int, error) {
+	fetchCtx := ctx
+	ctx = context.WithoutCancel(ctx)
 	chains, err := a.db.Chains().ListByTenant(ctx, store.DefaultTenantID)
 	if err != nil {
 		return 0, err
@@ -373,7 +399,7 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 				bound[slug] = true
 			}
 		}
-		models = a.enrichSurplusFailover(ctx, models, bound)
+		models = a.enrichSurplusFailover(fetchCtx, models, bound)
 	}
 
 	changed := 0
@@ -423,16 +449,20 @@ func (a *App) runMarketSync(ctx context.Context) {
 				continue
 			}
 			lastRun = time.Now()
-			models, err := a.fetchMergedModels(ctx)
+			sctx, cancel := context.WithDeadline(ctx, lastRun.Add(marketSyncDeadline))
+			models, err := a.syncSnapshot(sctx, lastRun)
 			if err != nil {
+				cancel()
 				a.log.Debug("market fetch failed", "err", err)
 				continue
 			}
-			a.marketCache.ReplaceAt(models, lastRun)
 			if !settings.AutoRefresh {
+				cancel()
 				continue
 			}
-			if n, err := a.syncChainMarketPricesWithModels(ctx, models, settings); err != nil {
+			n, err := a.syncChainMarketPricesWithModels(sctx, models, settings)
+			cancel()
+			if err != nil {
 				settings.LastFetchError = err.Error()
 				_ = market.SaveSettings(ctx, a.db.Settings().Set, settings)
 				a.log.Debug("market sync failed", "err", err)

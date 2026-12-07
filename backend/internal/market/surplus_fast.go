@@ -103,7 +103,7 @@ func FetchSurplusPerformance(ctx context.Context, marketsURL, model string) (map
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{Timeout: SurplusPerformanceTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
