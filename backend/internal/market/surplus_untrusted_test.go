@@ -159,13 +159,13 @@ func TestSnapshotUntrustedStale(t *testing.T) {
 		t.Fatal("a fresh snapshot under the default interval is stale")
 	}
 	c.SetRefreshInterval(time.Millisecond)
-	c.ReplaceAt(nil, time.Now().Add(-10*time.Minute))
+	c.ReplaceAt(nil, time.Now().Add(-StaleThreshold(time.Millisecond)-time.Second))
 	if !c.UntrustedStale() {
-		t.Fatal("snapshot older than twice the interval plus the sync allowance must be stale")
+		t.Fatal("snapshot older than StaleThreshold must be stale")
 	}
 	c.SetRefreshInterval(time.Hour)
 	if c.UntrustedStale() {
-		t.Fatal("snapshot younger than twice the interval is stale")
+		t.Fatal("snapshot younger than StaleThreshold(1h) is stale")
 	}
 }
 
@@ -273,21 +273,25 @@ func TestUntrustedStaleFromSyncStart(t *testing.T) {
 	if c.UntrustedStale() {
 		t.Fatal("a sync that took 50s must not leave a stale snapshot")
 	}
-	c.ReplaceAt(nil, time.Now().Add(-5*time.Minute))
+	c.ReplaceAt(nil, time.Now().Add(-StaleThreshold(time.Second)+time.Second))
+	if c.UntrustedStale() {
+		t.Fatal("a snapshot just under StaleThreshold must stay fresh under a 1s interval")
+	}
+	c.ReplaceAt(nil, time.Now().Add(-StaleThreshold(time.Second)-time.Second))
 	if !c.UntrustedStale() {
-		t.Fatal("a snapshot from a sync begun 5 minutes ago must be stale under a 1s interval")
+		t.Fatal("a snapshot past StaleThreshold must be stale under a 1s interval")
 	}
 	c.SetRefreshInterval(time.Hour)
 	if c.UntrustedStale() {
-		t.Fatal("5 minutes is within twice a 1h interval")
+		t.Fatal("StaleThreshold(1s) is within StaleThreshold(1h)")
 	}
 	c.SetRefreshInterval(30 * time.Second)
 	c.ReplaceAt(nil, time.Now().Add(-90*time.Second))
 	if c.UntrustedStale() {
-		t.Fatal("90s is within twice 30s plus the sync allowance")
+		t.Fatal("90s is within StaleThreshold(30s)")
 	}
-	c.ReplaceAt(nil, time.Now().Add(-5*time.Minute))
+	c.ReplaceAt(nil, time.Now().Add(-StaleThreshold(30*time.Second)-time.Second))
 	if !c.UntrustedStale() {
-		t.Fatal("5 minutes exceeds twice 30s plus the sync allowance")
+		t.Fatal("a snapshot past StaleThreshold(30s) must be stale")
 	}
 }
