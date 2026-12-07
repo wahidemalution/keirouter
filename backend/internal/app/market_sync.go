@@ -421,11 +421,14 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 		return 0, err
 	}
 
-	// marginCut is set when the sync deadline (or shutdown) stopped the
-	// safety-margin book fetches. A chain relying on a surplus: model left
-	// without its failover ask then keeps its stored price: writing one
-	// without the margin could under-price it.
+	// A chain relying on a surplus: model left without its failover ask has
+	// an incomplete margin: its book failed, was capped, or the sync deadline
+	// (or shutdown) cut it. Such a chain is only ever raised: each rate is
+	// the higher of its stored value and the fresh one, so a cut neither
+	// writes a price without the margin below the stored one nor leaves the
+	// row under a rising market.
 	marginCut := false
+	unmargined := map[string]bool{}
 	if settings.SafetyMarginEnabled {
 		bound := make(map[string]bool)
 		for _, c := range chains {
@@ -435,11 +438,8 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 		}
 		models = a.enrichSurplusFailover(fetchCtx, models, bound)
 		marginCut = fetchCtx.Err() != nil
-	}
-	unmargined := map[string]bool{}
-	if marginCut {
 		for _, m := range models {
-			if strings.HasPrefix(m.Slug, market.SurplusPrefix) && (m.FailoverIn <= 0 || m.FailoverOut <= 0) {
+			if bound[m.Slug] && strings.HasPrefix(m.Slug, market.SurplusPrefix) && (m.FailoverIn <= 0 || m.FailoverOut <= 0) {
 				unmargined[m.Slug] = true
 			}
 		}
@@ -447,19 +447,22 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 
 	changed := 0
 	failed := 0
-	kept := 0
+	raiseOnly := 0
 	for _, c := range chains {
 		if len(c.MarketSlugs) == 0 {
-			continue
-		}
-		if slices.ContainsFunc(c.MarketSlugs, func(s string) bool { return unmargined[s] }) {
-			a.log.Warn("market price kept: safety-margin book cut by the sync deadline", "chain", c.Name)
-			kept++
 			continue
 		}
 		rate, ok := market.ComputeChainRateWithSafety(c.MarketSlugs, models, market.EffectiveMarkup(c.MarkupPercent, settings.MarkupPercent), marketCacheReadMult, marketCacheWriteMult, settings.SafetyMarginEnabled, settings.SafetyMarginPercent)
 		if !ok {
 			continue
+		}
+		if slices.ContainsFunc(c.MarketSlugs, func(s string) bool { return unmargined[s] }) {
+			raiseOnly++
+			a.log.Debug("market price raise-only: safety margin incomplete", "chain", c.Name, "deadline_cut", marginCut)
+			rate.InputPerM = max(rate.InputPerM, c.InputPerM)
+			rate.OutputPerM = max(rate.OutputPerM, c.OutputPerM)
+			rate.CacheWritePerM = max(rate.CacheWritePerM, c.CacheWritePerM)
+			rate.CachedInputPerM = max(rate.CachedInputPerM, c.CacheReadPerM)
 		}
 		if c.InputPerM == rate.InputPerM && c.OutputPerM == rate.OutputPerM &&
 			c.CacheWritePerM == rate.CacheWritePerM && c.CacheReadPerM == rate.CachedInputPerM {
@@ -475,8 +478,8 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 	if failed > 0 {
 		return changed, fmt.Errorf("%d chain price writes failed", failed)
 	}
-	if kept > 0 {
-		return changed, fmt.Errorf("%d chain prices kept: the sync deadline cut their safety-margin books", kept)
+	if marginCut && raiseOnly > 0 {
+		return changed, fmt.Errorf("%d chain prices raise-only: the sync deadline cut their safety-margin books", raiseOnly)
 	}
 	return changed, nil
 }

@@ -205,6 +205,7 @@ func chainResultWith(ctx context.Context, chains ChainSource, latency LatencyRea
 			steps = priceStaticSteps(steps, markupPercent)
 			steps = priceImageSteps(steps, markupPercent)
 			steps = stampSurplusTrusted(steps, c.MarketSlugs, cache, markupPercent)
+			steps = dropUnpricedChainSteps(steps, c, cache)
 			if len(steps) == 0 && !useFallback {
 				if hasFallback {
 					return resolveResult{}, errSoldOutFallbackOff(name)
@@ -532,6 +533,26 @@ func stampSurplusTrustedWith(steps []dispatch.Target, chainSlugs []string, cache
 	}
 	if !copied {
 		return steps
+	}
+	return out
+}
+
+// dropUnpricedChainSteps drops the steps of a market-priced chain that would
+// bill from a chain row the market sync never priced (0/0, e.g. its first
+// sync failed): slugless, non-static, non-image steps. The meter would bill
+// them from the catalog, which may not know the model and bill nothing.
+// Chains without market slugs keep their catalog billing, and a nil cache
+// (no market wired) leaves the steps unchanged.
+func dropUnpricedChainSteps(steps []dispatch.Target, c store.Chain, cache *market.SnapshotCache) []dispatch.Target {
+	if cache == nil || len(c.MarketSlugs) == 0 || c.InputPerM > 0 || c.OutputPerM > 0 {
+		return steps
+	}
+	out := steps[:0:0]
+	for _, t := range steps {
+		if t.MarketSlug == "" && !isStaticStep(t) && !isImageStep(t) {
+			continue
+		}
+		out = append(out, t)
 	}
 	return out
 }

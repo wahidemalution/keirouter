@@ -102,9 +102,10 @@ func TestMarketSyncOverrunKeepsOldSnapshot(t *testing.T) {
 }
 
 // marginSyncApp prices chain "m" from surplus:glm with the safety margin on.
-// The best-ask list answers at once; the order book the margin needs takes
-// bookDelay. The chain row starts at 9/9.
-func marginSyncApp(t *testing.T, bookDelay time.Duration) (*App, *store.DB) {
+// The best-ask list answers at once (1/2 per M, so 1.1/2.2 after the 10%
+// markup); the order book the margin needs takes bookDelay, or answers 502
+// when bookFails. The chain row starts at stored/stored.
+func marginSyncApp(t *testing.T, bookDelay time.Duration, bookFails bool, stored float64) (*App, *store.DB) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -114,6 +115,10 @@ func marginSyncApp(t *testing.T, bookDelay time.Duration) (*App, *store.DB) {
 			select {
 			case <-time.After(bookDelay):
 			case <-r.Context().Done():
+				return
+			}
+			if bookFails {
+				w.WriteHeader(http.StatusBadGateway)
 				return
 			}
 			_, _ = w.Write([]byte(`{"offers":[
@@ -129,7 +134,7 @@ func marginSyncApp(t *testing.T, bookDelay time.Duration) (*App, *store.DB) {
 	ctx := context.Background()
 	c := store.Chain{
 		ID: "m", TenantID: store.DefaultTenantID, Name: "m", Strategy: "priority",
-		MarketSlugs: []string{"surplus:glm"}, InputPerM: 9, OutputPerM: 9,
+		MarketSlugs: []string{"surplus:glm"}, InputPerM: stored, OutputPerM: stored,
 		Steps: []store.ChainStep{{ID: "m-s", ChainID: "m", Provider: "custom-openai-surplus", Model: "glm"}},
 	}
 	if err := db.Chains().Create(ctx, c); err != nil {
@@ -145,41 +150,70 @@ func marginSyncApp(t *testing.T, bookDelay time.Duration) (*App, *store.DB) {
 	return a, db
 }
 
-// With time to fetch the book, the price is floored at the failover ask
-// plus the safety margin: max(1×1.1, 2×1.1) in, max(2×1.1, 4×1.1) out.
-func TestMarketSyncAppliesSafetyMargin(t *testing.T) {
-	withSyncDeadline(t, 5*time.Second)
-	a, db := marginSyncApp(t, 0)
-	if _, err := a.syncChainMarketPrices(context.Background()); err != nil {
-		t.Fatalf("sync: %v", err)
-	}
+func chainPriceOf(t *testing.T, db *store.DB) (float64, float64) {
+	t.Helper()
 	got, err := db.Chains().Get(context.Background(), "m")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if math.Abs(got.InputPerM-2.2) > 1e-9 || math.Abs(got.OutputPerM-4.4) > 1e-9 {
-		t.Fatalf("price = (%v,%v), want the margined (2.2,4.4)", got.InputPerM, got.OutputPerM)
+	return got.InputPerM, got.OutputPerM
+}
+
+func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+
+// With time to fetch the book, the price is floored at the failover ask
+// plus the safety margin: max(1×1.1, 2×1.1) in, max(2×1.1, 4×1.1) out, even
+// below the stored price.
+func TestMarketSyncAppliesSafetyMargin(t *testing.T) {
+	withSyncDeadline(t, 5*time.Second)
+	a, db := marginSyncApp(t, 0, false, 9)
+	if _, err := a.syncChainMarketPrices(context.Background()); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if in, out := chainPriceOf(t, db); !near(in, 2.2) || !near(out, 4.4) {
+		t.Fatalf("price = (%v,%v), want the margined (2.2,4.4)", in, out)
 	}
 }
 
-// When the sync deadline cuts the margin's book fetch, the chain keeps its
-// stored price rather than take one without the margin, and the sync
-// reports it.
+// When the sync deadline cuts the margin's book fetch, the chain never goes
+// below its stored price (falling market) and the sync reports it.
 func TestMarketSyncKeepsPriceWhenMarginCutByDeadline(t *testing.T) {
 	withSyncDeadline(t, 300*time.Millisecond)
-	a, db := marginSyncApp(t, 2*time.Second)
-	_, err := a.syncChainMarketPrices(context.Background())
-	if err == nil {
+	a, db := marginSyncApp(t, 2*time.Second, false, 9)
+	if _, err := a.syncChainMarketPrices(context.Background()); err == nil {
 		t.Fatal("a sync that could not apply the margin must report it")
 	}
-	got, gerr := db.Chains().Get(context.Background(), "m")
-	if gerr != nil {
-		t.Fatal(gerr)
-	}
-	if got.InputPerM != 9 || got.OutputPerM != 9 {
-		t.Fatalf("price = (%v,%v), want the stored (9,9) kept", got.InputPerM, got.OutputPerM)
+	if in, out := chainPriceOf(t, db); in != 9 || out != 9 {
+		t.Fatalf("price = (%v,%v), want the stored (9,9) kept", in, out)
 	}
 	if _, ok := a.MarketCache().Rate("surplus:glm"); !ok {
 		t.Fatal("the snapshot itself was fetched in time and must be installed")
+	}
+}
+
+// A rising market during a margin cut still raises the row to the fresh
+// price without the margin, never leaving it at the stale lower one.
+func TestMarketSyncRaisesPriceWhenMarginCutInRisingMarket(t *testing.T) {
+	withSyncDeadline(t, 300*time.Millisecond)
+	a, db := marginSyncApp(t, 2*time.Second, false, 0.5)
+	_, _ = a.syncChainMarketPrices(context.Background())
+	if in, out := chainPriceOf(t, db); !near(in, 1.1) || !near(out, 2.2) {
+		t.Fatalf("price = (%v,%v), want the fresh unmargined (1.1,2.2)", in, out)
+	}
+}
+
+// A margin book that fails outright (502) follows the same rule: never
+// below the stored price, never below the fresh one.
+func TestMarketSyncMarginBookFailureRaisesOnly(t *testing.T) {
+	withSyncDeadline(t, 5*time.Second)
+	a, db := marginSyncApp(t, 0, true, 9)
+	_, _ = a.syncChainMarketPrices(context.Background())
+	if in, out := chainPriceOf(t, db); in != 9 || out != 9 {
+		t.Fatalf("falling: price = (%v,%v), want the stored (9,9)", in, out)
+	}
+	a, db = marginSyncApp(t, 0, true, 0.5)
+	_, _ = a.syncChainMarketPrices(context.Background())
+	if in, out := chainPriceOf(t, db); !near(in, 1.1) || !near(out, 2.2) {
+		t.Fatalf("rising: price = (%v,%v), want (1.1,2.2)", in, out)
 	}
 }
