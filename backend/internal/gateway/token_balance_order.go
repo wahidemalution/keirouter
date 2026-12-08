@@ -464,6 +464,12 @@ func (s *Server) ownTokenKey(ctx context.Context, sub, keyID string) (store.Toke
 // many token keys as their limit allows. A nil tx counts in a transaction
 // of its own.
 func (s *Server) checkTokenKeyRoom(ctx context.Context, tx *sql.Tx, user store.PortalUser) *apiErr {
+	return s.checkTokenKeyRoomPlus(ctx, tx, user, 0)
+}
+
+// checkTokenKeyRoomPlus is checkTokenKeyRoom counting pending keys more
+// that may still be created (open new-key payment links).
+func (s *Server) checkTokenKeyRoomPlus(ctx context.Context, tx *sql.Tx, user store.PortalUser, pending int) *apiErr {
 	if tx == nil {
 		own, err := s.db.SQL().BeginTx(ctx, nil)
 		if err != nil {
@@ -476,8 +482,12 @@ func (s *Server) checkTokenKeyRoom(ctx context.Context, tx *sql.Tx, user store.P
 	if err != nil {
 		return s.internalAPIErr(err)
 	}
-	if limit := user.EffectiveTokenKeyLimit(); n >= limit {
-		return newAPIErr(http.StatusConflict, "token_key_limit", fmt.Sprintf("you already have %d token keys, the most allowed", limit))
+	if limit := user.EffectiveTokenKeyLimit(); n+pending >= limit {
+		msg := fmt.Sprintf("you already have %d token keys, the most allowed", limit)
+		if pending > 0 {
+			msg = fmt.Sprintf("you reached your limit of %d token keys, counting unpaid checkouts for new keys", limit)
+		}
+		return newAPIErr(http.StatusConflict, "token_key_limit", msg)
 	}
 	return nil
 }

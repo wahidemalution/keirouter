@@ -88,6 +88,26 @@ func (f *portalTokFix) portal(t *testing.T, method, path, body, tok string) *htt
 	if tok != "" {
 		req.AddCookie(&http.Cookie{Name: portalSessionCookie, Value: tok})
 	}
+	// The browser names the portal as the origin of its own requests.
+	req.Header.Set("Origin", "http://"+req.Host)
+	rec := httptest.NewRecorder()
+	f.s.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+// raw sends one request through the full router with the given headers
+// (name, value pairs) and no others but the session cookie.
+func (f *portalTokFix) raw(t *testing.T, method, path, body, tok string, headers ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	var rd io.Reader
+	if body != "" {
+		rd = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, path, rd)
+	req.AddCookie(&http.Cookie{Name: portalSessionCookie, Value: tok})
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
 	rec := httptest.NewRecorder()
 	f.s.Handler().ServeHTTP(rec, req)
 	return rec
@@ -666,8 +686,11 @@ func TestPortalRevealOwnTokenKeyOnly(t *testing.T) {
 	require.Equal(t, "no-store", rv.Header().Get("Cache-Control"))
 	require.Equal(t, *bought.Key, decodeInto[map[string]string](t, rv)["key"])
 
-	// A key without a sealed copy cannot be revealed.
+	// A key without a sealed copy cannot be revealed until a rotate seals
+	// the new one.
 	requireCode(t, f.portal(t, http.MethodPost, "/portal/api/token/keys/"+f.keyID+"/reveal", "", f.tok), http.StatusNotFound, "key_not_revealable")
+	sealedNow := decodeInto[map[string]string](t, f.portal(t, http.MethodPost, "/portal/api/token/keys/"+f.keyID+"/rotate", "", f.tok))["key"]
+	require.Equal(t, sealedNow, decodeInto[map[string]string](t, f.portal(t, http.MethodPost, "/portal/api/token/keys/"+f.keyID+"/reveal", "", f.tok))["key"])
 
 	// Another user gets 404 for it, the same as for a key that does not exist.
 	addMgmtPortalUser(t, f.s, "sub-b")
@@ -693,7 +716,7 @@ func TestPortalRevealOwnTokenKeyOnly(t *testing.T) {
 			reveals++
 		}
 	}
-	require.Equal(t, 4, reveals, "every reveal, refused or not, is audited")
+	require.Equal(t, 5, reveals, "every reveal, refused or not, is audited")
 	tk, err := f.h.db.TokenKeys().Get(ctx, bought.KeyID)
 	require.NoError(t, err)
 	require.NotContains(t, tk.SealedKey.Ciphertext, rot)
@@ -742,4 +765,112 @@ func TestTruncateStringKeepsWholeCharacters(t *testing.T) {
 	require.Equal(t, "aé", truncateString("aé", 3))
 	require.Equal(t, "�", truncateString("\xff", 10))
 	require.Equal(t, "", truncateString("é", 1))
+}
+
+// The mutating portal token routes refuse cross-site requests: a page on a
+// sibling subdomain shares the site, so SameSite cookies do not stop it.
+func TestPortalWritesRefuseCrossSite(t *testing.T) {
+	f := newPortalTokFix(t)
+	ctx := t.Context()
+	evil := "https://box-123.example.net"
+	buy := orderBody(map[string]string{"package_id": "tp-20m", "pay_method": "balance", "key_name": "x", "idempotency_key": "c1"})
+
+	requireCode(t, f.raw(t, http.MethodPost, "/portal/api/token/orders", buy, f.tok, "Content-Type", "application/json", "Origin", evil),
+		http.StatusForbidden, "bad_origin")
+	requireCode(t, f.raw(t, http.MethodPost, "/portal/api/token/orders", buy, f.tok, "Content-Type", "text/plain"),
+		http.StatusUnsupportedMediaType, "json_required")
+	requireCode(t, f.raw(t, http.MethodPost, "/portal/api/token/orders", buy, f.tok, "Content-Type", "text/plain", "Origin", "http://example.com"),
+		http.StatusUnsupportedMediaType, "json_required")
+	requireCode(t, f.raw(t, http.MethodPost, "/portal/api/management-keys", `{"name":"x","acknowledged":true}`, f.tok, "Content-Type", "application/json", "Origin", evil),
+		http.StatusForbidden, "bad_origin")
+	// Bodyless key actions: a foreign or missing Origin is refused.
+	for _, c := range []struct{ method, path string }{
+		{http.MethodPost, "/portal/api/token/keys/" + f.keyID + "/rotate"},
+		{http.MethodPost, "/portal/api/token/keys/" + f.keyID + "/disable"},
+		{http.MethodPost, "/portal/api/token/keys/" + f.keyID + "/reveal"},
+		{http.MethodDelete, "/portal/api/token/keys/" + f.keyID},
+		{http.MethodPost, "/portal/api/management-keys/" + f.mgmtID + "/rotate"},
+		{http.MethodDelete, "/portal/api/management-keys/" + f.mgmtID},
+	} {
+		requireCode(t, f.raw(t, c.method, c.path, "", f.tok, "Origin", evil), http.StatusForbidden, "bad_origin")
+		requireCode(t, f.raw(t, c.method, c.path, "", f.tok), http.StatusForbidden, "bad_origin")
+		requireCode(t, f.raw(t, c.method, c.path, "", f.tok, "Content-Type", "text/plain"), http.StatusForbidden, "bad_origin")
+	}
+
+	// Nothing was bought, minted, rotated or deleted.
+	bal, err := f.s.budgetEngine.BalanceMicros(ctx, store.ScopeAPIKey, f.paygID)
+	require.NoError(t, err)
+	require.EqualValues(t, 20_000_000, bal)
+	keys, err := f.h.db.TokenKeys().ListBySub(ctx, famSub)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	mks, err := f.h.db.ManagementKeys().ListBySub(ctx, famSub)
+	require.NoError(t, err)
+	require.Len(t, mks, 1)
+	_, err = f.s.identity.Authenticate(ctx, f.tokenKey)
+	require.NoError(t, err, "the token key still works")
+	require.Equal(t, http.StatusOK, f.call(t, http.MethodGet, "/v1/balance", "", f.mgmtKey).Code)
+	require.Zero(t, f.links.Load())
+
+	// The portal's own requests pass: JSON with its Origin, JSON without an
+	// Origin (a non-simple request a foreign page cannot send), and a
+	// bodyless action with its Origin.
+	require.Equal(t, http.StatusCreated, f.raw(t, http.MethodPost, "/portal/api/token/orders", buy, f.tok,
+		"Content-Type", "application/json", "Origin", "http://example.com").Code)
+	require.Equal(t, http.StatusCreated, f.raw(t, http.MethodPost, "/portal/api/token/orders",
+		orderBody(map[string]string{"package_id": "tp-20m", "pay_method": "balance", "idempotency_key": "c2"}), f.tok,
+		"Content-Type", "application/json; charset=utf-8").Code)
+	require.Equal(t, http.StatusOK, f.raw(t, http.MethodPost, "/portal/api/token/keys/"+f.keyID+"/disable", "", f.tok,
+		"Origin", "http://example.com").Code)
+}
+
+// Open new-key checkouts count against the key limit, so parallel tabs
+// cannot each open a link for the last free key.
+func TestPortalGatewayPendingNewKeysCountAgainstLimit(t *testing.T) {
+	f := newPortalTokFix(t)
+	ctx := t.Context()
+	require.NoError(t, f.h.db.PortalUsers().SetTokenKeyLimit(ctx, famSub, 2))
+	a := f.checkoutOrder(t, f.tok, "tp-20m", "", "a", "p1", http.StatusCreated)
+	requireCode(t, f.checkout(t, f.tok, "tp-20m", "", "b", "p2"), http.StatusConflict, "token_key_limit")
+	requireCode(t, f.checkout(t, f.tok, "tp-100m", "", "", "p3"), http.StatusConflict, "token_key_limit")
+	// The same checkout again reuses its own link, and top-ups still sell.
+	require.Equal(t, a.ID, f.checkoutOrder(t, f.tok, "tp-20m", "", "a", "p4", http.StatusOK).ID)
+	f.checkoutOrder(t, f.tok, "tp-20m", f.keyID, "", "p5", http.StatusCreated)
+	require.EqualValues(t, 2, f.links.Load())
+}
+
+// A pending order from before checkouts named a target never answers a new
+// request: settled, it would top up the user's only key.
+func TestPortalLegacyPendingOrderNeverMatches(t *testing.T) {
+	f := newPortalTokFix(t)
+	ctx := t.Context()
+	now := time.Now()
+	pkg, err := f.h.db.TokenPackages().Get(ctx, "tp-20m")
+	require.NoError(t, err)
+	legacy := store.PaymentOrder{
+		ID: "legacy-open", TenantID: adminTenant, KeyID: f.paygID, GoogleSub: famSub, AmountIDR: pkg.PriceIDR,
+		Status: store.PaymentPending, Provider: "sumopod", PaymentLinkURL: "https://pay.example/legacy",
+		IdempotencyKey: "leg", CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(time.Hour).UTC().Format(time.RFC3339),
+		Product: store.ProductToken, TokenPackageID: pkg.ID, TokenKind: string(pkg.Kind), TokenAmount: pkg.Tokens,
+		TokenDays: pkg.Days, TokenFamilyID: pkg.FamilyID, TokenRPMLimit: pkg.RPMLimit, TokenConcurrencyLimit: pkg.ConcurrencyLimit,
+	}
+	require.NoError(t, f.h.db.PaymentOrders().Create(ctx, legacy))
+	requireCode(t, f.checkout(t, f.tok, "tp-20m", "", "", "leg"), http.StatusConflict, "idempotency_conflict")
+	fresh := f.checkoutOrder(t, f.tok, "tp-20m", "", "", "leg-2", http.StatusCreated)
+	require.NotEqual(t, legacy.ID, fresh.ID, "a legacy link is never reused")
+
+	// An open order of another user is never reused either.
+	o := fresh
+	_, found := f.s.openTokenOrder([]store.PaymentOrder{o}, tokenCheckout{sub: "someone-else", pkg: pkg, payIDR: o.AmountIDR,
+		target: tokenCheckoutTarget{}}, time.Now())
+	require.False(t, found)
+	_, found = f.s.openTokenOrder([]store.PaymentOrder{o}, tokenCheckout{sub: famSub, pkg: pkg, payIDR: o.AmountIDR,
+		target: tokenCheckoutTarget{}}, time.Now())
+	require.True(t, found)
+}
+
+func TestAuditTextDropsControlCharacters(t *testing.T) {
+	require.Equal(t, "ab", auditText("a\x00\nb", 64))
+	require.Equal(t, "a\uFFFDb", auditText("a\xffb", 64))
+	require.Equal(t, "ab", auditText("a\u0007b\u0085", 2))
 }

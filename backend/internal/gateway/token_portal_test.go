@@ -316,7 +316,9 @@ func TestPortalTokenStatus(t *testing.T) {
 
 	reveal := httptest.NewRecorder()
 	s.router = s.routes()
-	s.Handler().ServeHTTP(reveal, portalReq(http.MethodPost, "/portal/api/token/keys/"+sub.KeyID+"/reveal", "", tok))
+	revealReq := portalReq(http.MethodPost, "/portal/api/token/keys/"+sub.KeyID+"/reveal", "", tok)
+	revealReq.Header.Set("Origin", "http://"+revealReq.Host)
+	s.Handler().ServeHTTP(reveal, revealReq)
 	require.Equal(t, http.StatusOK, reveal.Code, reveal.Body.String())
 	var rv map[string]string
 	require.NoError(t, json.Unmarshal(reveal.Body.Bytes(), &rv))

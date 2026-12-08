@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"errors"
+	"mime"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -30,20 +32,58 @@ func (s *Server) mountPortalTokenRoutes(r chi.Router) {
 	r.Get("/portal/api/token", s.handlePortalTokenStatus)
 	r.Get("/portal/api/token/keys", s.handlePortalListTokenKeys)
 	r.Get("/portal/api/token/keys/{id}", s.handlePortalGetTokenKey)
-	r.Patch("/portal/api/token/keys/{id}", s.handlePortalRenameTokenKey)
-	r.Post("/portal/api/token/keys/{id}/enable", s.handlePortalEnableTokenKey)
-	r.Post("/portal/api/token/keys/{id}/disable", s.handlePortalDisableTokenKey)
-	r.Post("/portal/api/token/keys/{id}/rotate", s.handlePortalRotateTokenKey)
-	r.Post("/portal/api/token/keys/{id}/reveal", s.handlePortalRevealTokenKey)
-	r.Delete("/portal/api/token/keys/{id}", s.handlePortalDeleteTokenKey)
 	r.Get("/portal/api/token/quote", s.handlePortalTokenQuote)
-	r.Post("/portal/api/token/orders", s.handlePortalCreateTokenOrder)
 	r.Get("/portal/api/token/orders", s.handlePortalListTokenOrders)
 	r.Get("/portal/api/token/usage", s.handlePortalTokenUsage)
 	r.Get("/portal/api/management-keys", s.handlePortalListManagementKeys)
-	r.Post("/portal/api/management-keys", s.handlePortalCreateManagementKey)
-	r.Post("/portal/api/management-keys/{id}/rotate", s.handlePortalRotateManagementKey)
-	r.Delete("/portal/api/management-keys/{id}", s.handlePortalDeleteManagementKey)
+	r.Group(func(r chi.Router) {
+		r.Use(s.portalWriteGuard)
+		r.Patch("/portal/api/token/keys/{id}", s.handlePortalRenameTokenKey)
+		r.Post("/portal/api/token/keys/{id}/enable", s.handlePortalEnableTokenKey)
+		r.Post("/portal/api/token/keys/{id}/disable", s.handlePortalDisableTokenKey)
+		r.Post("/portal/api/token/keys/{id}/rotate", s.handlePortalRotateTokenKey)
+		r.Post("/portal/api/token/keys/{id}/reveal", s.handlePortalRevealTokenKey)
+		r.Delete("/portal/api/token/keys/{id}", s.handlePortalDeleteTokenKey)
+		r.Post("/portal/api/token/orders", s.handlePortalCreateTokenOrder)
+		r.Post("/portal/api/management-keys", s.handlePortalCreateManagementKey)
+		r.Post("/portal/api/management-keys/{id}/rotate", s.handlePortalRotateManagementKey)
+		r.Delete("/portal/api/management-keys/{id}", s.handlePortalDeleteManagementKey)
+	})
+}
+
+// portalWriteGuard refuses cross-site requests on the routes that spend
+// the balance, mint or reveal keys, or change them. SameSite=Lax alone is
+// not enough: hosting instances live on subdomains of the same site, so a
+// page there could post with the user's cookie. The rule follows
+// imageWriteAllowed, adjusted for the bodyless POSTs and DELETEs the portal
+// sends for key actions:
+//   - a request with a body must send it as application/json, which a
+//     cross-site page cannot do without a preflight;
+//   - an Origin header, when present, must name this server;
+//   - a request that is not application/json must carry that Origin, as
+//     every browser does on a POST or DELETE, so a simple cross-site
+//     request without one is refused too.
+func (s *Server) portalWriteGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		isJSON := err == nil && mt == "application/json"
+		if r.ContentLength != 0 && !isJSON {
+			writeAPIErr(w, newAPIErr(http.StatusUnsupportedMediaType, "json_required", "send the body as application/json"))
+			return
+		}
+		origin := r.Header.Get("Origin")
+		if origin == "" && isJSON {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if origin != "" {
+			if u, err := url.Parse(origin); err == nil && u.Host != "" && slices.Contains(s.portalOriginHosts(r), strings.ToLower(u.Host)) {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		writeAPIErr(w, newAPIErr(http.StatusForbidden, "bad_origin", "this request must come from the portal"))
+	})
 }
 
 // portalSessionSub returns the google sub of the portal session, writing 401
@@ -229,7 +269,7 @@ func (s *Server) revealTokenKey(ctx context.Context, sub, keyID string) (string,
 		return "", aerr
 	}
 	if tk.SealedKey.WrappedDEK == "" || tk.SealedKey.Ciphertext == "" {
-		return "", newAPIErr(http.StatusNotFound, "key_not_revealable", "this key cannot be revealed; rotate it to get a new one")
+		return "", newAPIErr(http.StatusNotFound, "key_not_revealable", "this key cannot be revealed; rotate it to get a new one you can reveal later")
 	}
 	if s.vault == nil {
 		return "", s.internalAPIErr(errors.New("token: reveal without a vault"))
@@ -488,17 +528,25 @@ func (s *Server) rotateManagementKey(ctx context.Context, sub, keyID string) (st
 	return issued.Plaintext, nil
 }
 
-// deleteManagementKey deletes sub's management key keyID. Its row goes
-// first: should the api key delete then fail, managementAuth already refuses
-// a key without a row.
+// deleteManagementKey deletes sub's management key keyID: its row and its
+// api key in one transaction, so a failure leaves the key whole, then drops
+// the auth cache so it stops at once.
 func (s *Server) deleteManagementKey(ctx context.Context, sub, keyID string) *apiErr {
 	if _, _, aerr := s.ownedManagementKey(ctx, sub, keyID); aerr != nil {
 		return aerr
 	}
-	if err := s.db.ManagementKeys().Delete(ctx, keyID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	tx, err := s.db.SQL().BeginTx(ctx, nil)
+	if err != nil {
 		return s.internalAPIErr(err)
 	}
-	if err := s.identity.Delete(ctx, keyID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	defer func() { _ = tx.Rollback() }()
+	if err := s.db.ManagementKeys().DeleteOnTx(ctx, tx, keyID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return s.internalAPIErr(err)
+	}
+	if err := s.identity.Keys().DeleteOnTx(ctx, tx, keyID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return s.internalAPIErr(err)
+	}
+	if err := tx.Commit(); err != nil {
 		return s.internalAPIErr(err)
 	}
 	s.identity.InvalidateAuthCacheForKey(keyID)

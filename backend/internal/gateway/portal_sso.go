@@ -718,8 +718,10 @@ func (s *Server) rotateKeyMaterial(ctx context.Context, existing store.APIKey) (
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return identity.Issued{}, err
 	}
-	tokenKey, err := s.db.TokenKeys().Get(ctx, existing.ID)
-	hasTokenCopy := err == nil && tokenKey.SealedKey.WrappedDEK != ""
+	// A token key is always resealed, also one made before keys were
+	// sealed, so a rotate makes any token key revealable.
+	_, err = s.db.TokenKeys().Get(ctx, existing.ID)
+	hasTokenCopy := err == nil
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return identity.Issued{}, err
 	}

@@ -100,6 +100,18 @@ func (r *ManagementKeyRepo) Delete(ctx context.Context, keyID string) error {
 	return nil
 }
 
+// DeleteOnTx removes a management key's row within a transaction.
+func (r *ManagementKeyRepo) DeleteOnTx(ctx context.Context, tx *sql.Tx, keyID string) error {
+	res, err := tx.ExecContext(ctx, r.db.rebind(`DELETE FROM management_keys WHERE key_id = ?`), keyID)
+	if err != nil {
+		return fmt.Errorf("store: delete management key: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // SetAdminDisabled sets an admin's disable of a management key and, in the
 // same transaction, the api key's disabled flag. The caller drops the auth
 // cache.

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -129,16 +130,27 @@ func (s *Server) recordTokenAudit(r *http.Request, actorType, actorID, sub, acti
 	}
 	ev := audit.Event{
 		TenantID: adminTenant, Action: action, ActorType: actorType, ActorID: actorID,
-		ClientIP: s.clientIP(r), UserAgent: truncateString(r.UserAgent(), 256), Method: r.Method,
-		Route: truncateString(r.URL.Path, 256), StatusCode: status, Outcome: audit.OutcomeForStatus(status),
-		ResourceType: resourceType, ResourceID: truncateString(resourceID, maxClientIDLen),
+		ClientIP: s.clientIP(r), UserAgent: auditText(r.UserAgent(), 256), Method: r.Method,
+		Route: auditText(r.URL.Path, 256), StatusCode: status, Outcome: audit.OutcomeForStatus(status),
+		ResourceType: resourceType, ResourceID: auditText(resourceID, maxClientIDLen),
 		RequestID: middleware.GetReqID(r.Context()), Details: map[string]string{"google_sub": sub},
 	}
 	for k, v := range details {
-		ev.Details[k] = truncateString(v, maxClientIDLen)
+		ev.Details[k] = auditText(v, maxClientIDLen)
 	}
 	ev.TraceID, ev.SpanID = audit.ParseTraceparent(r.Header.Get("traceparent"))
 	s.audit.Record(ev)
+}
+
+// auditText is a client-chosen value made fit for the audit log: control
+// characters removed, valid UTF-8, at most n bytes.
+func auditText(v string, n int) string {
+	return truncateString(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, v), n)
 }
 
 // mgmtRequest returns the caller, writing a 500 when the middleware did not

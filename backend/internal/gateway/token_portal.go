@@ -309,8 +309,16 @@ func (s *Server) handlePortalCreateTokenOrder(w http.ResponseWriter, r *http.Req
 		payMethod = store.PayMethodGateway
 	}
 	fail := func(aerr *apiErr) {
-		s.portalAudit(r, u.GoogleSub, "portal.token.order", "token_orders", strings.TrimSpace(body.KeyID), aerr.Status,
-			map[string]string{"package_id": body.PackageID, "pay_method": payMethod, "code": aerr.Code})
+		// Only ids that could name something reach the log.
+		keyID, pkgID := strings.TrimSpace(body.KeyID), strings.TrimSpace(body.PackageID)
+		if !validClientID(keyID) {
+			keyID = ""
+		}
+		if !validClientID(pkgID) {
+			pkgID = ""
+		}
+		s.portalAudit(r, u.GoogleSub, "portal.token.order", "token_orders", keyID, aerr.Status,
+			map[string]string{"package_id": pkgID, "pay_method": payMethod, "code": aerr.Code})
 		writePortalOrderErr(w, aerr)
 	}
 	if payMethod != store.PayMethodGateway && payMethod != store.PayMethodBalance {
@@ -438,7 +446,7 @@ func (s *Server) checkoutTokenOrder(r *http.Request, u store.PortalUser, body cr
 
 	existing, err := s.db.PaymentOrders().GetByIdempotencyKey(ctx, idem)
 	if err == nil {
-		if existing.KeyID != payg.ID || existing.Product != store.ProductToken || existing.PayMethod == store.PayMethodBalance ||
+		if existing.KeyID != payg.ID || existing.GoogleSub != u.GoogleSub || existing.Product != store.ProductToken || existing.PayMethod == store.PayMethodBalance ||
 			existing.TokenPackageID != pkgID || !target.matches(existing) {
 			return o, false, errIdempotencyConflict
 		}
@@ -469,8 +477,6 @@ func (s *Server) checkoutTokenOrder(r *http.Request, u store.PortalUser, body cr
 			return o, false, aerr
 		}
 		targetName = tk.Name
-	} else if aerr := s.checkTokenKeyRoom(ctx, nil, fresh); aerr != nil {
-		return o, false, aerr
 	}
 	now := time.Now()
 	balances, err := s.keyPurchaseBalances(ctx, fresh.GoogleSub, target.keyID)
@@ -495,9 +501,23 @@ func (s *Server) checkoutTokenOrder(r *http.Request, u store.PortalUser, body cr
 	if err != nil {
 		return o, false, s.internalAPIErr(err)
 	}
-	checkout := tokenCheckout{pkg: pkg, payIDR: pay, discountPct: fresh.TokenDiscountPct, target: target}
+	checkout := tokenCheckout{sub: fresh.GoogleSub, pkg: pkg, payIDR: pay, discountPct: fresh.TokenDiscountPct, target: target}
 	if open, found := s.openTokenOrder(orders, checkout, now); found {
 		return open, false, nil
+	}
+	if target.keyID == "" {
+		// Each payable new-key link may still become a key, so it counts
+		// against the limit; parallel checkouts cannot pass it.
+		pending := 0
+		for _, po := range orders {
+			if po.GoogleSub == fresh.GoogleSub && po.Product == store.ProductToken && po.PayMethod != store.PayMethodBalance &&
+				po.TokenNewKey && s.paymentLinkOpen(po, now) {
+				pending++
+			}
+		}
+		if aerr := s.checkTokenKeyRoomPlus(ctx, nil, fresh, pending); aerr != nil {
+			return o, false, aerr
+		}
 	}
 
 	p := s.cfg.Payment
@@ -551,13 +571,11 @@ type tokenCheckoutTarget struct {
 }
 
 // matches reports whether order o buys into this target. An order made
-// before checkouts named a target counts as a new key without a name.
+// before checkouts named a target matches nothing: settled, it would top up
+// the user's only key, which no new request asks for implicitly.
 func (t tokenCheckoutTarget) matches(o store.PaymentOrder) bool {
 	if t.keyID != "" {
 		return !o.TokenNewKey && o.TokenKeyID == t.keyID
-	}
-	if !o.TokenNewKey && o.TokenKeyID == "" {
-		return t.name == ""
 	}
 	return o.TokenNewKey && o.TokenKeyName == t.name
 }
@@ -565,6 +583,7 @@ func (t tokenCheckoutTarget) matches(o store.PaymentOrder) bool {
 // tokenCheckout is what a gateway checkout asks for: a package, at a price,
 // into a target.
 type tokenCheckout struct {
+	sub         string
 	pkg         store.TokenPackage
 	payIDR      int64
 	discountPct int
@@ -581,7 +600,7 @@ func (s *Server) openTokenOrder(orders []store.PaymentOrder, c tokenCheckout, no
 	found := false
 	pkg := c.pkg
 	for _, o := range orders {
-		if o.Product != store.ProductToken || o.PayMethod == store.PayMethodBalance ||
+		if o.GoogleSub != c.sub || o.Product != store.ProductToken || o.PayMethod == store.PayMethodBalance ||
 			o.TokenPackageID != pkg.ID || o.TokenFamilyID != pkg.FamilyID || !s.paymentLinkOpen(o, now) {
 			continue
 		}
@@ -590,9 +609,7 @@ func (s *Server) openTokenOrder(orders []store.PaymentOrder, c tokenCheckout, no
 			!sameLimit(o.TokenRPMLimit, pkg.RPMLimit) || !sameLimit(o.TokenConcurrencyLimit, pkg.ConcurrencyLimit) {
 			continue
 		}
-		// A legacy order without a target is never reused: it would top up
-		// the user's only key, which this checkout may not ask for.
-		if (o.TokenKeyID == "" && !o.TokenNewKey) || !c.target.matches(o) {
+		if !c.target.matches(o) {
 			continue
 		}
 		if !found || o.CreatedAt.After(best.CreatedAt) {
