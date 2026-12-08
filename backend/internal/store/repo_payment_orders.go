@@ -46,6 +46,12 @@ func (r *PaymentOrderRepo) insert(ctx context.Context, ex sqlExec, o PaymentOrde
 	if payMethod == "" {
 		payMethod = PayMethodGateway
 	}
+	if source != OrderSourcePortal && source != OrderSourceAPI {
+		return fmt.Errorf("store: payment order source %q is not portal or api", source)
+	}
+	if payMethod != PayMethodGateway && payMethod != PayMethodBalance {
+		return fmt.Errorf("store: payment order pay method %q is not gateway or balance", payMethod)
+	}
 	q := r.db.rebind(`INSERT INTO payment_orders (` + paymentOrderCols + `)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?)`)
@@ -267,20 +273,27 @@ func (r *PaymentOrderRepo) PaidTotalsSince(ctx context.Context, since time.Time)
 // PaidTotalsBetween is PaidTotalsSince limited to orders paid before until.
 // A zero until means no upper bound.
 func (r *PaymentOrderRepo) PaidTotalsBetween(ctx context.Context, since, until time.Time) (PaidOrderTotals, error) {
-	return r.paidTotals(ctx, ProductCredit, since, until)
+	return r.paidTotals(ctx, ProductCredit, "", since, until)
 }
 
-// PaidTokenTotalsBetween is PaidTotalsBetween for token package orders.
+// PaidTokenTotalsBetween is PaidTotalsBetween for token package orders paid
+// through the payment gateway; orders paid from a balance are left out.
 // CreditMicros is always zero for them.
 func (r *PaymentOrderRepo) PaidTokenTotalsBetween(ctx context.Context, since, until time.Time) (PaidOrderTotals, error) {
-	return r.paidTotals(ctx, ProductToken, since, until)
+	return r.paidTotals(ctx, ProductToken, " AND pay_method <> '"+PayMethodBalance+"'", since, until)
 }
 
-func (r *PaymentOrderRepo) paidTotals(ctx context.Context, product string, since, until time.Time) (PaidOrderTotals, error) {
-	where := ""
+// BalanceTokenTotalsBetween totals token package orders paid from a PAYG
+// balance in [since, until). That money came in earlier as credit top-ups,
+// so it is reported apart from token cash.
+func (r *PaymentOrderRepo) BalanceTokenTotalsBetween(ctx context.Context, since, until time.Time) (PaidOrderTotals, error) {
+	return r.paidTotals(ctx, ProductToken, " AND pay_method = '"+PayMethodBalance+"'", since, until)
+}
+
+func (r *PaymentOrderRepo) paidTotals(ctx context.Context, product, where string, since, until time.Time) (PaidOrderTotals, error) {
 	args := []any{product, string(PaymentCompleted), string(PaymentManual), formatTime(since)}
 	if !until.IsZero() {
-		where = " AND COALESCE(NULLIF(paid_at, ''), created_at) < ?"
+		where += " AND COALESCE(NULLIF(paid_at, ''), created_at) < ?"
 		args = append(args, formatTime(until))
 	}
 	q := r.db.rebind(`SELECT COUNT(*), COALESCE(SUM(amount_idr), 0), COALESCE(SUM(credit_micros), 0)

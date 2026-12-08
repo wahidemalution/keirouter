@@ -818,6 +818,12 @@ var debitTimeout = 5 * time.Second
 // work; when the deadline passes, its transaction must roll back and it
 // returns the context error.
 //
+// A context error does not prove nothing was written: the deadline can pass
+// while apply's commit is landing, so the commit may have happened. The
+// outcome is then unknown, and apply must be idempotent: the caller writes a
+// record keyed by its own idempotency value in the same transaction and
+// looks it up before debiting again.
+//
 // The minimum-balance gate of Reserve does not apply: a purchase may spend
 // the balance to exactly zero. The gate only stops near-empty keys from
 // starting requests.

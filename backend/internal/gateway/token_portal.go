@@ -456,33 +456,41 @@ func (s *Server) handlePortalCreateTokenOrder(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusCreated, tokenOrderResponse(o))
 }
 
-// checkoutFamily applies the family rules to a checkout: the package needs a
-// family, a disabled family sells only to users whose balance in it is still
-// active, and a days package needs that balance to be active. It writes the
-// error response itself.
+// checkoutFamily applies the family rules (familyRuleErr) to a gateway
+// checkout of the user's oldest key. It writes the error response itself.
 func (s *Server) checkoutFamily(w http.ResponseWriter, ctx context.Context, sub string, pkg store.TokenPackage, now time.Time) (store.TokenFamily, bool) {
-	notOnSale := func() (store.TokenFamily, bool) {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{
-			"message": "this token family is not on sale", "type": "invalid_request_error",
-			"code": "family_not_on_sale",
-		}})
-		return store.TokenFamily{}, false
-	}
-	if pkg.FamilyID == "" {
-		return notOnSale()
-	}
-	fam, err := s.db.TokenFamilies().Get(ctx, pkg.FamilyID)
-	if errors.Is(err, store.ErrNotFound) {
-		return notOnSale()
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-		return store.TokenFamily{}, false
-	}
 	balances, err := s.portalCheckoutBalances(ctx, sub)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return store.TokenFamily{}, false
+	}
+	fam, aerr, err := s.familyRuleErr(ctx, pkg, balances, now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return store.TokenFamily{}, false
+	}
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return store.TokenFamily{}, false
+	}
+	return fam, true
+}
+
+// familyRuleErr applies the family rules to buying pkg into the key that
+// holds balances: the package needs a family, a disabled family sells only
+// to a key whose balance in it is still active, and a days package needs
+// that balance to be active. A refusal comes back as aerr.
+func (s *Server) familyRuleErr(ctx context.Context, pkg store.TokenPackage, balances []store.TokenFamilyBalance, now time.Time) (store.TokenFamily, *apiErr, error) {
+	notOnSale := newAPIErr(http.StatusConflict, "family_not_on_sale", "this token family is not on sale")
+	if pkg.FamilyID == "" {
+		return store.TokenFamily{}, notOnSale, nil
+	}
+	fam, err := s.db.TokenFamilies().Get(ctx, pkg.FamilyID)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.TokenFamily{}, notOnSale, nil
+	}
+	if err != nil {
+		return store.TokenFamily{}, nil, err
 	}
 	var held *store.TokenFamilyBalance
 	for i := range balances {
@@ -491,32 +499,40 @@ func (s *Server) checkoutFamily(w http.ResponseWriter, ctx context.Context, sub 
 		}
 	}
 	if !fam.Enabled && (held == nil || !now.Before(held.ExpiresAt)) {
-		return notOnSale()
+		return store.TokenFamily{}, notOnSale, nil
 	}
 	if pkg.Kind == store.TokenPackageDays && (held == nil || !now.Before(held.ExpiresAt)) {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{
-			"message": "a days package needs an active token package in its family", "type": "invalid_request_error",
-			"code": "no_active_package",
-		}})
-		return store.TokenFamily{}, false
+		return store.TokenFamily{}, newAPIErr(http.StatusConflict, "no_active_package", "a days package needs an active token package in its family"), nil
 	}
-	return fam, true
+	return fam, nil, nil
 }
 
-// portalCheckoutBalances returns the balances a portal checkout of the user
-// sub buys into: those of the user's oldest token key, plus, in a family that
-// key has no balance in, the user's owner-less balance, which the purchase
-// adopts (fulfilTokenOrderOnTx).
+// portalCheckoutBalances returns the balances a portal gateway checkout of
+// the user sub buys into: those of the user's oldest token key (see
+// keyPurchaseBalances).
 func (s *Server) portalCheckoutBalances(ctx context.Context, sub string) ([]store.TokenFamilyBalance, error) {
-	var out []store.TokenFamilyBalance
+	keyID := ""
 	tk, err := s.oldestTokenKey(ctx, sub)
 	switch {
 	case err == nil:
-		if out, err = s.db.TokenFamilyBalances().ListByKey(ctx, tk.KeyID); err != nil {
-			return nil, err
-		}
+		keyID = tk.KeyID
 	case !errors.Is(err, store.ErrNotFound):
 		return nil, err
+	}
+	return s.keyPurchaseBalances(ctx, sub, keyID)
+}
+
+// keyPurchaseBalances returns the balances a purchase into the token key
+// keyID of the user sub lands on: the key's own, plus, in a family the key
+// has no balance in, the user's owner-less balance, which the purchase
+// adopts (fulfilTokenOrderOnTx). An empty keyID stands for a new key.
+func (s *Server) keyPurchaseBalances(ctx context.Context, sub, keyID string) ([]store.TokenFamilyBalance, error) {
+	var out []store.TokenFamilyBalance
+	if keyID != "" {
+		var err error
+		if out, err = s.db.TokenFamilyBalances().ListByKey(ctx, keyID); err != nil {
+			return nil, err
+		}
 	}
 	all, err := s.db.TokenFamilyBalances().ListBySub(ctx, sub)
 	if err != nil {

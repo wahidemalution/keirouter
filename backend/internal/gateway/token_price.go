@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"errors"
+	"fmt"
 	"math"
 )
 
@@ -16,7 +17,7 @@ const maxTokenDiscountPct = 90
 // normal is limited to MaxInt64/100 so the product cannot overflow.
 func discountedIDR(normal int64, pct int) (int64, error) {
 	if pct < 0 || pct > maxTokenDiscountPct {
-		return 0, errors.New("discount percent must be between 0 and 90")
+		return 0, fmt.Errorf("discount percent must be between 0 and %d", maxTokenDiscountPct)
 	}
 	if normal < 0 {
 		return 0, errors.New("price must not be negative")
@@ -25,5 +26,10 @@ func discountedIDR(normal int64, pct int) (int64, error) {
 		return 0, errors.New("price is out of range")
 	}
 	num := normal * int64(100-pct)
-	return (num + 99) / 100, nil
+	// Not (num+99)/100: at normal == MaxInt64/100 the +99 overflows.
+	q := num / 100
+	if num%100 != 0 {
+		q++
+	}
+	return q, nil
 }

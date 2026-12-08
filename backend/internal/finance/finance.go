@@ -55,8 +55,13 @@ type Overview struct {
 	PaidOrders                                                       int64
 	TokenInIDR                                                       int64
 	TokenOrders                                                      int64
-	OutstandingCreditUSD                                             float64
-	InFlight                                                         int64
+	// TokenFromBalanceIDR and TokenFromBalanceOrders are token packages
+	// paid from a PAYG balance: spent credit, not new cash, so they are
+	// kept out of TokenInIDR.
+	TokenFromBalanceIDR    int64
+	TokenFromBalanceOrders int64
+	OutstandingCreditUSD   float64
+	InFlight               int64
 }
 
 // BuildOverview sums rows into an Overview. paid holds PAYG credit top-ups and

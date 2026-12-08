@@ -130,6 +130,10 @@ func (s *Server) adminApprovePaymentOrder(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
+	if order.PayMethod == store.PayMethodBalance {
+		writeError(w, http.StatusConflict, "order was paid from the balance")
+		return
+	}
 	if !order.Status.Settleable() {
 		writeError(w, http.StatusConflict, "order is already "+string(order.Status))
 		return
@@ -220,6 +224,10 @@ func (s *Server) adminCancelPaymentOrder(w http.ResponseWriter, r *http.Request)
 	}
 	if p := productOrCredit(order.Product); p != store.ProductCredit && p != store.ProductToken {
 		writeError(w, http.StatusConflict, "only credit top-up and token package orders can be cancelled")
+		return
+	}
+	if order.PayMethod == store.PayMethodBalance {
+		writeError(w, http.StatusConflict, "order was paid from the balance")
 		return
 	}
 	if order.Status != store.PaymentPending {

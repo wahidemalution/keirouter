@@ -43,3 +43,13 @@ func TestDiscountedIDRRejectsBadAmount(t *testing.T) {
 	_, err = discountedIDR(math.MaxInt64/50, 0)
 	require.Error(t, err)
 }
+
+func TestDiscountedIDRAtOverflowBoundary(t *testing.T) {
+	// normal*100 fits int64 here; adding 99 before dividing would not.
+	got, err := discountedIDR(math.MaxInt64/100, 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(math.MaxInt64/100), got)
+	got, err = discountedIDR(math.MaxInt64/100, 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(math.MaxInt64/100)*99/100+1, got)
+}

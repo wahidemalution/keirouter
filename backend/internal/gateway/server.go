@@ -153,6 +153,11 @@ type Server struct {
 	hostingOrderLocks sync.Map // key id -> *sync.Mutex
 	// creditOrderLocks serializes credit top-up checkouts per API key.
 	creditOrderLocks sync.Map // key id -> *sync.Mutex
+	// balanceOrderBeforeCommit and balanceOrderAfterCommit are test hooks
+	// around the commit of a balance token purchase; an error they return
+	// stands for a deadline or a failed commit.
+	balanceOrderBeforeCommit func() error
+	balanceOrderAfterCommit  func() error
 	// couponChecks limits coupon lookups per API key against code guessing.
 	couponChecks     *ipLimiter
 	couponChecksOnce sync.Once

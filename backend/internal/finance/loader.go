@@ -121,6 +121,10 @@ func (l *Loader) build(ctx context.Context, rangeName string, start, until time.
 	if err != nil {
 		return Report{}, err
 	}
+	tokenBalance, err := l.DB.PaymentOrders().BalanceTokenTotalsBetween(ctx, start, until)
+	if err != nil {
+		return Report{}, err
+	}
 	outstanding, err := l.DB.Usage().OutstandingPortalCredit(ctx, store.DefaultTenantID)
 	if err != nil {
 		return Report{}, err
@@ -129,9 +133,11 @@ func (l *Loader) build(ctx context.Context, rangeName string, start, until time.
 	if err != nil {
 		return Report{}, err
 	}
+	o := BuildOverview(rangeRows, m, paid, tokenPaid, outstanding, l.inflight())
+	o.TokenFromBalanceIDR, o.TokenFromBalanceOrders = tokenBalance.AmountIDR, tokenBalance.Count
 	return Report{
 		Range:    rangeName,
-		Overview: BuildOverview(rangeRows, m, paid, tokenPaid, outstanding, l.inflight()),
+		Overview: o,
 		Series:   BuildSeries(plan, pts, m, now),
 	}, nil
 }

@@ -79,6 +79,13 @@ func (s *Server) handleSumopodWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if order.PayMethod == store.PayMethodBalance {
+		// Paid from the balance at creation; no gateway event applies.
+		s.log.Warn("webhook: event for a balance-paid order ignored", "order", order.ID, "event", ev.EventType)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+
 	switch ev.EventType {
 	case "payment.completed":
 		if order.Product == store.ProductHosting {
