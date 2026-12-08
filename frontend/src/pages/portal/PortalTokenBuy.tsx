@@ -24,7 +24,7 @@ import { groupOffersByFamily } from "../../lib/publicApi";
 import { safeHttpUrl } from "../../lib/safeUrl";
 import {
   KEY_NAME_MAX, UNKNOWN_PURCHASE_OUTCOME, afterPurchase, discountedIDR, formatMicrosUSD, keyLabel, keyNameError, purchaseAttempt,
-  purchaseResultOf, purchaseSig, type PurchaseAttempt, type TokenErrorInfo,
+  purchaseResultOf, purchaseSig, quoteIsComplete, type PurchaseAttempt, type TokenErrorInfo,
 } from "../../lib/tokenKeys";
 import { portal } from "../../lib/portalRoutes";
 import { CTA, ChoiceCell, Empty, LoadError, ORDER, PageHeader, PanelCard, SUMMARY, TEXT_LINK, Spinner } from "./components";
@@ -352,7 +352,8 @@ function TokenBuy() {
       const fresh = priceChangedQuote(e);
       if (fresh) {
         // Show the new price; buying at it takes another press of Pay.
-        qc.setQueryData([QUOTE_QK, fresh.package_id], fresh);
+        if (quoteIsComplete(fresh)) qc.setQueryData([QUOTE_QK, fresh.package_id], fresh);
+        else qc.invalidateQueries({ queryKey: [QUOTE_QK] });
         setRefusal({
           message: `The price changed to ${formatIDR(fresh.pay_idr)}${
             method === "balance" && fresh.pay_micros > 0 ? ` (${formatMicrosUSD(fresh.pay_micros)} from your balance)` : ""

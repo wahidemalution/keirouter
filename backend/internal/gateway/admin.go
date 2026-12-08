@@ -798,17 +798,13 @@ func (s *Server) adminDeleteKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
-	// Deleting a portal user's PAYG key cascades away the binding and its
-	// token_keys rows; the token keys' cached expiry must not outlive them.
-	var orphanTokenKeys []string
+	// Deleting a portal user's PAYG key cascades away the binding, which
+	// ends the user: their token and management keys go first, as when the
+	// portal user is deleted.
 	if u, err := s.db.PortalUsers().GetByKey(r.Context(), id); err == nil {
-		keys, err := s.db.TokenKeys().ListBySub(r.Context(), u.GoogleSub)
-		if err != nil {
+		if err := s.deletePortalUserKeys(r.Context(), u.GoogleSub); err != nil {
 			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 			return
-		}
-		for _, k := range keys {
-			orphanTokenKeys = append(orphanTokenKeys, k.KeyID)
 		}
 	} else if !errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
@@ -819,9 +815,6 @@ func (s *Server) adminDeleteKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateTokenSub(id)
-	for _, k := range orphanTokenKeys {
-		s.invalidateTokenSub(k)
-	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

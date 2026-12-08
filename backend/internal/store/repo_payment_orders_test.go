@@ -157,3 +157,32 @@ func TestPaymentOrderTokenNewKeyRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, got.TokenNewKey)
 }
+
+func TestPaymentOrderRepo_SumBalancePaidByKey(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	token := func(id, payMethod string, status PaymentOrderStatus, micros int64) PaymentOrder {
+		o := sampleOrder(id)
+		o.Product, o.PayMethod, o.Status, o.BalanceMicros, o.CreditMicros = ProductToken, payMethod, status, micros, 0
+		if payMethod == PayMethodBalance {
+			o.Provider, o.ProviderPaymentID, o.PaymentLinkURL = "", "", ""
+		}
+		return o
+	}
+	require.NoError(t, db.PaymentOrders().Create(ctx, token("b1", PayMethodBalance, PaymentCompleted, 1_000_000)))
+	require.NoError(t, db.PaymentOrders().Create(ctx, token("b2", PayMethodBalance, PaymentCompleted, 250_000)))
+	require.NoError(t, db.PaymentOrders().Create(ctx, token("g1", PayMethodGateway, PaymentCompleted, 0)))
+	other := token("b3", PayMethodBalance, PaymentCompleted, 9_000_000)
+	other.KeyID = "key2"
+	require.NoError(t, db.PaymentOrders().Create(ctx, other))
+	credit := sampleOrder("c1")
+	credit.Status = PaymentCompleted
+	require.NoError(t, db.PaymentOrders().Create(ctx, credit))
+
+	sum, err := db.PaymentOrders().SumBalancePaidByKey(ctx, "key1")
+	require.NoError(t, err)
+	require.EqualValues(t, 1_250_000, sum)
+	sum, err = db.PaymentOrders().SumBalancePaidByKey(ctx, "nobody")
+	require.NoError(t, err)
+	require.EqualValues(t, 0, sum)
+}

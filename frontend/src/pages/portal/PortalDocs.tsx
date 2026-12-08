@@ -392,6 +392,7 @@ const MGMT_ERRORS: [string, string][] = [
   ["price_changed (409)", "expected_pay_micros is not today's price. Nothing was charged. The body also holds \"quote\" with the fresh quote fields; check it, then buy again."],
   ["order_not_applicable (409)", "The package could not be applied to that key at purchase time. Nothing was charged."],
   ["balance_changed (409)", "Your balance changed during the purchase. Nothing was charged; retry with the same Idempotency-Key."],
+  ["balance_not_eligible (409)", "Your PAYG plan has a token limit, so its balance cannot pay for packages. Nothing was charged."],
   ["token_key_limit (409)", "You hold the most token keys allowed. Top up a key, or ask the admin to raise the limit."],
   ["token_key_disabled (409)", "The key to top up is disabled."],
   ["payg_key_disabled (409)", "Your AI PAYG key is disabled or missing, so the balance cannot pay."],

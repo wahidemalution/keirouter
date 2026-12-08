@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -391,8 +390,8 @@ func TestAdminDeletePAYGKeyStopsTokenKey(t *testing.T) {
 	s.adminDeleteKey(del, withChiID(http.MethodDelete, "/keys/"+paygKey, paygKey))
 	require.Equal(t, http.StatusNoContent, del.Code, del.Body.String())
 
+	// The token key is deleted with the PAYG key, and its cached auth with it.
 	rec, called = callAuth(s, plain)
-	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	require.True(t, strings.Contains(rec.Body.String(), "token_package_expired"))
+	require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 	require.False(t, called)
 }

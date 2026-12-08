@@ -627,8 +627,11 @@ func TestPortalClaimRefusesManagementKey(t *testing.T) {
 	addMgmtPortalUser(t, s, "sub-mgmt-owner")
 	plain, _ := createManagementKey(t, s, "sub-mgmt-owner")
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, portalReq(http.MethodPost, "/portal/auth/claim", `{"api_key":"`+plain+`"}`, tok))
+	req := portalReq(http.MethodPost, "/portal/auth/claim", `{"api_key":"`+plain+`"}`, tok)
+	req.Header.Set("Content-Type", "application/json")
+	s.Handler().ServeHTTP(rec, req)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "management key cannot be claimed")
 }
 
 func TestManagementAPIRefusesOverlongIDs(t *testing.T) {

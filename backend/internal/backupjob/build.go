@@ -55,6 +55,9 @@ var sealedColumnPairs = []struct{ table, dek, ct string }{
 	{"accounts", "refresh_wrapped_dek", "refresh_ciphertext"},
 	{"portal_users", "sealed_wrapped_dek", "sealed_ciphertext"},
 	{"hosting_instances", "password_wrapped_dek", "password_ciphertext"},
+	{"token_keys", "sealed_dek", "sealed_ct"},
+	// Legacy copies from before token_keys; kept readable all the same.
+	{"token_subscriptions", "sealed_dek", "sealed_ct"},
 }
 
 // Export dumps the database with every master-key secret re-encrypted under

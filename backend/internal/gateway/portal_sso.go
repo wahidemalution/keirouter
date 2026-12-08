@@ -506,20 +506,9 @@ func (s *Server) adminDeletePortalUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the bansos key is managed from the Bansos page")
 		return
 	}
-	// The token keys would outlive the binding: their token_keys rows
-	// cascade away with the portal user, leaving keys with no expiry. They
-	// go first, with their family balances and budgets, and so do the
-	// user's owner-less balances and their budgets.
-	tkeys, err := s.db.TokenKeys().ListBySub(r.Context(), sub)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-		return
-	}
-	ids := make([]string, 0, len(tkeys))
-	for _, k := range tkeys {
-		ids = append(ids, k.KeyID)
-	}
-	if err := s.deleteTokenKeys(r.Context(), sub, ids, true); err != nil {
+	// The token and management keys would outlive the binding: their rows
+	// cascade away with the portal user, leaving api keys behind.
+	if err := s.deletePortalUserKeys(r.Context(), sub); err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
@@ -607,15 +596,26 @@ func (s *Server) applyPortalPlan(ctx context.Context, keyID string, plan *store.
 		return err
 	}
 	// Portal keys are prepaid: the effective limit is the plan's starter
-	// allowance plus all completed/manual payment credit already purchased, so
-	// re-basing a plan never resets paid balance.
+	// allowance plus all completed/manual payment credit already purchased,
+	// less the token packages paid from that balance, so re-basing a plan
+	// neither resets paid balance nor refunds packages.
 	var wantLimit int64
 	if plan != nil {
 		paid, err := s.db.PaymentOrders().SumCompletedCreditByKey(ctx, keyID)
 		if err != nil {
 			return err
 		}
-		wantLimit = plan.LimitMicros + paid
+		spent, err := s.db.PaymentOrders().SumBalancePaidByKey(ctx, keyID)
+		if err != nil {
+			return err
+		}
+		wantLimit = plan.LimitMicros + paid - spent
+		// The budget engine reads limit_micros 0 with a token limit as "no
+		// USD cap". A key that spent its balance on packages has none left,
+		// so it gets a limit the USD check refuses.
+		if spent > 0 && plan.LimitTokens > 0 && wantLimit == 0 {
+			wantLimit = -1
+		}
 	}
 	switch {
 	case !wantBudget:

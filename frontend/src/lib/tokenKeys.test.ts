@@ -19,6 +19,7 @@ import {
   purchaseAttempt,
   purchaseResultOf,
   purchaseSig,
+  quoteIsComplete,
   readPage,
   reasonError,
   sortFamilies,
@@ -116,6 +117,7 @@ test("each error code maps to its own message and action", () => {
     ["no_active_package", /^Extra days need an active balance/, "buy"],
     ["price_changed", /^The price changed since it was shown\./, "none"],
     ["balance_changed", /^Your balance changed while this purchase was running, so nothing was charged\./, "retry"],
+    ["balance_not_eligible", /^Your plan limits tokens, so its balance cannot buy token packages\./, "none"],
     ["disabled_by_admin", /^An admin disabled this key\. Only the admin can enable it again\.$/, "none"],
     ["invalid_pay_method", /^Choose to pay from your balance or through the payment gateway\.$/, "none"],
     ["key_not_revealable", /^This key cannot be shown again\. Rotate it/, "none"],
@@ -222,4 +224,12 @@ test("names count characters, not UTF-16 units", () => {
   assert.equal(charCount(emoji), 80);
   assert.equal(keyNameError(emoji, true), null);
   assert.match(keyNameError(emoji + "a", true) ?? "", /at most 80/);
+});
+
+test("quoteIsComplete: a gateway price_changed quote built without a rate is not cached", () => {
+  const q = { package_id: "p", normal_idr: 59000, pay_idr: 59000, discount_pct: 0, pay_micros: 0, rate_micros: 0, balance_micros: 0, balance_after_micros: 0, gateway_allowed: true };
+  assert.equal(quoteIsComplete(q), false);
+  assert.equal(quoteIsComplete({ ...q, pay_micros: 3_687_500, rate_micros: 16_000_000_000, balance_micros: 5_000_000 }), true);
+  // A real quote may hold an empty balance; the rate is what tells.
+  assert.equal(quoteIsComplete({ ...q, pay_micros: 3_687_500, rate_micros: 16_000_000_000 }), true);
 });

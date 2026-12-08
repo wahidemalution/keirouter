@@ -145,6 +145,8 @@ const balanceOrderReason = "paid from the PAYG balance"
 // the purchase transaction; the client retries with the same key.
 var errBalanceChanged = newAPIErr(http.StatusConflict, "balance_changed", "the PAYG balance changed during the purchase; retry with the same idempotency key")
 
+var errBalanceNotEligible = newAPIErr(http.StatusConflict, "balance_not_eligible", "this PAYG plan has a token limit; its balance cannot buy token packages")
+
 var errIdempotencyKeyRequired = newAPIErr(http.StatusBadRequest, "idempotency_key_required", "an idempotency key is required")
 
 // checkIdempotencyKey refuses a client idempotency key that is too long or
@@ -378,6 +380,11 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 func (s *Server) applyBalanceOrder(ctx context.Context, user store.PortalUser, payg store.APIKey, b store.Budget, order store.PaymentOrder, now time.Time) (keyID, plaintext string, err error) {
 	if s.balanceOrderBeforeApply != nil {
 		s.balanceOrderBeforeApply()
+	}
+	// A token-capped budget reads limit_micros 0 as "no USD cap"; a debit
+	// that lands there would leave USD spend uncapped.
+	if b.LimitTokens > 0 {
+		return "", "", errBalanceNotEligible
 	}
 	tx, err := s.db.SQL().BeginTx(ctx, nil)
 	if err != nil {

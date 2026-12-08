@@ -493,7 +493,9 @@ func (s *Server) routes() chi.Router {
 	r.Get("/portal/token/packages", s.handlePortalTokenPackages)
 	r.Group(func(r chi.Router) {
 		r.Use(s.portalSessionMiddleware)
-		r.Post("/portal/auth/claim", s.handlePortalClaim)
+		// Claiming a key and opening a payment take the cross-site guard
+		// of the token routes.
+		r.With(s.portalWriteGuard).Post("/portal/auth/claim", s.handlePortalClaim)
 		// Portal-session data endpoints live under /portal/api/* so their
 		// paths never shadow the SPA routes /portal/key, /portal/usage and
 		// /portal/topup (a browser refresh must return the app, not JSON).
@@ -510,11 +512,11 @@ func (s *Server) routes() chi.Router {
 		r.Put("/portal/api/model-settings/{model}/providers/{provider}", s.handlePortalSetModelProvider)
 		r.Put("/portal/api/model-settings/{model}/final-fallback", s.handlePortalSetModelFinalFallback)
 		r.Get("/portal/api/topups", s.handlePortalTopups)
-		r.Post("/portal/api/topup/orders", s.handlePortalCreateOrder)
+		r.With(s.portalWriteGuard).Post("/portal/api/topup/orders", s.handlePortalCreateOrder)
 		r.Get("/portal/api/topup/orders", s.handlePortalListOrders)
 		r.Get("/portal/api/topup/orders/{id}", s.handlePortalGetOrder)
 		r.Get("/portal/api/hosting", s.handlePortalHosting)
-		r.Post("/portal/api/hosting/orders", s.handlePortalCreateHostingOrder)
+		r.With(s.portalWriteGuard).Post("/portal/api/hosting/orders", s.handlePortalCreateHostingOrder)
 		r.Get("/portal/api/hosting/instances/{id}/password", s.handlePortalHostingPassword)
 		r.Post("/portal/api/hosting/coupons/check", s.handlePortalCheckHostingCoupon)
 		s.mountPortalTokenRoutes(r)

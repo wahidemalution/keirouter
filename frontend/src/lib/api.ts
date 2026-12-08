@@ -2496,6 +2496,9 @@ export interface FinanceOverview {
   /** Token package orders paid in the range. */
   token_in_idr: number;
   token_orders: number;
+  /** Token packages paid from PAYG balance in the range. Not revenue: the credit was counted when sold. */
+  token_from_balance_idr: number;
+  token_from_balance_orders: number;
   outstanding_credit_usd: number;
   in_flight: number;
 }

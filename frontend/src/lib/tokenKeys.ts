@@ -178,6 +178,8 @@ export function tokenErrorInfo(code: string | undefined, serverMessage = "", min
       return { message: "The price changed since it was shown. Check the new price, then press Pay again to buy at it.", action: "none" };
     case "balance_changed":
       return { message: "Your balance changed while this purchase was running, so nothing was charged. Check the new price and balance, then try again.", action: "retry" };
+    case "balance_not_eligible":
+      return { message: "Your plan limits tokens, so its balance cannot buy token packages. Pay through the payment gateway, or ask the admin.", action: "none" };
     case "disabled_by_admin":
       return { message: "An admin disabled this key. Only the admin can enable it again.", action: "none" };
     case "invalid_pay_method":
@@ -221,6 +223,15 @@ export function tokenErrorInfo(code: string | undefined, serverMessage = "", min
     default:
       return { message: serverMessage || "Something went wrong. Try again.", action: "none" };
   }
+}
+
+/**
+ * A gateway checkout without an exchange rate refuses with price_changed and
+ * a quote whose USD fields are 0. Such a quote must not replace the cached
+ * one, or the page would read the balance as empty; refetch instead.
+ */
+export function quoteIsComplete(q: { rate_micros: number }): boolean {
+  return q.rate_micros > 0;
 }
 
 /** One purchase attempt: what was asked for, and its idempotency key. */

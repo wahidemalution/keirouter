@@ -70,6 +70,10 @@ export function FinanceOverview({
         />
         <Kpi icon={Package} label="Token packages" value={idr(o.token_in_idr)} hint={`${count(o.token_orders)} orders`} />
       </KpiGrid>
+      <p className="text-[12px] text-fg-muted">
+        Token packages paid from balance: <span className="font-medium tabular-nums text-fg">{idr(o.token_from_balance_idr ?? 0)}</span> from{" "}
+        {count(o.token_from_balance_orders ?? 0)} orders. Not counted above, because this credit was counted when it was bought.
+      </p>
       <KpiGrid cols={5} label={`Gateway revenue and provider cost, ${label}`}>
         <Kpi icon={Coins} label="Unused user credit" value={usd(o.outstanding_credit_usd)} hint="PAYG balance across all users right now" />
         <Kpi

@@ -117,6 +117,49 @@ func (s *Server) deleteTokenKeys(ctx context.Context, sub string, keyIDs []strin
 	return nil
 }
 
+// deletePortalUserKeys deletes everything a portal user holds besides the
+// PAYG key: token keys with their family balances and budgets, owner-less
+// balances, and management keys. Their rows would cascade away with the
+// portal user and leave the api keys behind. Call it before deleting the
+// user or the PAYG key.
+func (s *Server) deletePortalUserKeys(ctx context.Context, sub string) error {
+	tkeys, err := s.db.TokenKeys().ListBySub(ctx, sub)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(tkeys))
+	for _, k := range tkeys {
+		ids = append(ids, k.KeyID)
+	}
+	if err := s.deleteTokenKeys(ctx, sub, ids, true); err != nil {
+		return err
+	}
+	mkeys, err := s.db.ManagementKeys().ListBySub(ctx, sub)
+	if err != nil || len(mkeys) == 0 {
+		return err
+	}
+	tx, err := s.db.SQL().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, k := range mkeys {
+		if err := s.db.ManagementKeys().DeleteOnTx(ctx, tx, k.KeyID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err := s.identity.Keys().DeleteOnTx(ctx, tx, k.KeyID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, k := range mkeys {
+		s.identity.InvalidateAuthCacheForKey(k.KeyID)
+	}
+	return nil
+}
+
 // invalidateTokenKey drops the cached state of a token key and the cached
 // budgets of its balances, so a change takes effect immediately on this
 // instance. Call it after the change commits.

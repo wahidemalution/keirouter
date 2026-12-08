@@ -216,6 +216,19 @@ func (r *PaymentOrderRepo) SumCompletedCreditByKey(ctx context.Context, keyID st
 	return sum, nil
 }
 
+// SumBalancePaidByKey sums balance_micros across completed token orders paid
+// from the key's PAYG balance. Each such purchase lowered the key's limit, so
+// a plan re-base must take it off again.
+func (r *PaymentOrderRepo) SumBalancePaidByKey(ctx context.Context, keyID string) (int64, error) {
+	q := r.db.rebind(`SELECT COALESCE(SUM(balance_micros), 0) FROM payment_orders
+		WHERE key_id = ? AND product = ? AND pay_method = ? AND status = ?`)
+	var sum int64
+	if err := r.db.sql.QueryRowContext(ctx, q, keyID, ProductToken, PayMethodBalance, string(PaymentCompleted)).Scan(&sum); err != nil {
+		return 0, fmt.Errorf("store: sum balance-paid token orders: %w", err)
+	}
+	return sum, nil
+}
+
 func (r *PaymentOrderRepo) queryList(ctx context.Context, q string, args ...any) ([]PaymentOrder, error) {
 	rows, err := r.db.sql.QueryContext(ctx, q, args...)
 	if err != nil {
