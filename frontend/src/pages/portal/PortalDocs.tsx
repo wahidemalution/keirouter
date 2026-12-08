@@ -93,7 +93,7 @@ OPENAI_API_KEY=<YOUR_API_KEY>`,
   ];
 }
 
-type Api = "balance" | "pricing";
+type Api = "balance" | "pricing" | "packages";
 
 interface ApiDoc {
   id: Api;
@@ -107,7 +107,8 @@ interface ApiDoc {
 }
 
 // Shapes follow handleKeyUsage/keyBalance (backend/internal/gateway/handlers.go,
-// key_balance.go) and handlePricing (pricing.go). The numbers are examples.
+// key_balance.go), handlePricing (pricing.go) and handlePortalTokenPackages
+// (token_portal.go). The numbers are examples.
 function buildApis(baseURL: string): ApiDoc[] {
   return [
     {
@@ -237,6 +238,52 @@ function buildApis(baseURL: string): ApiDoc[] {
         "Limit: 30 requests per minute per key. Naming only models the key may not call returns 404.",
       ],
     },
+    {
+      id: "packages",
+      name: "Token Packages",
+      path: "/token-packages",
+      blurb: "The Token Packages on sale now: tokens, days, price and the models each one covers. No API key needed.",
+      curl: `curl ${baseURL}/token-packages`,
+      response: `{
+  "on_sale": true,
+  "packages": [
+    {
+      "id": "pkg_…",
+      "name": "100M tokens",
+      "kind": "tokens",
+      "tokens": 100000000,
+      "days": 30,
+      "price_idr": 150000,
+      "featured": true,
+      "rpm_limit": 60,
+      "concurrency_limit": 4,
+      "family": {
+        "id": "fam_…",
+        "name": "Family name",
+        "models": ["provider/model-id"]
+      }
+    }
+  ],
+  "models": ["provider/model-id"],
+  "terms_version": "…",
+  "rpm_limit": 60,
+  "concurrency_limit": 4
+}`,
+      fields: [
+        ["on_sale", "False while Token Packages are not sold. packages is then empty."],
+        ["packages[].kind", "tokens adds tokens to a family balance; days adds days to a balance that is still active."],
+        ["packages[].tokens, packages[].days", "What the package gives: the token amount and the days the balance stays valid."],
+        ["packages[].price_idr", "The price in Indonesian rupiah."],
+        ["packages[].family", "The model family the tokens belong to. Tokens can only be spent on that family's models."],
+        ["packages[].rpm_limit, packages[].concurrency_limit", "Requests per minute and parallel requests a key gets from this package. null means no limit."],
+        ["models", "Every model a Token Package key can call."],
+      ],
+      notes: [
+        "Packages are bought on the Token Packages page of the portal. There is no API to buy one.",
+        "No API key is needed, so a site or app can show the list before anyone signs up.",
+        "Limit: 60 requests per minute per IP address.",
+      ],
+    },
   ];
 }
 
@@ -312,7 +359,7 @@ export function PortalDocsPage() {
     <div className="tk-page">
       <PageHeader
         title="Docs"
-        subtitle="Connect your coding agents and CLI tools, and read your balance and live prices from the API."
+        subtitle="Connect your coding agents and CLI tools, and read your balance, live prices and Token Packages from the API."
       />
 
       <PanelCard title="Endpoint">
