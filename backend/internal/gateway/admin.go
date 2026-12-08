@@ -874,7 +874,7 @@ func (s *Server) adminUpdateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Disabled != nil {
-		if err := s.identity.SetDisabled(r.Context(), id, *body.Disabled); err != nil {
+		if err := s.adminSetKeyDisabled(r.Context(), id, *body.Disabled); err != nil {
 			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 			return
 		}
@@ -2892,7 +2892,7 @@ func (s *Server) adminCreateBudget(w http.ResponseWriter, r *http.Request) {
 
 // tokenFamilyBudgetMsg answers edits to a family balance's budget through the
 // generic API: changing its period or limit there would refill it for free.
-const tokenFamilyBudgetMsg = "token family balances are managed with POST /token-packages/subscriptions/{sub}/tokens, not the budgets API"
+const tokenFamilyBudgetMsg = "token family balances are managed with POST /token-packages/keys/{keyID}/tokens, not the budgets API"
 
 func (s *Server) adminDeleteBudget(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")

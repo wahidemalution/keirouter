@@ -6,12 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/mydisha/keirouter/backend/internal/audit"
+	"github.com/mydisha/keirouter/backend/internal/budget"
 	"github.com/mydisha/keirouter/backend/internal/store"
 	"github.com/mydisha/keirouter/backend/internal/tokenpkg"
 )
@@ -21,11 +26,14 @@ func (s *Server) mountTokenPackages(r chi.Router) {
 	r.Get("/token-packages/settings", s.adminGetTokenSettings)
 	r.Put("/token-packages/settings", s.adminPutTokenSettings)
 	r.Get("/token-packages/overview", s.adminTokenOverview)
-	r.Get("/token-packages/subscriptions", s.adminListTokenSubscriptions)
-	r.Post("/token-packages/subscriptions/{sub}/key/toggle", s.adminToggleTokenKey)
-	r.Post("/token-packages/subscriptions/{sub}/tokens", s.adminAdjustTokenKey)
-	r.Get("/token-packages/subscriptions/{sub}/token-adjustments", s.adminListTokenAdjustments)
-	r.Get("/token-packages/subscriptions/{sub}/orders", s.adminListTokenSubscriberOrders)
+	r.Get("/token-packages/users", s.adminListTokenUsers)
+	r.Get("/token-packages/users/{sub}", s.adminGetTokenUser)
+	r.Put("/token-packages/users/{sub}/discount", s.adminSetTokenUserDiscount)
+	r.Put("/token-packages/users/{sub}/key-limit", s.adminSetTokenUserKeyLimit)
+	r.Post("/token-packages/keys/{keyID}/toggle", s.adminToggleTokenKey)
+	r.Post("/token-packages/keys/{keyID}/tokens", s.adminAdjustTokenKey)
+	r.Get("/token-packages/keys/{keyID}/token-adjustments", s.adminListTokenAdjustments)
+	r.Post("/token-packages/management-keys/{keyID}/toggle", s.adminToggleManagementKey)
 	r.Get("/token-packages", s.adminListTokenPackages)
 	r.Post("/token-packages", s.adminCreateTokenPackage)
 	r.Put("/token-packages/{id}", s.adminUpdateTokenPackage)
@@ -380,125 +388,28 @@ func (s *Server) adminPutTokenSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tokenSettingsView(st, plan))
 }
 
-// tokenSubscriberRow is one subscriber with their key state and token usage.
-// sub is the user's oldest token key: the subscriber views know one key per
-// user.
-type tokenSubscriberRow struct {
-	sub         store.TokenKey
-	email       string
-	keyDisplay  string
-	disabled    bool
-	used, limit int64
-	active      bool
-}
-
-// remaining is the tokens the subscriber can still spend, never negative.
-func (r tokenSubscriberRow) remaining() int64 { return max(0, r.limit-r.used) }
-
-func (s *Server) tokenSubscriberRows(ctx context.Context, now time.Time) ([]tokenSubscriberRow, error) {
-	all, err := s.db.TokenKeys().List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	oldest := make(map[string]store.TokenKey, len(all))
-	for _, k := range all {
-		o, seen := oldest[k.GoogleSub]
-		if !seen || k.CreatedAt.Before(o.CreatedAt) || (k.CreatedAt.Equal(o.CreatedAt) && k.KeyID < o.KeyID) {
-			oldest[k.GoogleSub] = k
-		}
-	}
-	subs := make([]store.TokenKey, 0, len(oldest))
-	for _, k := range all {
-		if oldest[k.GoogleSub].KeyID == k.KeyID {
-			subs = append(subs, k)
-		}
-	}
-	users, err := s.db.PortalUsers().List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	emails := make(map[string]string, len(users))
-	for _, u := range users {
-		emails[u.GoogleSub] = u.Email
-	}
-	out := make([]tokenSubscriberRow, 0, len(subs))
-	for _, sub := range subs {
-		key, err := s.identity.Get(ctx, sub.KeyID)
-		if err != nil {
-			return nil, err
-		}
-		used, limit, err := s.tokenUsage(ctx, sub.KeyID, now)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, tokenSubscriberRow{
-			sub: sub, email: emails[sub.GoogleSub], keyDisplay: key.Display, disabled: key.Disabled,
-			used: used, limit: limit, active: now.Before(sub.ExpiresAt),
-		})
-	}
-	return out, nil
-}
-
-func (s *Server) adminListTokenSubscriptions(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.tokenSubscriberRows(r.Context(), time.Now())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-		return
-	}
-	fams, err := s.db.TokenFamilies().List(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-		return
-	}
-	names := make(map[string]string, len(fams))
-	for _, f := range fams {
-		names[f.ID] = f.Name
-	}
-	now := time.Now()
-	out := make([]map[string]any, 0, len(rows))
-	for _, row := range rows {
-		balances, err := s.adminSubscriberBalances(r.Context(), row.sub.KeyID, names, now)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-			return
-		}
-		out = append(out, map[string]any{
-			"balances":   balances,
-			"google_sub": row.sub.GoogleSub, "email": row.email, "key_id": row.sub.KeyID,
-			"key_display": row.keyDisplay, "used_tokens": row.used, "limit_tokens": row.limit,
-			"expires_at": row.sub.ExpiresAt.UTC().Format(time.RFC3339), "active": row.active,
-			"disabled": row.disabled,
-		})
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
 // tokenOverviewDays is how many UTC days the overview usage chart covers,
 // today included.
 const tokenOverviewDays = 30
 
 // adminTokenOverview returns the token package totals for the Overview tab:
-// subscriber counts, unspent tokens and daily usage of every token key.
-// Unspent tokens only count active subscriptions: an expired one forfeits
-// its rest when the next package restarts the period.
+// user and key counts, unspent tokens and daily usage of every token key.
+// The subscriber counts are users holding at least one token key, those
+// with an active key, and those whose keys are all disabled. Unspent tokens
+// only count running family balances: an expired one forfeits its rest when
+// the next package restarts the period.
 func (s *Server) adminTokenOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := time.Now()
-	rows, err := s.tokenSubscriberRows(ctx, now)
+	users, active, disabled, keys, err := s.db.TokenKeys().TokenHolderCounts(ctx, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
-	var active, disabled, unused, used int64
-	for _, row := range rows {
-		used += row.used
-		if row.disabled {
-			disabled++
-		}
-		if row.active {
-			active++
-			unused += row.remaining()
-		}
+	used, unused, err := s.tokenBalanceTotals(ctx, now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
 	}
 	first := now.UTC().AddDate(0, 0, -(tokenOverviewDays - 1))
 	days, err := s.db.TokenKeys().DailyTokens(ctx, first.Format("2006-01-02"))
@@ -524,9 +435,10 @@ func (s *Server) adminTokenOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"upstream_cost":        upstream,
-		"subscribers_total":    len(rows),
+		"subscribers_total":    users,
 		"subscribers_active":   active,
 		"subscribers_disabled": disabled,
+		"token_keys_total":     keys,
 		"unused_tokens":        unused,
 		"used_tokens_total":    used,
 		"used_tokens_range":    rangeTokens,
@@ -535,30 +447,38 @@ func (s *Server) adminTokenOverview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// adminToggleTokenKey flips the disabled flag of a subscriber's token key
-// (their oldest, while this route is keyed by user).
-func (s *Server) adminToggleTokenKey(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	sub, err := s.oldestTokenKey(ctx, chi.URLParam(r, "sub"))
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "token subscription not found")
-		return
-	}
+// tokenBalanceTotals sums the tokens used by every token key's family
+// balances, and the tokens still left on the balances running at now.
+func (s *Server) tokenBalanceTotals(ctx context.Context, now time.Time) (used, unused int64, err error) {
+	all, err := s.db.TokenKeys().List(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-		return
+		return 0, 0, err
 	}
-	key, err := s.identity.Get(ctx, sub.KeyID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-		return
+	for _, k := range all {
+		bals, err := s.db.TokenFamilyBalances().ListByKey(ctx, k.KeyID)
+		if err != nil {
+			return 0, 0, err
+		}
+		for _, b := range bals {
+			_, u, err := s.db.Usage().SpendAndTokens(ctx, store.ScopeTokenFamily, b.ID, budget.PeriodStart("total", now))
+			if err != nil {
+				return 0, 0, err
+			}
+			used += u
+			if !now.Before(b.ExpiresAt) {
+				continue
+			}
+			bud, err := s.budgets.Get(ctx, b.BudgetID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return 0, 0, err
+			}
+			unused += max(0, bud.LimitTokens-u)
+		}
 	}
-	disabled := !key.Disabled
-	if err := s.identity.SetDisabled(ctx, sub.KeyID, disabled); err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"disabled": disabled})
+	return used, unused, nil
 }
 
 // tokenUpstreamCostView is what token package usage cost at the upstream
@@ -586,47 +506,350 @@ func (s *Server) tokenUpstreamCostView(ctx context.Context, rangeStart time.Time
 	}, nil
 }
 
-// adminListTokenSubscriberOrders returns one portal user's token package
-// orders, newest first, with what each order bought, for auditing a balance.
-func (s *Server) adminListTokenSubscriberOrders(w http.ResponseWriter, r *http.Request) {
+// Audit actions of the per-user token settings an admin edits. They are
+// recorded with the values, apart from the auditAdmin row that only names
+// the body fields.
+const (
+	tokenUserDiscountAction = "token_user.discount"
+	tokenUserKeyLimitAction = "token_user.key_limit"
+)
+
+const (
+	tokenUsersDefaultLimit = 20
+	tokenUsersMaxPage      = 1_000_000
+	maxTokenUserQueryLen   = 200
+	maxGoogleSubLen        = 255
+	maxAdminReasonLen      = 500
+	// adminUserOrdersLimit is how many of a user's newest orders the admin
+	// user detail shows.
+	adminUserOrdersLimit = 100
+	tokenUserSpendWindow = 30 * 24 * time.Hour
+)
+
+var (
+	errTokenUserNotFound = newAPIErr(http.StatusNotFound, "user_not_found", "token package user not found")
+	errInvalidQuery      = newAPIErr(http.StatusBadRequest, "invalid_query", "the search has up to 200 characters, without control characters")
+	errInvalidPage       = newAPIErr(http.StatusBadRequest, "invalid_page", "page must be a whole number from 1")
+	errInvalidListLimit  = newAPIErr(http.StatusBadRequest, "invalid_limit", "limit must be a whole number from 1")
+	errInvalidDiscount   = newAPIErr(http.StatusBadRequest, "invalid_discount", "discount_pct must be a whole number from 0 to 90")
+	errInvalidKeyLimit   = newAPIErr(http.StatusBadRequest, "invalid_key_limit", "token_key_limit must be 0 (the default, 100) or a whole number from 1 to 10000")
+	errReasonRequired    = newAPIErr(http.StatusBadRequest, "reason_required", "a reason is required")
+	errReasonTooLong     = newAPIErr(http.StatusBadRequest, "reason_too_long", "the reason must be 500 characters or fewer")
+)
+
+// tokenUserJSON is one user in the admin token users list.
+type tokenUserJSON struct {
+	GoogleSub      string `json:"google_sub"`
+	Email          string `json:"email"`
+	TokenKeys      int    `json:"token_keys"`
+	TokenKeyLimit  int    `json:"token_key_limit"`
+	ActiveKeys     int    `json:"active_keys"`
+	ManagementKeys int    `json:"management_keys"`
+	Spend30dIDR    int64  `json:"spend_30d_idr"`
+	DiscountPct    int    `json:"discount_pct"`
+}
+
+func tokenUserJSONOf(u store.TokenUserSummary) tokenUserJSON {
+	return tokenUserJSON{
+		GoogleSub: u.GoogleSub, Email: u.Email, TokenKeys: u.TokenKeys, TokenKeyLimit: u.TokenKeyLimit,
+		ActiveKeys: u.ActiveKeys, ManagementKeys: u.ManagementKeys, Spend30dIDR: u.Spend30dIDR, DiscountPct: u.DiscountPct,
+	}
+}
+
+// validGoogleSub reports whether sub, taken from a URL, can name a user.
+func validGoogleSub(sub string) bool {
+	return sub != "" && len(sub) <= maxGoogleSubLen && cleanClientText(sub)
+}
+
+// positiveQueryInt reads the whole number query parameter name, def when it
+// is absent, and false when it is not a number from 1 to max.
+func positiveQueryInt(r *http.Request, name string, def, max int) (int, bool) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return def, true
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > max {
+		return 0, false
+	}
+	return n, true
+}
+
+// adminListTokenUsers returns a page of the users holding token or
+// management keys, by email. q searches emails and key displays and names.
+// A limit above the cap is cut to it.
+func (s *Server) adminListTokenUsers(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(q) > maxTokenUserQueryLen || !cleanClientText(q) {
+		writeAPIErr(w, errInvalidQuery)
+		return
+	}
+	limit, ok := positiveQueryInt(r, "limit", tokenUsersDefaultLimit, int(^uint(0)>>1))
+	if !ok {
+		writeAPIErr(w, errInvalidListLimit)
+		return
+	}
+	limit = min(limit, tokenListMaxLimit)
+	page, ok := positiveQueryInt(r, "page", 1, tokenUsersMaxPage)
+	if !ok {
+		writeAPIErr(w, errInvalidPage)
+		return
+	}
+	now := time.Now()
+	users, total, err := s.db.TokenKeys().PageTokenUsers(r.Context(), q, (page-1)*limit, limit, now, now.Add(-tokenUserSpendWindow))
+	if err != nil {
+		writeAPIErr(w, s.internalAPIErr(err))
+		return
+	}
+	out := make([]tokenUserJSON, 0, len(users))
+	for _, u := range users {
+		out = append(out, tokenUserJSONOf(u))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": out, "total": total})
+}
+
+// adminGetTokenUser returns one user with all their token keys, their
+// management keys and their newest token orders.
+func (s *Server) adminGetTokenUser(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	googleSub := chi.URLParam(r, "sub")
-	if _, err := s.oldestTokenKey(ctx, googleSub); errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "token subscription not found")
-		return
-	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+	sub := chi.URLParam(r, "sub")
+	if !validGoogleSub(sub) {
+		writeAPIErr(w, errTokenUserNotFound)
 		return
 	}
-	orders, err := s.db.PaymentOrders().ListTokenOrdersBySub(ctx, googleSub)
+	now := time.Now()
+	u, err := s.db.TokenKeys().TokenUser(ctx, sub, now, now.Add(-tokenUserSpendWindow))
+	if errors.Is(err, store.ErrNotFound) {
+		writeAPIErr(w, errTokenUserNotFound)
+		return
+	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		writeAPIErr(w, s.internalAPIErr(err))
 		return
 	}
-	pkgs, err := s.db.TokenPackages().List(ctx)
+	listed, _, err := s.db.TokenKeys().PageBySub(ctx, sub, "", store.PageCursor{}, store.MaxTokenKeyLimit)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		writeAPIErr(w, s.internalAPIErr(err))
 		return
 	}
-	byID := make(map[string]store.TokenPackage, len(pkgs))
-	for _, p := range pkgs {
-		byID[p.ID] = p
-	}
-	out := make([]map[string]any, 0, len(orders))
-	for _, o := range orders {
-		live, found := byID[o.TokenPackageID]
-		kind, tokens, days := o.TokenKind, o.TokenAmount, o.TokenDays
-		if kind == "" && found {
-			// Orders made before checkout copied the package.
-			kind, tokens, days = string(live.Kind), live.Tokens, live.Days
+	keys := make([]tokenKeyView, 0, len(listed))
+	for _, k := range listed {
+		v, err := s.tokenKeyViewOf(ctx, k.TokenKey, k.Display, k.Disabled, now)
+		if err != nil {
+			writeAPIErr(w, s.internalAPIErr(err))
+			return
 		}
-		out = append(out, map[string]any{
-			"order_id": o.ID, "status": string(o.Status), "amount_idr": o.AmountIDR,
-			"package_id": o.TokenPackageID, "package_name": live.Name,
-			"token_kind": kind, "tokens": tokens, "days": days,
-			"provider_payment_id": o.ProviderPaymentID, "actor": o.Actor,
-			"created_at": o.CreatedAt, "paid_at": o.PaidAt,
-		})
+		keys = append(keys, v)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"orders": out})
+	mgmt, aerr := s.listManagementKeys(ctx, sub)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	orders, _, err := s.db.PaymentOrders().PageTokenOrdersBySub(ctx, sub, store.PageCursor{}, adminUserOrdersLimit)
+	if err != nil {
+		writeAPIErr(w, s.internalAPIErr(err))
+		return
+	}
+	names, err := s.tokenPackageNames(ctx)
+	if err != nil {
+		writeAPIErr(w, s.internalAPIErr(err))
+		return
+	}
+	views := make([]tokenOrderView, 0, len(orders))
+	for _, o := range orders {
+		views = append(views, tokenOrderViewOf(o, names))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user": tokenUserJSONOf(u), "token_keys": keys, "management_keys": mgmt, "orders": views,
+	})
+}
+
+// adminToggleTokenKey disables a token key as an admin, or enables it when
+// it is disabled by anyone. The owner cannot lift an admin disable.
+func (s *Server) adminToggleTokenKey(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	keyID := chi.URLParam(r, "keyID")
+	if !validClientID(keyID) {
+		writeAPIErr(w, errKeyNotFound)
+		return
+	}
+	tk, err := s.db.TokenKeys().Get(ctx, keyID)
+	if err == nil {
+		var key store.APIKey
+		if key, err = s.identity.Get(ctx, keyID); err == nil {
+			disabled := !(key.Disabled || tk.AdminDisabled)
+			if err = s.setTokenKeyAdminDisabled(ctx, keyID, disabled); err == nil {
+				writeJSON(w, http.StatusOK, map[string]any{"disabled": disabled})
+				return
+			}
+		}
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		writeAPIErr(w, errKeyNotFound)
+		return
+	}
+	writeAPIErr(w, s.internalAPIErr(err))
+}
+
+// adminToggleManagementKey is adminToggleTokenKey for a management key.
+func (s *Server) adminToggleManagementKey(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	keyID := chi.URLParam(r, "keyID")
+	if !validClientID(keyID) {
+		writeAPIErr(w, errKeyNotFound)
+		return
+	}
+	mk, err := s.db.ManagementKeys().Get(ctx, keyID)
+	if err == nil {
+		var key store.APIKey
+		if key, err = s.identity.Get(ctx, keyID); err == nil {
+			disabled := !(key.Disabled || mk.AdminDisabled)
+			if err = s.setManagementKeyAdminDisabled(ctx, keyID, disabled); err == nil {
+				writeJSON(w, http.StatusOK, map[string]any{"disabled": disabled})
+				return
+			}
+		}
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		writeAPIErr(w, errKeyNotFound)
+		return
+	}
+	writeAPIErr(w, s.internalAPIErr(err))
+}
+
+// adminSetKeyDisabled is the dashboard's disable or enable of any api key.
+// For a token key or a management key it is an admin disable, which the
+// owner cannot lift.
+func (s *Server) adminSetKeyDisabled(ctx context.Context, keyID string, disabled bool) error {
+	if _, err := s.db.TokenKeys().Get(ctx, keyID); err == nil {
+		return s.setTokenKeyAdminDisabled(ctx, keyID, disabled)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if _, err := s.db.ManagementKeys().Get(ctx, keyID); err == nil {
+		return s.setManagementKeyAdminDisabled(ctx, keyID, disabled)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	return s.identity.SetDisabled(ctx, keyID, disabled)
+}
+
+// adminReason cleans the reason of an admin edit: control characters and
+// invalid bytes are dropped and the ends trimmed. It must then hold 1 to
+// 500 characters.
+func adminReason(raw string) (string, *apiErr) {
+	reason := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(raw, "")))
+	if reason == "" {
+		return "", errReasonRequired
+	}
+	if utf8.RuneCountInString(reason) > maxAdminReasonLen {
+		return "", errReasonTooLong
+	}
+	return reason, nil
+}
+
+// auditTokenUserEdit records an admin's change of a user's token setting
+// with its values. Only successful changes reach it; refusals are in the
+// auditAdmin row of the request.
+func (s *Server) auditTokenUserEdit(r *http.Request, action, sub string, details map[string]string) {
+	if s.audit == nil {
+		return
+	}
+	ev := s.auditEvent(r)
+	ev.Action, ev.ResourceType, ev.ResourceID = action, "token-packages", sub
+	ev.StatusCode, ev.Outcome = http.StatusOK, audit.OutcomeSuccess
+	for k, v := range details {
+		ev.Details[k] = v
+	}
+	s.audit.Record(ev)
+}
+
+// adminSetTokenUserDiscount sets the percent taken off a user's token
+// package prices. Past orders and open checkouts keep the price they have.
+func (s *Server) adminSetTokenUserDiscount(w http.ResponseWriter, r *http.Request) {
+	sub := chi.URLParam(r, "sub")
+	if !validGoogleSub(sub) {
+		writeAPIErr(w, errTokenUserNotFound)
+		return
+	}
+	var body struct {
+		DiscountPct *int   `json:"discount_pct"`
+		Reason      string `json:"reason"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.DiscountPct == nil || *body.DiscountPct < 0 || *body.DiscountPct > store.MaxTokenDiscountPct {
+		writeAPIErr(w, errInvalidDiscount)
+		return
+	}
+	reason, aerr := adminReason(body.Reason)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	before, err := s.db.PortalUsers().SwapTokenDiscountPct(r.Context(), sub, *body.DiscountPct)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeAPIErr(w, errTokenUserNotFound)
+		return
+	case errors.Is(err, store.ErrInvalidDiscount):
+		writeAPIErr(w, errInvalidDiscount)
+		return
+	case err != nil:
+		writeAPIErr(w, s.internalAPIErr(err))
+		return
+	}
+	s.auditTokenUserEdit(r, tokenUserDiscountAction, sub, map[string]string{
+		"discount_before": strconv.Itoa(before), "discount_after": strconv.Itoa(*body.DiscountPct), "reason": reason,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"google_sub": sub, "discount_pct": *body.DiscountPct})
+}
+
+// adminSetTokenUserKeyLimit sets how many token keys a user may hold (0 is
+// the default). A limit below the user's count only refuses new keys.
+func (s *Server) adminSetTokenUserKeyLimit(w http.ResponseWriter, r *http.Request) {
+	sub := chi.URLParam(r, "sub")
+	if !validGoogleSub(sub) {
+		writeAPIErr(w, errTokenUserNotFound)
+		return
+	}
+	var body struct {
+		TokenKeyLimit *int   `json:"token_key_limit"`
+		Reason        string `json:"reason"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.TokenKeyLimit == nil || *body.TokenKeyLimit < 0 || *body.TokenKeyLimit > store.MaxTokenKeyLimit {
+		writeAPIErr(w, errInvalidKeyLimit)
+		return
+	}
+	reason, aerr := adminReason(body.Reason)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	before, err := s.db.PortalUsers().SwapTokenKeyLimit(r.Context(), sub, *body.TokenKeyLimit)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeAPIErr(w, errTokenUserNotFound)
+		return
+	case errors.Is(err, store.ErrInvalidKeyLimit):
+		writeAPIErr(w, errInvalidKeyLimit)
+		return
+	case err != nil:
+		writeAPIErr(w, s.internalAPIErr(err))
+		return
+	}
+	s.auditTokenUserEdit(r, tokenUserKeyLimitAction, sub, map[string]string{
+		"limit_before": strconv.Itoa(before), "limit_after": strconv.Itoa(*body.TokenKeyLimit), "reason": reason,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"google_sub": sub, "token_key_limit": *body.TokenKeyLimit})
 }

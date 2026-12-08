@@ -106,7 +106,8 @@ type Server struct {
 	authFailures     *ipLimiter
 	loginLimiter     *ipLimiter
 	modelsLimiter    *ipLimiter
-	mgmtLimiter      *ipLimiter // management API requests, per management key
+	mgmtLimiter      *ipLimiter         // management API requests, per management key
+	ownerEnableHook  func(keyID string) // tests only: runs between an owner enable's check and its write
 	refresher        dispatch.TokenRefresher
 	reloadPricing    func(context.Context) error
 	syncMarketPrices func(context.Context) (int, error)

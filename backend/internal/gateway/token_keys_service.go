@@ -301,9 +301,21 @@ func (s *Server) setTokenKeyDisabled(ctx context.Context, sub, keyID string, dis
 	if !disabled && tk.AdminDisabled {
 		return tokenKeyView{}, errDisabledByAdmin
 	}
-	if err := s.identity.SetDisabled(ctx, keyID, disabled); err != nil {
+	if !disabled && s.ownerEnableHook != nil {
+		s.ownerEnableHook(keyID)
+	}
+	// The store re-checks admin_disabled in the write itself, so an admin
+	// disable landing after the check above is never undone.
+	err := s.db.TokenKeys().SetOwnerDisabled(ctx, keyID, disabled)
+	switch {
+	case errors.Is(err, store.ErrAdminDisabled):
+		return tokenKeyView{}, errDisabledByAdmin
+	case errors.Is(err, store.ErrNotFound):
+		return tokenKeyView{}, errKeyNotFound
+	case err != nil:
 		return tokenKeyView{}, s.internalAPIErr(err)
 	}
+	s.identity.InvalidateAuthCacheForKey(keyID)
 	s.invalidateTokenSub(keyID)
 	return s.tokenKeyDetail(ctx, sub, keyID)
 }

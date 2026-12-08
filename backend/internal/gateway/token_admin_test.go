@@ -129,28 +129,6 @@ func TestAdminTokenSettingsRoundTrip(t *testing.T) {
 	require.EqualValues(t, 30, plan.RPMLimit, "rejected request leaves the plan alone")
 }
 
-func TestAdminTokenSubscriptionsList(t *testing.T) {
-	s, paygKey := newTokenTestServer(t)
-	require.True(t, payTokenOrder(t, s, paygKey, "ts1", "tp-100m"))
-	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
-	require.NoError(t, err)
-	recordTokens(t, s, "u1", sub.KeyID, 0, 1234)
-
-	rec := adminTokenCall(s, http.MethodGet, "/token-packages/subscriptions", "", nil, s.adminListTokenSubscriptions)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var list []map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
-	require.Len(t, list, 1)
-	row := list[0]
-	require.Equal(t, "u@example.com", row["email"])
-	require.Equal(t, tokenTestSub, row["google_sub"])
-	require.Equal(t, sub.KeyID, row["key_id"])
-	require.EqualValues(t, 1234, row["used_tokens"])
-	require.EqualValues(t, 100_000_000, row["limit_tokens"])
-	require.Equal(t, true, row["active"])
-	require.Equal(t, false, row["disabled"])
-}
-
 func TestAdminTokenOverview(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "ov1", "tp-100m"))
@@ -193,19 +171,21 @@ func TestAdminTokenKeyToggle(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.True(t, called)
 
-	rec = adminTokenCall(s, http.MethodPost, "/x", "", map[string]string{"sub": tokenTestSub}, s.adminToggleTokenKey)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
+	require.NoError(t, err)
+	rec = adminTokenCall(s, http.MethodPost, "/x", "", map[string]string{"keyID": sub.KeyID}, s.adminToggleTokenKey)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.JSONEq(t, `{"disabled":true}`, rec.Body.String())
 	rec, called = callAuth(s, plain)
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
 	require.False(t, called)
 
-	rec = adminTokenCall(s, http.MethodPost, "/x", "", map[string]string{"sub": tokenTestSub}, s.adminToggleTokenKey)
+	rec = adminTokenCall(s, http.MethodPost, "/x", "", map[string]string{"keyID": sub.KeyID}, s.adminToggleTokenKey)
 	require.JSONEq(t, `{"disabled":false}`, rec.Body.String())
 	rec, _ = callAuth(s, plain)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	rec = adminTokenCall(s, http.MethodPost, "/x", "", map[string]string{"sub": "nobody"}, s.adminToggleTokenKey)
+	rec = adminTokenCall(s, http.MethodPost, "/x", "", map[string]string{"keyID": "nobody"}, s.adminToggleTokenKey)
 	require.Equal(t, http.StatusNotFound, rec.Code)
 }
 
