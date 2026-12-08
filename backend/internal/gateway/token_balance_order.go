@@ -22,6 +22,9 @@ type apiErr struct {
 	Status  int
 	Code    string
 	Message string
+	// Extra holds top-level fields written beside "error", such as the
+	// fresh quote of a price_changed refusal.
+	Extra map[string]any
 }
 
 func (e *apiErr) Error() string { return e.Code + ": " + e.Message }
@@ -32,9 +35,24 @@ func newAPIErr(status int, code, message string) *apiErr {
 
 // writeAPIErr writes e in the error envelope the token routes use.
 func writeAPIErr(w http.ResponseWriter, e *apiErr) {
-	writeJSON(w, e.Status, map[string]any{"error": map[string]any{
+	body := map[string]any{"error": map[string]any{
 		"message": e.Message, "type": errorType(e.Status), "code": e.Code,
-	}})
+	}}
+	for k, v := range e.Extra {
+		if k != "error" {
+			body[k] = v
+		}
+	}
+	writeJSON(w, e.Status, body)
+}
+
+// errPriceChanged refuses a purchase whose expected price is not the price
+// computed under the purchase lock. The body carries the fresh quote, and
+// nothing was written, debited or linked.
+func errPriceChanged(q tokenQuote) *apiErr {
+	e := newAPIErr(http.StatusConflict, "price_changed", "the price changed since it was shown; check the new price and send the purchase again")
+	e.Extra = map[string]any{"quote": q.json()}
+	return e
 }
 
 // internalAPIErr logs err and returns a 500 that does not reveal it.
@@ -102,6 +120,9 @@ func (s *Server) quoteTokenPackage(ctx context.Context, user store.PortalUser, p
 // tops up that token key; empty makes a new key named NewKeyName.
 type balanceOrderInput struct {
 	PackageID, TargetKeyID, NewKeyName, TermsVersion, IdempotencyKey, Source string
+	// ExpectedPayMicros, when set, is the USD the buyer was shown. Another
+	// price at purchase time refuses with price_changed. A replay ignores it.
+	ExpectedPayMicros *int64
 }
 
 // balanceOrderResult is the completed order and the token key it went to.
@@ -260,6 +281,9 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 	}
 	if err != nil {
 		return balanceOrderResult{}, s.internalAPIErr(err)
+	}
+	if in.ExpectedPayMicros != nil && *in.ExpectedPayMicros != quote.PayMicros {
+		return balanceOrderResult{}, errPriceChanged(quote)
 	}
 
 	actor := "token-api"

@@ -10,6 +10,8 @@ import {
   getPortalTokenQuote,
   listPortalTokenKeys,
   PortalAPIError,
+  priceChangedQuote,
+  type PortalTokenQuote,
   type TokenKeyFamily,
   type TokenKeyView,
   type TokenPackageOffer,
@@ -21,7 +23,8 @@ import { formatTokens } from "../../lib/format";
 import { groupOffersByFamily } from "../../lib/publicApi";
 import { safeHttpUrl } from "../../lib/safeUrl";
 import {
-  KEY_NAME_MAX, discountedIDR, formatMicrosUSD, keyLabel, keyNameError, purchaseAttempt, type PurchaseAttempt, type TokenErrorInfo,
+  KEY_NAME_MAX, UNKNOWN_PURCHASE_OUTCOME, afterPurchase, discountedIDR, formatMicrosUSD, keyLabel, keyNameError, purchaseAttempt,
+  purchaseResultOf, purchaseSig, type PurchaseAttempt, type TokenErrorInfo,
 } from "../../lib/tokenKeys";
 import { portal } from "../../lib/portalRoutes";
 import { CTA, ChoiceCell, Empty, LoadError, ORDER, PageHeader, PanelCard, SUMMARY, TEXT_LINK, Spinner } from "./components";
@@ -274,14 +277,25 @@ function TokenBuy() {
   const nameError = target === "new" ? keyNameError(keyName, false) : null;
   const targetMissing = target === "existing" && !targetKey;
 
-  // One idempotency key per purchase attempt: a retry of the same choice
-  // reuses it, so a purchase whose answer was lost is not paid twice.
+  // One idempotency key per purchase attempt: pressing Pay again for the same
+  // choice reuses it, so a purchase whose answer was lost is not paid twice.
   const attempt = useRef<PurchaseAttempt | null>(null);
+  // A second answer in the same tick must not hide a key that is on screen.
+  const keyOnScreen = useRef(false);
+  const refreshAfterPurchase = () => {
+    qc.invalidateQueries({ queryKey: TOKEN_STATUS_QK });
+    qc.invalidateQueries({ queryKey: TOKEN_ORDERS_QK });
+    qc.invalidateQueries({ queryKey: TOKEN_KEYS_QK });
+    qc.invalidateQueries({ queryKey: [QUOTE_QK] });
+    qc.invalidateQueries({ queryKey: ["portal-topups"] });
+  };
   const buy = useMutation({
-    mutationFn: (pkg: TokenPackageOffer) => {
-      const topUp = target === "existing" ? keyId : undefined;
+    // The answer can hold a new key's plaintext; keep it out of the cache.
+    gcTime: 0,
+    mutationFn: ({ pkg, quoted }: { pkg: TokenPackageOffer; quoted: PortalTokenQuote }) => {
+      const keyIdArg = target === "existing" ? keyId : undefined;
       const newName = target === "existing" ? undefined : keyName.trim() || undefined;
-      const sig = JSON.stringify([pkg.id, method, topUp ?? "", newName ?? ""]);
+      const sig = purchaseSig({ packageId: pkg.id, payMethod: method, keyId: keyIdArg, newName });
       attempt.current = purchaseAttempt(attempt.current, sig, () => crypto.randomUUID());
       return createPortalTokenOrder({
         package_id: pkg.id,
@@ -289,18 +303,15 @@ function TokenBuy() {
         idempotency_key: attempt.current.key,
         turnstile_token: turnstileToken || undefined,
         pay_method: method,
+        ...(method === "balance" ? { expected_pay_micros: quoted.pay_micros } : { expected_pay_idr: quoted.pay_idr }),
         ...(target === "existing" ? { key_id: keyId } : { key_name: newName }),
       });
     },
     onSuccess: (res) => {
-      attempt.current = null;
+      attempt.current = afterPurchase(attempt.current, { kind: "success" });
       setTurnstileToken("");
       setResetSignal((n) => n + 1);
-      qc.invalidateQueries({ queryKey: TOKEN_STATUS_QK });
-      qc.invalidateQueries({ queryKey: TOKEN_ORDERS_QK });
-      qc.invalidateQueries({ queryKey: TOKEN_KEYS_QK });
-      qc.invalidateQueries({ queryKey: [QUOTE_QK] });
-      qc.invalidateQueries({ queryKey: ["portal-topups"] });
+      refreshAfterPurchase();
       if (method === "gateway") {
         const link = safeHttpUrl(res.payment_link_url ?? "");
         if (link) {
@@ -312,24 +323,46 @@ function TokenBuy() {
         return;
       }
       if (res.key) {
+        keyOnScreen.current = true;
         setNewKey(res.key);
         return;
       }
+      if (keyOnScreen.current) return;
       toast.success("Package bought", target === "existing" && targetKey ? `Tokens added to ${keyLabel(targetKey)}.` : "Your new key is ready. Open it in the list to show it.");
       navigate(portal("/token"));
     },
     onError: (e: Error) => {
       setTurnstileToken("");
       setResetSignal((n) => n + 1);
+      const status = e instanceof PortalAPIError ? e.status : undefined;
       const code = e instanceof PortalAPIError ? e.code : undefined;
+      const result = purchaseResultOf(status, code);
+      attempt.current = afterPurchase(attempt.current, result);
+      if (result.kind === "unknown") {
+        setRefusal(UNKNOWN_PURCHASE_OUTCOME);
+        refreshAfterPurchase();
+        return;
+      }
       if (code === "terms_not_accepted") {
         setAccepted(false);
         setTermsNotice("The token package terms were updated. Read them again, then tick the box to continue.");
         qc.invalidateQueries({ queryKey: TOKEN_PACKAGES_QK });
         return;
       }
-      if (code === "idempotency_conflict") attempt.current = null;
+      const fresh = priceChangedQuote(e);
+      if (fresh) {
+        // Show the new price; buying at it takes another press of Pay.
+        qc.setQueryData([QUOTE_QK, fresh.package_id], fresh);
+        setRefusal({
+          message: `The price changed to ${formatIDR(fresh.pay_idr)}${
+            method === "balance" && fresh.pay_micros > 0 ? ` (${formatMicrosUSD(fresh.pay_micros)} from your balance)` : ""
+          }. Check it, then press Pay again to buy at the new price.`,
+          action: "none",
+        });
+        return;
+      }
       setRefusal(errorInfo(e, minGateway));
+      if (code === "price_changed") qc.invalidateQueries({ queryKey: [QUOTE_QK] });
       if (code === "no_active_package" || code === "family_not_on_sale" || code === "package_not_found") {
         setPickedId(null);
         qc.invalidateQueries({ queryKey: TOKEN_PACKAGES_QK });
@@ -365,7 +398,7 @@ function TokenBuy() {
   };
   const blocked =
     !onSale || !picked || !accepted || buy.isPending || buy.isSuccess || (!!siteKey && !turnstileToken) ||
-    !!nameError || targetMissing || !pickedQuote || (method === "balance" && balanceShort);
+    !!nameError || targetMissing || !pickedQuote || quote.isFetching || (method === "balance" && balanceShort);
 
   return (
     <div className="tk-page">
@@ -617,7 +650,7 @@ function TokenBuy() {
                   className="mt-4 flex justify-center"
                 />
               )}
-              <Button className={`mt-5 w-full ${CTA}`} onClick={() => picked && buy.mutate(picked)} disabled={blocked}>
+              <Button className={`mt-5 w-full ${CTA}`} onClick={() => picked && pickedQuote && buy.mutate({ pkg: picked, quoted: pickedQuote })} disabled={blocked}>
                 {method === "balance" ? <Wallet aria-hidden="true" /> : <CreditCard aria-hidden="true" />}
                 {buy.isPending
                   ? method === "balance" ? "Paying…" : "Starting payment…"
@@ -634,7 +667,9 @@ function TokenBuy() {
           value={newKey}
           note="Copy it into your app now. You can show it again later from the Token keys page."
           onClose={() => {
+            keyOnScreen.current = false;
             setNewKey(null);
+            buy.reset();
             navigate(portal("/token"));
           }}
         />

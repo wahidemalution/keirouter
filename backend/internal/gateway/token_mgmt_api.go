@@ -263,6 +263,9 @@ func (s *Server) mgmtCreateOrder(w http.ResponseWriter, r *http.Request) {
 		KeyID        string `json:"key_id"`
 		Name         string `json:"name"`
 		TermsVersion string `json:"terms_version"`
+		// The USD price the client was shown; another price refuses with
+		// price_changed. Optional.
+		ExpectedPayMicros *int64 `json:"expected_pay_micros"`
 	}
 	if !decodeMgmtJSON(w, r, &body) {
 		return
@@ -279,6 +282,7 @@ func (s *Server) mgmtCreateOrder(w http.ResponseWriter, r *http.Request) {
 	res, aerr := s.buyTokenPackageFromBalance(r.Context(), c.User, balanceOrderInput{
 		PackageID: body.PackageID, TargetKeyID: body.KeyID, NewKeyName: body.Name,
 		TermsVersion: body.TermsVersion, IdempotencyKey: idem, Source: store.OrderSourceAPI,
+		ExpectedPayMicros: body.ExpectedPayMicros,
 	})
 	if aerr != nil {
 		s.mgmtAudit(r, c, "token_api.order", strings.TrimSpace(body.KeyID), aerr.Status,

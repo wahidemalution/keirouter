@@ -125,6 +125,12 @@ export function ErrorNote({ info }: { info: TokenErrorInfo }) {
           <Link to={portal("/topup")} className={TEXT_LINK}>Go to Topup</Link>
         </>
       )}
+      {info.action === "orders" && (
+        <>
+          {" "}
+          <Link to={portal("/token/orders")} className={TEXT_LINK}>Check your orders</Link>
+        </>
+      )}
       {info.action === "keys" && (
         <>
           {" "}
@@ -137,8 +143,9 @@ export function ErrorNote({ info }: { info: TokenErrorInfo }) {
 
 /** A key's plaintext right after it was made or rotated, with copy. */
 export function KeyShownModal({ title, value, note, onClose }: { title: string; value: string; note: string; onClose: () => void }) {
+  // Only the button closes it, so a stray click or Escape cannot lose the key.
   return (
-    <Modal open onClose={onClose} title={title}>
+    <Modal open onClose={onClose} title={title} dismissible={false}>
       <div className="space-y-3 px-5 py-4">
         <IdField value={value} />
         <p className="text-[13px] leading-relaxed text-fg-muted">{note}</p>

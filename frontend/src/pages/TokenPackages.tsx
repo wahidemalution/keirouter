@@ -1434,6 +1434,18 @@ function UserDetail({ sub, owner }: { sub: string; owner: string }) {
     onError: (e) => toast.error("Couldn't change key status", errorText(e)),
   });
 
+  const onToggleKey = async (k: TokenKeyView) => {
+    if (!k.disabled) {
+      const ok = await confirm({
+        title: `Disable token key ${k.display}?`,
+        description: `Every request with this key is refused at once, and ${owner} cannot enable it again. Its tokens and expiry stay as they are.`,
+        confirmLabel: "Disable key",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    toggleKey.mutate(k.id);
+  };
   const onToggleMgmt = async (k: ManagementKeyView) => {
     if (!k.disabled) {
       const ok = await confirm({
@@ -1512,7 +1524,7 @@ function UserDetail({ sub, owner }: { sub: string; owner: string }) {
                           </Button>
                           <Button
                             variant={k.disabled ? "ghost" : "danger"}
-                            onClick={() => toggleKey.mutate(k.id)}
+                            onClick={() => onToggleKey(k)}
                             disabled={busy}
                             aria-label={`${k.disabled ? "Enable" : "Disable"} ${k.display}`}
                           >
@@ -1696,6 +1708,7 @@ function KeyLimitModal({ user, onClose }: { user: TokenUserRow; onClose: () => v
     onSuccess: (res) => {
       toast.success("Key limit saved", `${owner} may hold ${effectiveKeyLimit(res.token_key_limit).toLocaleString("en-US")} token keys.`);
       qc.invalidateQueries({ queryKey: QK_USERS });
+      qc.invalidateQueries({ queryKey: tokenUserKey(user.google_sub) });
       onClose();
     },
   });

@@ -13,7 +13,12 @@ import {
   nextCursors,
   payMethodLabel,
   prevCursors,
+  UNKNOWN_PURCHASE_OUTCOME,
+  afterPurchase,
+  charCount,
   purchaseAttempt,
+  purchaseResultOf,
+  purchaseSig,
   readPage,
   reasonError,
   sortFamilies,
@@ -90,23 +95,48 @@ test("cursor stack: next pushes, previous pops, never below page 1", () => {
   assert.deepEqual(prevCursors(c), [""]);
 });
 
-test("every contract error code gets plain words and an action", () => {
-  const codes = [
-    "insufficient_balance", "token_key_limit", "management_key_limit", "package_not_found", "key_not_found",
-    "token_key_disabled", "payg_key_disabled", "terms_not_accepted", "not_on_sale", "idempotency_conflict",
-    "idempotency_key_required", "rate_unavailable", "below_gateway_minimum", "acknowledgement_required",
-    "balance_changed", "disabled_by_admin", "invalid_pay_method", "key_not_revealable", "payment_unavailable",
-    "invalid_name", "invalid_cursor", "invalid_limit", "rate_limited", "json_required", "bad_origin",
-    "invalid_idempotency_key", "invalid_json", "unauthorized", "family_not_on_sale", "no_active_package",
-    "order_not_applicable", "internal_error",
+test("each error code maps to its own message and action", () => {
+  const cases: [string, RegExp, string][] = [
+    ["insufficient_balance", /^Your balance is too low for this package\./, "topup"],
+    ["token_key_limit", /^You already hold the most token keys/, "keys"],
+    ["management_key_limit", /^You already have 2 management keys/, "none"],
+    ["package_not_found", /^That package is no longer for sale\./, "buy"],
+    ["key_not_found", /^That key no longer exists\./, "keys"],
+    ["token_key_disabled", /^That token key is disabled, so it cannot be topped up\./, "keys"],
+    ["payg_key_disabled", /^Your AI PAYG key is disabled/, "none"],
+    ["terms_not_accepted", /^The token package terms were updated\./, "terms"],
+    ["not_on_sale", /^Token packages are not on sale right now\./, "none"],
+    ["idempotency_conflict", /^This purchase clashed with an earlier attempt/, "retry"],
+    ["idempotency_key_required", /^The purchase request was incomplete\./, "retry"],
+    ["invalid_idempotency_key", /^The purchase request was incomplete\./, "retry"],
+    ["rate_unavailable", /^The exchange rate is not available right now/, "retry"],
+    ["below_gateway_minimum", /^This price is below the payment gateway minimum/, "none"],
+    ["acknowledgement_required", /^Tick the box to confirm/, "none"],
+    ["family_not_on_sale", /^That family is not on sale any more\./, "buy"],
+    ["no_active_package", /^Extra days need an active balance/, "buy"],
+    ["price_changed", /^The price changed since it was shown\./, "none"],
+    ["balance_changed", /^Your balance changed while this purchase was running, so nothing was charged\./, "retry"],
+    ["disabled_by_admin", /^An admin disabled this key\. Only the admin can enable it again\.$/, "none"],
+    ["invalid_pay_method", /^Choose to pay from your balance or through the payment gateway\.$/, "none"],
+    ["key_not_revealable", /^This key cannot be shown again\. Rotate it/, "none"],
+    ["payment_unavailable", /^The payment gateway is not responding right now\./, "retry"],
+    ["invalid_name", /^Use a name of 1 to 80 characters/, "none"],
+    ["invalid_cursor", /^This page of the list is no longer valid\./, "retry"],
+    ["invalid_limit", /^The page size must be a whole number from 1 to 100\.$/, "none"],
+    ["rate_limited", /^Too many requests\. Wait a minute/, "retry"],
+    ["json_required", /^The request was not sent in the expected format\./, "retry"],
+    ["invalid_json", /^The request was not sent in the expected format\./, "retry"],
+    ["bad_origin", /^This request did not come from the portal page/, "retry"],
+    ["unauthorized", /^Your session has ended\. Sign in again\.$/, "none"],
+    ["order_not_applicable", /^This package can no longer be applied to that key\. Nothing was charged\./, "buy"],
+    ["internal_error", /^Something went wrong on the server\./, "retry"],
   ];
-  for (const c of codes) {
-    const info = tokenErrorInfo(c, "server says");
-    assert.notEqual(info.message, "server says", c);
-    assert.doesNotMatch(info.message, /—/, `${c}: no em dash`);
+  for (const [code, message, action] of cases) {
+    const info = tokenErrorInfo(code, "server says");
+    assert.match(info.message, message, code);
+    assert.equal(info.action, action, code);
+    assert.doesNotMatch(info.message, /\u2014/, `${code}: no em dash`);
   }
-  assert.equal(tokenErrorInfo("insufficient_balance").action, "topup");
-  assert.equal(tokenErrorInfo("terms_not_accepted").action, "terms");
   assert.match(tokenErrorInfo("token_key_limit", "token key limit reached (100)").message, /\(100\)/);
   assert.match(tokenErrorInfo("token_key_limit").message, /contact the admin/);
   assert.match(tokenErrorInfo("below_gateway_minimum", "", "Rp 10.000").message, /Rp 10\.000/);
@@ -140,13 +170,56 @@ test("a reason is required and capped at 500 characters", () => {
   assert.notEqual(reasonError("x".repeat(501)), null);
 });
 
-test("a purchase keeps its idempotency key across retries and gets a new one when the request changes", () => {
+test("the purchase signature is package, pay method, target key and new name", () => {
+  const base = { packageId: "p1", payMethod: "balance" as const };
+  const sig = purchaseSig(base);
+  assert.equal(purchaseSig({ ...base, newName: "" }), sig);
+  assert.notEqual(purchaseSig({ ...base, packageId: "p2" }), sig);
+  assert.notEqual(purchaseSig({ ...base, payMethod: "gateway" }), sig);
+  assert.notEqual(purchaseSig({ ...base, keyId: "k1" }), sig);
+  assert.notEqual(purchaseSig({ ...base, newName: "a" }), sig);
+  assert.equal(purchaseSig({ ...base, newName: " a " }), purchaseSig({ ...base, newName: "a" }));
+  // A name does not count for a top-up.
+  assert.equal(purchaseSig({ ...base, keyId: "k1", newName: "x" }), purchaseSig({ ...base, keyId: "k1" }));
+});
+
+test("a retry of the same choice keeps its idempotency key; a changed choice gets a new one", () => {
   let n = 0;
   const gen = () => `k${++n}`;
-  const a = purchaseAttempt(null, "pkg1|balance|new|", gen);
+  const s1 = purchaseSig({ packageId: "p1", payMethod: "balance" });
+  const a = purchaseAttempt(null, s1, gen);
   assert.equal(a.key, "k1");
-  assert.equal(purchaseAttempt(a, "pkg1|balance|new|", gen).key, "k1");
-  const b = purchaseAttempt(a, "pkg2|balance|new|", gen);
-  assert.equal(b.key, "k2");
-  assert.equal(purchaseAttempt(null, "pkg2|balance|new|", gen).key, "k3");
+  assert.equal(purchaseAttempt(a, s1, gen).key, "k1");
+  assert.equal(purchaseAttempt(a, purchaseSig({ packageId: "p2", payMethod: "balance" }), gen).key, "k2");
+});
+
+test("purchase results: network failures and unproven 5xx are unknown", () => {
+  assert.deepEqual(purchaseResultOf(undefined, undefined), { kind: "unknown" });
+  assert.deepEqual(purchaseResultOf(500, "internal_error"), { kind: "unknown" });
+  assert.deepEqual(purchaseResultOf(502, undefined), { kind: "unknown" });
+  assert.deepEqual(purchaseResultOf(504, undefined), { kind: "unknown" });
+  assert.deepEqual(purchaseResultOf(503, "not_on_sale"), { kind: "refused", code: "not_on_sale" });
+  assert.deepEqual(purchaseResultOf(503, "rate_unavailable"), { kind: "refused", code: "rate_unavailable" });
+  assert.deepEqual(purchaseResultOf(502, "payment_unavailable"), { kind: "refused", code: "payment_unavailable" });
+  assert.deepEqual(purchaseResultOf(409, "price_changed"), { kind: "refused", code: "price_changed" });
+  assert.equal(UNKNOWN_PURCHASE_OUTCOME.action, "orders");
+  assert.match(UNKNOWN_PURCHASE_OUTCOME.message, /could not confirm this purchase/);
+});
+
+test("the attempt is dropped only on success and idempotency_conflict", () => {
+  const a = { sig: "s", key: "k" };
+  assert.equal(afterPurchase(a, { kind: "success" }), null);
+  assert.equal(afterPurchase(a, { kind: "refused", code: "idempotency_conflict" }), null);
+  for (const code of ["balance_changed", "price_changed", "insufficient_balance", "terms_not_accepted"]) {
+    assert.equal(afterPurchase(a, { kind: "refused", code }), a, code);
+  }
+  assert.equal(afterPurchase(a, { kind: "unknown" }), a);
+  assert.equal(afterPurchase(null, { kind: "unknown" }), null);
+});
+
+test("names count characters, not UTF-16 units", () => {
+  const emoji = "\u{1F600}".repeat(80);
+  assert.equal(charCount(emoji), 80);
+  assert.equal(keyNameError(emoji, true), null);
+  assert.match(keyNameError(emoji + "a", true) ?? "", /at most 80/);
 });

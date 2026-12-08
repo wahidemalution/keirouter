@@ -314,7 +314,7 @@ const MGMT_ROUTES: MgmtRoute[] = [
   {
     method: "POST",
     path: "/token-orders",
-    purpose: "Buy a package from your balance. Body {package_id, terms_version, key_id?, name?}: send key_id to top up that key, or leave it out to create a new key named name (optional, up to 80 characters). Needs an Idempotency-Key header.",
+    purpose: "Buy a package from your balance. Body {package_id, terms_version, key_id?, name?, expected_pay_micros?}: send key_id to top up that key, or leave it out to create a new key named name (optional, up to 80 characters). Send expected_pay_micros, the pay_micros of your quote, to be refused with price_changed instead of paying a different price. Needs an Idempotency-Key header.",
     returns: "201 {order, key_id, key}; a replay of the same Idempotency-Key answers 200 {order, key_id} without key",
   },
   {
@@ -389,6 +389,8 @@ const MGMT_ERRORS: [string, string][] = [
   ["key_not_found (404)", "No token key with that id belongs to you. Ids longer than 64 characters always get this."],
   ["package_not_found (404)", "No package with that id is on sale. Ids longer than 64 characters always get this."],
   ["idempotency_conflict (409)", "That Idempotency-Key was already used for a different package or target key."],
+  ["price_changed (409)", "expected_pay_micros is not today's price. Nothing was charged. The body also holds \"quote\" with the fresh quote fields; check it, then buy again."],
+  ["order_not_applicable (409)", "The package could not be applied to that key at purchase time. Nothing was charged."],
   ["balance_changed (409)", "Your balance changed during the purchase. Nothing was charged; retry with the same Idempotency-Key."],
   ["token_key_limit (409)", "You hold the most token keys allowed. Top up a key, or ask the admin to raise the limit."],
   ["token_key_disabled (409)", "The key to top up is disabled."],
@@ -404,7 +406,7 @@ function buildBuyExample(baseURL: string): { curl: string; response: string } {
   -H "Authorization: Bearer <MANAGEMENT_KEY>" \\
   -H "Content-Type: application/json" \\
   -H "Idempotency-Key: <a new unique value per purchase>" \\
-  -d '{"package_id": "<package id>", "name": "customer-a", "terms_version": "<terms_version>"}'`,
+  -d '{"package_id": "<package id>", "name": "customer-a", "terms_version": "<terms_version>", "expected_pay_micros": 8437500}'`,
     response: `HTTP/1.1 201 Created
 
 {
@@ -493,6 +495,7 @@ function ManagementApiPanel({ baseURL }: { baseURL: string }) {
           "Send the same Idempotency-Key to retry a purchase safely: you get the first order back and pay once. Use a new one for every new purchase.",
           "Payment comes from your balance only. If it is too low the purchase is refused; there is no partial payment.",
           "Your discount, if the admin gave you one, is already in the quote and the order. Public prices stay normal.",
+          "The rate and your discount can change between the quote and the purchase. With expected_pay_micros you pay exactly what you quoted or nothing; without it you pay the price at purchase time.",
           "A family in a key holds tokens_left of tokens_total until expires_at; active is true while it has not expired. A key's own active is true while any family is running.",
           "Lists return 50 items unless you pass limit (at most 100) and a next_cursor. Pass it as cursor for the next page; it is empty on the last one.",
           "Ids in the path or the body longer than 64 characters are refused with 404.",

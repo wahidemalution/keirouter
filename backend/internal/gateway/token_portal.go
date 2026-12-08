@@ -284,6 +284,10 @@ type createTokenOrderRequest struct {
 	PayMethod      string `json:"pay_method"`
 	KeyID          string `json:"key_id"`
 	KeyName        string `json:"key_name"`
+	// ExpectedPayMicros (balance) and ExpectedPayIDR (gateway) are the price
+	// the buyer was shown; another price refuses with price_changed.
+	ExpectedPayMicros *int64 `json:"expected_pay_micros"`
+	ExpectedPayIDR    *int64 `json:"expected_pay_idr"`
 }
 
 var errTermsNotAccepted = newAPIErr(http.StatusBadRequest, "terms_not_accepted", "accept the current token package terms first")
@@ -341,6 +345,7 @@ func (s *Server) handlePortalCreateTokenOrder(w http.ResponseWriter, r *http.Req
 		res, aerr := s.buyTokenPackageFromBalance(r.Context(), u, balanceOrderInput{
 			PackageID: body.PackageID, TargetKeyID: body.KeyID, NewKeyName: body.KeyName,
 			TermsVersion: body.TermsVersion, IdempotencyKey: idem, Source: store.OrderSourcePortal,
+			ExpectedPayMicros: body.ExpectedPayMicros,
 		})
 		if aerr != nil {
 			fail(aerr)
@@ -492,6 +497,9 @@ func (s *Server) checkoutTokenOrder(r *http.Request, u store.PortalUser, body cr
 	if err != nil {
 		return o, false, s.internalAPIErr(err)
 	}
+	if body.ExpectedPayIDR != nil && *body.ExpectedPayIDR != pay {
+		return o, false, s.gatewayPriceChanged(ctx, fresh, pkg, pay)
+	}
 	if pay < s.cfg.Payment.MinTopupIDR {
 		return o, false, newAPIErr(http.StatusBadRequest, "below_gateway_minimum",
 			fmt.Sprintf("the payment gateway takes at least Rp %d; pay this package from your balance", s.cfg.Payment.MinTopupIDR))
@@ -560,6 +568,19 @@ func (s *Server) checkoutTokenOrder(r *http.Request, u store.PortalUser, body cr
 		return store.PaymentOrder{}, false, s.internalAPIErr(err)
 	}
 	return o, true, nil
+}
+
+// gatewayPriceChanged is the price_changed refusal of a gateway checkout.
+// Without a rate the quote still names the rupiah price; its USD fields are 0.
+func (s *Server) gatewayPriceChanged(ctx context.Context, u store.PortalUser, pkg store.TokenPackage, pay int64) *apiErr {
+	q, err := s.quoteTokenPackage(ctx, u, pkg)
+	if err != nil {
+		q = tokenQuote{
+			PackageID: pkg.ID, NormalIDR: pkg.PriceIDR, PayIDR: pay, DiscountPct: u.TokenDiscountPct,
+			GatewayAllowed: pay >= s.cfg.Payment.MinTopupIDR,
+		}
+	}
+	return errPriceChanged(q)
 }
 
 var errIdempotencyConflict = newAPIErr(http.StatusConflict, "idempotency_conflict", "this idempotency key was used for a different request")

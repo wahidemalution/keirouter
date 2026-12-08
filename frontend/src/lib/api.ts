@@ -2837,10 +2837,13 @@ export type HostingCouponCheck =
 export class PortalAPIError extends Error {
   status: number;
   code?: string;
-  constructor(status: number, message: string, code?: string) {
+  /** The whole error body, for refusals that carry more than error, such as price_changed's quote. */
+  body?: Record<string, unknown>;
+  constructor(status: number, message: string, code?: string, body?: Record<string, unknown>) {
     super(message);
     this.status = status;
     this.code = code;
+    this.body = body;
   }
 }
 
@@ -4357,7 +4360,7 @@ export interface CursorPage<T> {
 async function portalTokenJSON<T>(path: string, init: RequestInit | undefined, fallback: string): Promise<T> {
   const resp = await fetch(path, init);
   const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new PortalAPIError(resp.status, data.error?.message || data.error || fallback, data.error?.code);
+  if (!resp.ok) throw new PortalAPIError(resp.status, data.error?.message || data.error || fallback, data.error?.code, data);
   return data;
 }
 
@@ -4443,6 +4446,17 @@ export interface PortalTokenOrderInput {
   key_id?: string;
   /** Name of the new key. */
   key_name?: string;
+  /** Balance: the USD price shown (pay_micros of the quote). Another price is refused with price_changed. */
+  expected_pay_micros?: number;
+  /** Gateway: the rupiah price shown (pay_idr of the quote). */
+  expected_pay_idr?: number;
+}
+
+/** The fresh quote a price_changed refusal carries, if any. */
+export function priceChangedQuote(e: unknown): PortalTokenQuote | null {
+  if (!(e instanceof PortalAPIError) || e.code !== "price_changed") return null;
+  const q = e.body?.quote;
+  return q && typeof q === "object" ? (q as PortalTokenQuote) : null;
 }
 
 /**

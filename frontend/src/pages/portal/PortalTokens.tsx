@@ -124,7 +124,7 @@ function TokenKeys() {
           <LoadError message={errorInfo(keys.error).message} />
         ) : items.length === 0 ? (
           searching ? (
-            <Empty title="No key matches" hint={`No key name contains "${q}". Clear the search to see every key.`} />
+            <Empty title="No key matches" hint={`No key name or masked key contains "${q}", and no key has that id. Clear the search to see every key.`} />
           ) : (
             <Empty
               title="No token keys yet"
@@ -280,7 +280,8 @@ function KeyDetail({ k, onRename, onShow }: {
   };
 
   const [revealed, setRevealed] = useState<string | null>(null);
-  const reveal = useMutation({ mutationFn: () => revealPortalTokenKey(k.id), onSuccess: setRevealed });
+  // Plaintext answers stay out of the mutation cache.
+  const reveal = useMutation({ gcTime: 0, mutationFn: () => revealPortalTokenKey(k.id), onSuccess: setRevealed });
   const toggleReveal = () => {
     if (revealed) {
       setRevealed(null);
@@ -302,11 +303,13 @@ function KeyDetail({ k, onRename, onShow }: {
     },
   });
   const rotate = useMutation({
+    gcTime: 0,
     mutationFn: () => rotatePortalTokenKey(k.id),
     onSuccess: (plain) => {
       setRevealed(null);
       refresh();
       onShow(`New key for ${label}`, plain);
+      rotate.reset();
     },
     onError: (e) => toast.error("Couldn't rotate the key", errorInfo(e).message),
   });

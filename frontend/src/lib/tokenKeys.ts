@@ -79,11 +79,16 @@ export function sortFamilies<T extends KeyFamilyLike>(families: T[] | null | und
   return [...(families ?? [])].sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
 }
 
+/** Characters as the server counts them: code points, not UTF-16 units. */
+export function charCount(s: string): number {
+  return Array.from(s).length;
+}
+
 /** Rename and new-key names: trimmed, at most 80 characters. Empty is allowed only where optional. */
 export function keyNameError(name: string, required: boolean): string | null {
   const n = name.trim();
   if (!n) return required ? "Enter a name." : null;
-  if (n.length > KEY_NAME_MAX) return `Use at most ${KEY_NAME_MAX} characters.`;
+  if (charCount(n) > KEY_NAME_MAX) return `Use at most ${KEY_NAME_MAX} characters.`;
   return null;
 }
 
@@ -128,7 +133,7 @@ export function prevCursors(cursors: string[]): string[] {
 }
 
 /** What the person should do about a refused token action. */
-export type ErrorAction = "topup" | "terms" | "keys" | "buy" | "retry" | "none";
+export type ErrorAction = "topup" | "terms" | "keys" | "buy" | "retry" | "orders" | "none";
 
 export interface TokenErrorInfo {
   message: string;
@@ -169,6 +174,8 @@ export function tokenErrorInfo(code: string | undefined, serverMessage = "", min
     case "idempotency_key_required":
     case "invalid_idempotency_key":
       return { message: "The purchase request was incomplete. Reload the page and try again.", action: "retry" };
+    case "price_changed":
+      return { message: "The price changed since it was shown. Check the new price, then press Pay again to buy at it.", action: "none" };
     case "balance_changed":
       return { message: "Your balance changed while this purchase was running, so nothing was charged. Check the new price and balance, then try again.", action: "retry" };
     case "disabled_by_admin":
@@ -222,15 +229,64 @@ export interface PurchaseAttempt {
   key: string;
 }
 
+/** What a purchase asks for. A name only counts for a new key. */
+export interface PurchaseChoice {
+  packageId: string;
+  payMethod: "balance" | "gateway";
+  /** Top up this key; empty or absent makes a new key. */
+  keyId?: string;
+  newName?: string;
+}
+
+export function purchaseSig(c: PurchaseChoice): string {
+  const keyId = c.keyId ?? "";
+  return JSON.stringify([c.packageId, c.payMethod, keyId, keyId ? "" : (c.newName ?? "").trim()]);
+}
+
 /**
  * The idempotency key for a purchase. A retry of the same request keeps the
  * key, so a purchase whose answer was lost is never paid twice; a changed
- * request gets a new one. The caller drops the attempt after a success and
- * after idempotency_conflict.
+ * request gets a new one.
  */
 export function purchaseAttempt(prev: PurchaseAttempt | null, sig: string, newKey: () => string): PurchaseAttempt {
   return prev && prev.sig === sig ? prev : { sig, key: newKey() };
 }
+
+/**
+ * How a purchase request ended. "unknown" means no answer says whether it
+ * went through: the request failed on the network, or the server failed in
+ * a way that does not prove nothing was bought.
+ */
+export type PurchaseResult = { kind: "success" } | { kind: "refused"; code?: string } | { kind: "unknown" };
+
+/** 5xx codes that prove nothing was bought or charged. */
+const SAFE_SERVER_REFUSALS = new Set(["not_on_sale", "rate_unavailable", "payment_unavailable"]);
+
+/** status is undefined when no HTTP answer came back. */
+export function purchaseResultOf(status: number | undefined, code: string | undefined): PurchaseResult {
+  if (status === undefined) return { kind: "unknown" };
+  if (status >= 500 && !(code && SAFE_SERVER_REFUSALS.has(code))) return { kind: "unknown" };
+  return { kind: "refused", code };
+}
+
+/**
+ * The attempt to keep after a result. Only a success and an
+ * idempotency_conflict end it; after any other refusal or an unknown
+ * outcome, pressing Pay again for the same choice sends the same key, so the
+ * server replays a purchase that did go through instead of buying twice.
+ */
+export function afterPurchase(prev: PurchaseAttempt | null, result: PurchaseResult): PurchaseAttempt | null {
+  if (result.kind === "success") return null;
+  if (result.kind === "refused" && result.code === "idempotency_conflict") return null;
+  return prev;
+}
+
+/** The message for a purchase whose outcome is unknown. */
+export const UNKNOWN_PURCHASE_OUTCOME: TokenErrorInfo = {
+  message:
+    "We could not confirm this purchase. Pressing Pay again without changing anything is safe: it repeats this same purchase and cannot pay twice. Or check your orders first.",
+  action: "orders",
+};
 
 /** Admin discount: whole percent 0..90 and a reason. */
 export function discountError(value: string): string | null {
@@ -253,7 +309,7 @@ export function keyLimitError(value: string): string | null {
 export function reasonError(reason: string): string | null {
   const r = reason.trim();
   if (!r) return "Write a reason.";
-  if (r.length > REASON_MAX) return `Use at most ${REASON_MAX} characters.`;
+  if (charCount(r) > REASON_MAX) return `Use at most ${REASON_MAX} characters.`;
   return null;
 }
 

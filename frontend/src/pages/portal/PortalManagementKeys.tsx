@@ -35,12 +35,15 @@ function ManagementKeys() {
   const [creating, setCreating] = useState(false);
   const [shown, setShown] = useState<{ title: string; value: string } | null>(null);
 
+  // Plaintext answers stay out of the mutation cache.
   const rotate = useMutation({
+    gcTime: 0,
     mutationFn: (id: string) => rotateManagementKey(id),
     onSuccess: (plain, id) => {
       qc.invalidateQueries({ queryKey: MANAGEMENT_KEYS_QK });
       const k = (keys.data ?? []).find((x) => x.id === id);
       setShown({ title: `New key for ${k ? keyLabel(k) : "management key"}`, value: plain });
+      rotate.reset();
     },
     onError: (e) => toast.error("Couldn't rotate the key", errorInfo(e).message),
   });
@@ -171,7 +174,7 @@ function ManagementKeys() {
 /** The plaintext of a management key, the only time it is shown. */
 function OnceModal({ title, value, onClose }: { title: string; value: string; onClose: () => void }) {
   return (
-    <Modal open onClose={onClose} title={title}>
+    <Modal open onClose={onClose} title={title} dismissible={false}>
       <OnceBody value={value} />
       <ModalFooter>
         <Button type="button" onClick={onClose} data-modal-autofocus>I have stored it</Button>
@@ -200,6 +203,7 @@ function CreateModal({ onClose }: { onClose: () => void }) {
   const [touched, setTouched] = useState(false);
   const nameError = keyNameError(name, true);
   const create = useMutation({
+    gcTime: 0,
     mutationFn: () => createManagementKey(name.trim(), ack),
     onSuccess: () => qc.invalidateQueries({ queryKey: MANAGEMENT_KEYS_QK }),
   });
@@ -211,12 +215,17 @@ function CreateModal({ onClose }: { onClose: () => void }) {
     create.mutate();
   };
 
+  const closeShown = () => {
+    create.reset();
+    onClose();
+  };
+
   if (create.data?.key) {
     return (
-      <Modal open onClose={onClose} title="Your management key">
+      <Modal open onClose={closeShown} title="Your management key" dismissible={false}>
         <OnceBody value={create.data.key} />
         <ModalFooter>
-          <Button type="button" onClick={onClose} data-modal-autofocus>I have stored it</Button>
+          <Button type="button" onClick={closeShown} data-modal-autofocus>I have stored it</Button>
         </ModalFooter>
       </Modal>
     );
