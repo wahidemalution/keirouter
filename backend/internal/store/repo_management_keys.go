@@ -8,7 +8,12 @@ import (
 	"time"
 )
 
-// ManagementKey is an api key (scopes "token_management") through which a
+// ScopeTokenManagement is the api_keys.scopes value of a management key.
+// The model routes refuse such a key and only the token management routes
+// accept it.
+const ScopeTokenManagement = "token_management"
+
+// ManagementKey is an api key (scopes ScopeTokenManagement) through which a
 // portal user manages their token keys over the API.
 type ManagementKey struct {
 	KeyID     string

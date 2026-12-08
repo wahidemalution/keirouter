@@ -281,8 +281,13 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 	defer cancel()
 	if applied && keyID != "" {
 		// Harmless if the transaction rolled back. DebitLimit already
-		// dropped the PAYG budget cache.
-		defer s.invalidateTokenKey(rctx, keyID)
+		// dropped the PAYG budget cache. It gets a timeout of its own: the
+		// recovery reads below may have used up rctx.
+		defer func() {
+			ictx, icancel := context.WithTimeout(context.WithoutCancel(ctx), balanceOrderRecoverTimeout)
+			defer icancel()
+			s.invalidateTokenKey(ictx, keyID)
+		}()
 	}
 	switch {
 	case err == nil:

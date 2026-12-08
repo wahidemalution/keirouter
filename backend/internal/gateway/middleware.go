@@ -17,7 +17,10 @@ import (
 // ctxKey is an unexported context key type to avoid collisions.
 type ctxKey int
 
-const apiKeyCtxKey ctxKey = iota
+const (
+	apiKeyCtxKey ctxKey = iota
+	mgmtCallerCtxKey
+)
 
 // authedKey returns the authenticated API key record from the request context.
 func authedKey(ctx context.Context) (store.APIKey, bool) {
@@ -92,6 +95,18 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, tr *reqTra
 		return
 	}
 	tr.base.Key = key.Name
+
+	// A management key spends the balance and manages token keys; it never
+	// calls a model, reads usage or lists models. Checked before any other
+	// key handling so no later branch can admit it.
+	if key.Scopes == store.ScopeTokenManagement {
+		tr.reject(http.StatusForbidden, "Rejected · management key on a model route",
+			fmt.Sprintf("Key: %s\nEndpoint: %s %s", key.Name, r.Method, r.URL.Path),
+			"Management keys may call only the /v1/token-* and /v1/balance management API. Use a PAYG or token package key here.")
+		writeAPIErr(w, newAPIErr(http.StatusForbidden, "management_key_not_allowed",
+			"a management key cannot call this endpoint; use a PAYG or token package key"))
+		return
+	}
 
 	tokenState, err := s.tokenKeyState(r.Context(), key)
 	if err != nil {

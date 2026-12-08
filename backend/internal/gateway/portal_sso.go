@@ -178,6 +178,11 @@ func (s *Server) handlePortalClaim(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "the bansos key cannot be claimed")
 		return
 	}
+	// A management key is not a PAYG key and never calls a model.
+	if key.Scopes == store.ScopeTokenManagement {
+		writeError(w, http.StatusForbidden, "a management key cannot be claimed")
+		return
+	}
 	// A token key is bound through its token_keys row; claiming it as PAYG
 	// would let credit and token billing mix on one key.
 	if isToken, err := s.isTokenKey(r.Context(), key.ID); err != nil {

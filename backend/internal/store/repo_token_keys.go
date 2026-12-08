@@ -88,6 +88,43 @@ func (r *TokenKeyRepo) list(ctx context.Context, qr sqlQueryer, q string, args .
 	return out, rows.Err()
 }
 
+// TokenKeyListing is a token key with the api key fields a key list shows.
+type TokenKeyListing struct {
+	TokenKey
+	Display  string
+	Disabled bool
+}
+
+// ListBySubWithAPIKey returns a user's token keys with their api key's
+// display and disabled flag, newest first.
+func (r *TokenKeyRepo) ListBySubWithAPIKey(ctx context.Context, sub string) ([]TokenKeyListing, error) {
+	q := r.db.rebind(`SELECT t.key_id, t.google_sub, t.name, t.sealed_dek, t.sealed_ct, t.expires_at, t.rpm_limit,
+		t.concurrency_limit, t.created_at, t.updated_at, a.display, a.disabled
+		FROM token_keys t JOIN api_keys a ON a.id = t.key_id
+		WHERE t.google_sub = ? ORDER BY t.created_at DESC, t.key_id DESC`)
+	rows, err := r.db.sql.QueryContext(ctx, q, sub)
+	if err != nil {
+		return nil, fmt.Errorf("store: list token keys: %w", err)
+	}
+	defer rows.Close()
+	var out []TokenKeyListing
+	for rows.Next() {
+		var (
+			l        TokenKeyListing
+			disabled int
+		)
+		l.TokenKey, err = scanTokenKey(func(dest ...any) error {
+			return rows.Scan(append(dest, &l.Display, &disabled)...)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("store: scan token key: %w", err)
+		}
+		l.Disabled = disabled != 0
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
 // CountBySubOnTx counts a user's token keys within a transaction.
 func (r *TokenKeyRepo) CountBySubOnTx(ctx context.Context, tx *sql.Tx, sub string) (int, error) {
 	var n int

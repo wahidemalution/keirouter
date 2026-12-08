@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"fmt"
 	"math"
 	"net"
 	"net/http"
@@ -255,6 +256,25 @@ func (s *Server) authFailureBlocked(w http.ResponseWriter, r *http.Request) bool
 	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retryAfter.Seconds()))))
 	writeError(w, http.StatusTooManyRequests, "rate limit exceeded: too many authentication failures")
 	return true
+}
+
+// managementRequestsPerMinute is how many requests one management key may
+// send to the management API in a minute.
+const managementRequestsPerMinute = 60
+
+// allowManagementRequest counts one management API request against keyID
+// and, past the limit, writes a 429 with Retry-After and reports false. The
+// count is per key, so clients sharing an IP do not share a limit.
+func (s *Server) allowManagementRequest(w http.ResponseWriter, keyID string) bool {
+	if s.mgmtLimiter.Allow(keyID) {
+		return true
+	}
+	if _, wait := s.mgmtLimiter.Exceeded(keyID); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+	}
+	writeAPIErr(w, newAPIErr(http.StatusTooManyRequests, "rate_limited",
+		fmt.Sprintf("at most %d requests per minute per management key", managementRequestsPerMinute)))
+	return false
 }
 
 // publicRateLimiter is a global per-IP budget for the unauthenticated public

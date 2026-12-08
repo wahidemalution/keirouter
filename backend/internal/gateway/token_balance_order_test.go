@@ -857,6 +857,33 @@ func TestBalanceOrderCallerGoneAfterCommit(t *testing.T) {
 	require.Equal(t, int64(5_000_000-tp20mMicros), paygLimit(t, s, payg))
 }
 
+// A committed purchase whose order cannot be read back is answered from
+// what was written, with the key it went to.
+func TestBalanceOrderReadBackFailureAnswersFromWrittenOrder(t *testing.T) {
+	s, payg := balanceOrderServer(t)
+	ctx := t.Context()
+	s.balanceOrderAfterCommit = func() error {
+		_, err := s.db.SQL().ExecContext(ctx, `ALTER TABLE payment_orders RENAME TO payment_orders_hidden`)
+		return err
+	}
+	res, aerr := s.buyTokenPackageFromBalance(ctx, portalUser(t, s, tokenTestSub), newBalanceInput("tp-20m"))
+	s.balanceOrderAfterCommit = nil
+	_, err := s.db.SQL().ExecContext(ctx, `ALTER TABLE payment_orders_hidden RENAME TO payment_orders`)
+	require.NoError(t, err)
+	require.Nil(t, aerr, "%+v", aerr)
+	require.False(t, res.Replayed)
+	require.NotEmpty(t, res.Plaintext)
+	require.NotEmpty(t, res.KeyID)
+	require.Equal(t, res.KeyID, res.Order.TokenKeyID, "the fallback names the key")
+	require.Equal(t, store.PaymentCompleted, res.Order.Status)
+
+	stored, err := s.db.PaymentOrders().Get(ctx, res.Order.ID)
+	require.NoError(t, err)
+	require.Equal(t, stored.TokenKeyID, res.Order.TokenKeyID)
+	require.Equal(t, stored.BalanceMicros, res.Order.BalanceMicros)
+	require.Equal(t, int64(5_000_000-tp20mMicros), paygLimit(t, s, payg))
+}
+
 func TestBalanceOrderSameKeyConcurrently(t *testing.T) {
 	s, payg := balanceOrderServer(t)
 	user := portalUser(t, s, tokenTestSub)

@@ -106,6 +106,7 @@ type Server struct {
 	authFailures     *ipLimiter
 	loginLimiter     *ipLimiter
 	modelsLimiter    *ipLimiter
+	mgmtLimiter      *ipLimiter // management API requests, per management key
 	refresher        dispatch.TokenRefresher
 	reloadPricing    func(context.Context) error
 	syncMarketPrices func(context.Context) (int, error)
@@ -297,6 +298,7 @@ func New(d Deps) *Server {
 		authFailures:        newIPLimiter(d.Config.Limits.AuthFailuresPerMinute, time.Minute),
 		loginLimiter:        newIPLimiter(d.Config.Limits.LoginAttemptsPerMinute, time.Minute),
 		modelsLimiter:       newIPLimiter(d.Config.Limits.ModelsRequestsPerMinute, time.Minute),
+		mgmtLimiter:         newIPLimiter(managementRequestsPerMinute, time.Minute),
 		refresher:           d.Refresher,
 		reloadPricing:       d.ReloadPricing,
 		syncMarketPrices:    d.SyncMarketPrices,
@@ -465,6 +467,13 @@ func (s *Server) routes() chi.Router {
 
 		// Live Surplus prices for the chains this key may call.
 		r.With(s.pricingRateLimiter).Get("/v1/pricing", s.handlePricing)
+	})
+
+	// Token package management API: management keys only, never the model
+	// group's auth, and limited per management key rather than per IP.
+	r.Group(func(r chi.Router) {
+		r.Use(s.managementAuth)
+		s.mountManagementAPI(r)
 	})
 
 	// Public portal endpoints (no auth required)
