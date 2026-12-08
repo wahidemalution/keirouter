@@ -2,6 +2,7 @@
 // proxy (or the embedded static server in production) to /api.
 
 import { serverIana } from "./serverTime";
+import { readPage } from "./tokenKeys";
 
 export interface RegionOption {
   id: string;
@@ -2178,8 +2179,11 @@ export function fetchPortalUsage(days?: number): Promise<KeyUsageData> {
 }
 
 /** Usage of the token package key. familyId narrows the request log to one family. */
-export function fetchPortalTokenUsage(days?: number, familyId?: string): Promise<KeyUsageData> {
-  return fetchPortalKeyUsage("/portal/api/token/usage", days, familyId ? { family_id: familyId } : undefined);
+export function fetchPortalTokenUsage(days?: number, familyId?: string, keyId?: string): Promise<KeyUsageData> {
+  const extra: Record<string, string> = {};
+  if (familyId) extra.family_id = familyId;
+  if (keyId) extra.key_id = keyId;
+  return fetchPortalKeyUsage("/portal/api/token/usage", days, Object.keys(extra).length ? extra : undefined);
 }
 
 /** One model the portal key may call, with its best price per 1M tokens. */
@@ -4266,27 +4270,91 @@ export interface PortalTokenPackages {
   terms_version: string;
 }
 
+/** Counts for the menu and dashboard; the keys themselves come from the key list. */
 export interface PortalTokenStatus {
-  active: boolean;
-  exists: boolean;
-  /** The admin disabled the token key; it cannot be used or topped up. */
-  disabled: boolean;
-  /** RFC3339, or "" without a package. The latest expiry over all families. */
+  /** Token keys the user holds. */
+  token_keys: number;
+  /** Keys that are enabled and hold at least one running family balance. */
+  active_keys: number;
+}
+
+/** One family balance on a token key. */
+export interface TokenKeyFamily {
+  id: string;
+  name: string;
+  tokens_left: number;
+  tokens_total: number;
   expires_at: string;
-  /** One entry per family the user ever bought; [] without a package. */
-  families: PortalTokenFamily[];
-  key_display: string;
+  active: boolean;
   models: string[];
 }
 
-export interface PortalTokenOrder {
+/** A token key as the portal, the management API and admin show it. Never carries plaintext. */
+export interface TokenKeyView {
   id: string;
+  name: string;
+  /** Masked key, such as sk-…abcd. */
+  display: string;
+  disabled: boolean;
+  created_at: string;
+  /** Latest expiry over the key's families; empty without a balance. */
+  expires_at: string;
+  /** Holds at least one running family balance. */
+  active: boolean;
+  families: TokenKeyFamily[] | null;
+  rpm_limit: number | null;
+  concurrency_limit: number | null;
+}
+
+/** A token package order, from the portal or the management API. */
+export interface TokenOrderView {
+  id: string;
+  package_id: string;
   package_name: string;
+  source: "portal" | "api";
+  pay_method: "gateway" | "balance";
+  /** Package price before the user's discount. */
+  normal_idr: number;
+  discount_pct: number;
+  /** What was paid (or is to be paid) in rupiah. */
   amount_idr: number;
+  /** USD taken from the balance; 0 for a gateway order. */
+  balance_usd: number;
   status: PaymentOrder["status"];
+  token_key_id: string;
   created_at: string;
   /** Zero-time or empty until paid. */
   paid_at?: string | null;
+}
+
+/** The user's price for one package, with today's rate and their balance. */
+export interface PortalTokenQuote {
+  package_id: string;
+  normal_idr: number;
+  pay_idr: number;
+  discount_pct: number;
+  pay_micros: number;
+  rate_micros: number;
+  balance_micros: number;
+  balance_after_micros: number;
+  /** pay_idr meets the payment gateway minimum. */
+  gateway_allowed: boolean;
+}
+
+/** A management key: spends the balance and manages token keys through /v1. */
+export interface ManagementKeyView {
+  id: string;
+  name: string;
+  display: string;
+  disabled: boolean;
+  last_used_at?: string | null;
+  created_at: string;
+}
+
+export interface CursorPage<T> {
+  items: T[];
+  /** Empty on the last page. */
+  next: string;
 }
 
 async function portalTokenJSON<T>(path: string, init: RequestInit | undefined, fallback: string): Promise<T> {
@@ -4294,6 +4362,15 @@ async function portalTokenJSON<T>(path: string, init: RequestInit | undefined, f
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new PortalAPIError(resp.status, data.error?.message || data.error || fallback, data.error?.code);
   return data;
+}
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+function pageQuery(params: Record<string, string | number | undefined>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") q.set(k, String(v));
+  const s = q.toString();
+  return s ? `?${s}` : "";
 }
 
 /** Public package list; empty when the product is off. */
@@ -4305,27 +4382,124 @@ export function getPortalTokenStatus(): Promise<PortalTokenStatus> {
   return portalTokenJSON("/portal/api/token", undefined, "Failed to load token package");
 }
 
-/** Plaintext of the token key. */
-export async function revealPortalTokenKey(): Promise<string> {
-  const data = await portalTokenJSON<{ key: string }>("/portal/api/token/key/reveal", { method: "POST" }, "Failed to reveal key");
+export async function listPortalTokenKeys(opts: { q?: string; cursor?: string; limit?: number } = {}): Promise<CursorPage<TokenKeyView>> {
+  const data = await portalTokenJSON<unknown>(`/portal/api/token/keys${pageQuery(opts)}`, undefined, "Failed to load token keys");
+  return readPage<TokenKeyView>(data, "keys");
+}
+
+export function getPortalTokenKey(id: string): Promise<TokenKeyView> {
+  return portalTokenJSON(`/portal/api/token/keys/${encodeURIComponent(id)}`, undefined, "Failed to load token key");
+}
+
+export function renamePortalTokenKey(id: string, name: string): Promise<TokenKeyView> {
+  return portalTokenJSON(
+    `/portal/api/token/keys/${encodeURIComponent(id)}`,
+    { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ name }) },
+    "Failed to rename key",
+  );
+}
+
+export function setPortalTokenKeyDisabled(id: string, disabled: boolean): Promise<TokenKeyView> {
+  return portalTokenJSON(
+    `/portal/api/token/keys/${encodeURIComponent(id)}/${disabled ? "disable" : "enable"}`,
+    { method: "POST" },
+    disabled ? "Failed to disable key" : "Failed to enable key",
+  );
+}
+
+/** New plaintext; the old key stops working at once. */
+export async function rotatePortalTokenKey(id: string): Promise<string> {
+  const data = await portalTokenJSON<{ key: string }>(
+    `/portal/api/token/keys/${encodeURIComponent(id)}/rotate`,
+    { method: "POST" },
+    "Failed to rotate key",
+  );
   return data.key;
 }
 
-export function createPortalTokenOrder(input: {
+/** Deletes the key; its remaining tokens are forfeited. */
+export async function deletePortalTokenKey(id: string): Promise<void> {
+  await portalTokenJSON<unknown>(`/portal/api/token/keys/${encodeURIComponent(id)}`, { method: "DELETE" }, "Failed to delete key");
+}
+
+/** Plaintext of one of the user's token keys. */
+export async function revealPortalTokenKey(id: string): Promise<string> {
+  const data = await portalTokenJSON<{ key: string }>(
+    `/portal/api/token/keys/${encodeURIComponent(id)}/reveal`,
+    { method: "POST" },
+    "Failed to reveal key",
+  );
+  return data.key;
+}
+
+export function getPortalTokenQuote(packageId: string): Promise<PortalTokenQuote> {
+  return portalTokenJSON(`/portal/api/token/quote${pageQuery({ package_id: packageId })}`, undefined, "Failed to load price");
+}
+
+export interface PortalTokenOrderInput {
   package_id: string;
   terms_version: string;
   idempotency_key: string;
   turnstile_token?: string;
-}): Promise<{ id: string; status: PaymentOrder["status"]; payment_link_url: string; amount_idr: number }> {
+  pay_method: "balance" | "gateway";
+  /** Top up this key; leave out to create a new key. */
+  key_id?: string;
+  /** Name of the new key. */
+  key_name?: string;
+}
+
+/**
+ * A gateway order answers with payment_link_url; a balance order is already
+ * paid and answers with the order and, for a new key, its plaintext once.
+ */
+export interface PortalTokenOrderResult {
+  id?: string;
+  status?: PaymentOrder["status"];
+  payment_link_url?: string;
+  amount_idr?: number;
+  order?: TokenOrderView;
+  key_id?: string;
+  key?: string;
+}
+
+export function createPortalTokenOrder(input: PortalTokenOrderInput): Promise<PortalTokenOrderResult> {
   return portalTokenJSON(
     "/portal/api/token/orders",
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) },
-    "Failed to create payment",
+    { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(input) },
+    "Failed to create order",
   );
 }
 
-export function listPortalTokenOrders(): Promise<PortalTokenOrder[]> {
-  return portalTokenJSON("/portal/api/token/orders", undefined, "Failed to load orders");
+export async function listPortalTokenOrders(opts: { cursor?: string; limit?: number } = {}): Promise<CursorPage<TokenOrderView>> {
+  const data = await portalTokenJSON<unknown>(`/portal/api/token/orders${pageQuery(opts)}`, undefined, "Failed to load orders");
+  return readPage<TokenOrderView>(data, "orders");
+}
+
+export async function listManagementKeys(): Promise<ManagementKeyView[]> {
+  const data = await portalTokenJSON<unknown>("/portal/api/management-keys", undefined, "Failed to load management keys");
+  return readPage<ManagementKeyView>(data, "keys").items;
+}
+
+/** Creates a management key; the plaintext in key is shown once and never again. */
+export function createManagementKey(name: string): Promise<{ key: string } & Partial<ManagementKeyView>> {
+  return portalTokenJSON(
+    "/portal/api/management-keys",
+    { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ name, acknowledged: true }) },
+    "Failed to create management key",
+  );
+}
+
+export async function rotateManagementKey(id: string): Promise<string> {
+  const data = await portalTokenJSON<{ key: string }>(
+    `/portal/api/management-keys/${encodeURIComponent(id)}/rotate`,
+    { method: "POST" },
+    "Failed to rotate management key",
+  );
+  return data.key;
+}
+
+export async function deleteManagementKey(id: string): Promise<void> {
+  await portalTokenJSON<unknown>(`/portal/api/management-keys/${encodeURIComponent(id)}`, { method: "DELETE" }, "Failed to delete management key");
 }
 
 // ─── Portal image generation ────────────────────────────────────────────────
