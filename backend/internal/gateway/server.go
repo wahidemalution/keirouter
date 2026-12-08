@@ -521,6 +521,9 @@ func (s *Server) routes() chi.Router {
 		r.Get("/v1/public/bansos", s.publicBansos)
 		r.Get("/v1/public/bansos/key", s.publicBansosKey)
 		r.Get("/v1/public/hosting", s.publicHosting)
+		// The token packages on sale, for developers; same payload as
+		// /portal/token/packages.
+		r.Get("/v1/token-packages", s.handlePortalTokenPackages)
 	})
 
 	// Public live prices for the chains an admin published (off by default).
