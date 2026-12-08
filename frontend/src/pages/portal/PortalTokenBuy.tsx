@@ -1,33 +1,47 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
-import { AlertTriangle, CreditCard } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { AlertTriangle, CreditCard, Wallet } from "lucide-react";
 import {
   createPortalTokenOrder,
+  fetchPortalPaymentConfig,
+  getPortalTokenKey,
   getPortalTokenPackages,
-  getPortalTokenStatus,
-  listPortalTokenOrders,
+  getPortalTokenQuote,
+  listPortalTokenKeys,
   PortalAPIError,
-  type PortalTokenFamily,
-  type PortalTokenOrder,
+  priceChangedQuote,
+  type PortalTokenQuote,
+  type TokenKeyFamily,
+  type TokenKeyView,
   type TokenPackageOffer,
 } from "../../lib/api";
-import { Badge, Button } from "../../components/ui";
+import { Badge, Button, Input, SegmentedControl, Select } from "../../components/ui";
 import { TurnstileWidget, useTurnstileSiteKey } from "../../components/TurnstileWidget";
 import { useToast } from "../../components/Toast";
 import { formatTokens } from "../../lib/format";
 import { groupOffersByFamily } from "../../lib/publicApi";
 import { safeHttpUrl } from "../../lib/safeUrl";
 import {
-  CTA, ChoiceCell, Empty, LoadError, ORDER, PageHeader, PanelCard, SUMMARY, TD, TEXT_LINK, TH, THEAD, formatDateTime, Spinner,
-} from "./components";
+  KEY_NAME_MAX, UNKNOWN_PURCHASE_OUTCOME, afterPurchase, discountedIDR, formatMicrosUSD, keyLabel, keyNameError, purchaseAttempt,
+  purchaseResultOf, purchaseSig, quoteIsComplete, type PurchaseAttempt, type TokenErrorInfo,
+} from "../../lib/tokenKeys";
+import { portal } from "../../lib/portalRoutes";
+import { CTA, ChoiceCell, Empty, LoadError, ORDER, PageHeader, PanelCard, SUMMARY, TEXT_LINK, Spinner } from "./components";
 import {
-  ORDER_TONE, RequireCreditKey, TOKEN_ORDERS_QK, TOKEN_PACKAGES_QK, TOKEN_STATUS_QK, discountPct, formatDate, formatIDR, paidAtLabel,
+  ErrorNote, KeyShownModal, RequireCreditKey, TOKEN_KEYS_QK, TOKEN_ORDERS_QK, TOKEN_PACKAGES_QK, TOKEN_STATUS_QK, discountPct,
+  errorInfo, formatDate, formatIDR,
 } from "./tokenPackage";
 
 const TITLE = "Buy Package";
+const QUOTE_QK = "portal-token-quote";
+/** The key picker lists this many keys; Top up on the key list reaches the rest. */
+const KEY_PICKER_LIMIT = 100;
 
 const COUNT = new Intl.NumberFormat("en-US");
+
+type Target = "new" | "existing";
+type PayMethod = "balance" | "gateway";
 
 /** Validity and key limits of a tokens package, in one line. */
 function packageTerms(p: TokenPackageOffer): string {
@@ -37,12 +51,30 @@ function packageTerms(p: TokenPackageOffer): string {
   return parts.join(" · ");
 }
 
+/** A price, with the normal price struck through when the user's discount lowers it. */
+function Price({ normal, pay, className }: { normal: number; pay: number; className: string }) {
+  if (pay >= normal) return <span className={className}>{formatIDR(normal)}</span>;
+  return (
+    <span className="flex flex-col items-end leading-tight">
+      <s className="text-[12px] font-normal tabular-nums text-fg-muted">
+        <span className="sr-only">Normal price </span>
+        {formatIDR(normal)}
+      </s>
+      <span className={className}>
+        <span className="sr-only">Your price </span>
+        {formatIDR(pay)}
+      </span>
+    </span>
+  );
+}
+
 function PackageRow({
-  pkg, selected, discount, onSelect,
+  pkg, selected, volumeSave, userDiscount, onSelect,
 }: {
   pkg: TokenPackageOffer;
   selected: boolean;
-  discount: number;
+  volumeSave: number;
+  userDiscount: number;
   onSelect: () => void;
 }) {
   const isDays = pkg.kind === "days";
@@ -52,16 +84,22 @@ function PackageRow({
         <span className="flex flex-wrap items-center gap-2">
           <span className="text-[14px] leading-5 text-fg-muted">{pkg.name}</span>
           {pkg.featured && <Badge tone="accent">Recommended</Badge>}
-          {discount > 0 && <Badge tone="success">Save {discount}%</Badge>}
+          {volumeSave > 0 && <Badge tone="success">Save {volumeSave}%</Badge>}
         </span>
         <span className="tk-display text-[18px] leading-tight tabular-nums text-fg">
           {isDays ? `+${pkg.days} days` : `${formatTokens(pkg.tokens)} tokens`}
         </span>
         <span className="text-[12px] tabular-nums text-fg-muted">
-          {isDays ? `Extends your ${pkg.family.name} expiry, no tokens` : packageTerms(pkg)}
+          {isDays ? `Extends the key's ${pkg.family.name} expiry, no tokens` : packageTerms(pkg)}
         </span>
       </span>
-      <span className="shrink-0 self-center text-[16px] font-semibold tabular-nums text-fg">{formatIDR(pkg.price_idr)}</span>
+      <span className="shrink-0 self-center">
+        <Price
+          normal={pkg.price_idr}
+          pay={discountedIDR(pkg.price_idr, userDiscount)}
+          className="text-[16px] font-semibold tabular-nums text-fg"
+        />
+      </span>
     </ChoiceCell>
   );
 }
@@ -79,18 +117,19 @@ function PackageGroup({ legend, children }: { legend: string; children: ReactNod
   );
 }
 
-/** Where the buyer stands in a family, in a few words. */
-function balanceNote(f: PortalTokenFamily | undefined): string {
-  if (!f) return "No balance yet";
+/** Where the chosen key stands in a family, in a few words. */
+function balanceNote(f: TokenKeyFamily | undefined, target: Target): string {
+  if (target === "new") return "New key, no balance yet";
+  if (!f) return "No balance on this key yet";
   if (!f.active) return `Expired ${formatDate(f.expires_at)}`;
-  return `${formatTokens(f.tokens_remaining)} tokens left, until ${formatDate(f.expires_at)}`;
+  return `${formatTokens(f.tokens_left)} tokens left, until ${formatDate(f.expires_at)}`;
 }
 
-/** One family's packages, with its models and the buyer's balance in it. */
-function FamilyBlock({ name, models, balance, children }: {
+/** One family's packages, with its models and the chosen key's balance in it. */
+function FamilyBlock({ name, models, note, children }: {
   name: string;
   models: string[];
-  balance: PortalTokenFamily | undefined;
+  note: string;
   children: ReactNode;
 }) {
   const id = useId();
@@ -99,7 +138,7 @@ function FamilyBlock({ name, models, balance, children }: {
       <div className="space-y-1 px-4 py-4 lg:px-6">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <h3 id={id} className="tk-display text-[16px] text-fg">{name}</h3>
-          <p className="text-[12.5px] tabular-nums text-fg-muted">{balanceNote(balance)}</p>
+          <p className="text-[12.5px] tabular-nums text-fg-muted">{note}</p>
         </div>
         <p className="font-mono text-[12.5px] text-fg-muted [overflow-wrap:anywhere]">
           {models.length > 0 ? models.join(", ") : "No model listed right now"}
@@ -107,6 +146,39 @@ function FamilyBlock({ name, models, balance, children }: {
       </div>
       {children}
     </section>
+  );
+}
+
+/** One way to pay, drawn as a choice cell; a disabled one says why. */
+function PayOption({ selected, disabled, onSelect, icon: Icon, title, children }: {
+  selected: boolean;
+  disabled: boolean;
+  onSelect: () => void;
+  icon: typeof Wallet;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      disabled={disabled}
+      onClick={onSelect}
+      className={`flex w-full items-start gap-3 border-b border-line px-3 py-3 text-left transition-colors last:border-b-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-500 disabled:cursor-not-allowed ${
+        selected ? "bg-subtle" : "bg-surface hover:bg-hover"
+      }`}
+    >
+      <span className={`whitespace-pre font-mono text-[13px] leading-5 ${selected ? "text-link" : "text-fg-muted"}`} aria-hidden="true">
+        {selected ? "(x)" : "( )"}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={`flex items-center gap-1.5 text-[13px] font-medium ${disabled ? "text-fg-muted" : "text-fg"}`}>
+          <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {title}
+        </span>
+        <span className="mt-0.5 block text-[12.5px] leading-relaxed text-fg-muted">{children}</span>
+      </span>
+    </button>
   );
 }
 
@@ -121,57 +193,154 @@ export function PortalTokenBuyPage() {
 function TokenBuy() {
   const qc = useQueryClient();
   const toast = useToast();
-
-  const tokenStatus = useQuery({ queryKey: TOKEN_STATUS_QK, queryFn: getPortalTokenStatus, retry: false });
-  const offers = useQuery({ queryKey: TOKEN_PACKAGES_QK, queryFn: getPortalTokenPackages, retry: false });
-  const orders = useQuery({ queryKey: TOKEN_ORDERS_QK, queryFn: listPortalTokenOrders, retry: false });
-
-  // /token-pack links here with the chosen package. An ID that is not for
-  // sale selects nothing.
+  const navigate = useNavigate();
   const [params] = useSearchParams();
-  const [pickedId, setPickedId] = useState<string | null>(() => params.get("package"));
+  const wantKey = params.get("key");
   const wantFamily = params.get("family");
-  const [refusal, setRefusal] = useState<string | null>(null);
+
+  const offers = useQuery({ queryKey: TOKEN_PACKAGES_QK, queryFn: getPortalTokenPackages, retry: false });
+  const keyList = useQuery({
+    queryKey: [...TOKEN_KEYS_QK, "picker"],
+    queryFn: () => listPortalTokenKeys({ limit: KEY_PICKER_LIMIT }),
+    retry: false,
+  });
+  // A key from the list's Top up may sit past the picker's first page.
+  const wanted = useQuery({
+    queryKey: [...TOKEN_KEYS_QK, "one", wantKey],
+    queryFn: () => getPortalTokenKey(wantKey ?? ""),
+    enabled: !!wantKey && !!keyList.data && !keyList.data.items.some((k) => k.id === wantKey),
+    retry: false,
+  });
+  const payCfg = useQuery({ queryKey: ["portal-payment-config"], queryFn: fetchPortalPaymentConfig, retry: false });
+
+  const [pickedId, setPickedId] = useState<string | null>(() => params.get("package"));
+  const [target, setTarget] = useState<Target>(wantKey ? "existing" : "new");
+  const [keyId, setKeyId] = useState<string>(wantKey ?? "");
+  const [keyName, setKeyName] = useState("");
+  const [payMethod, setPayMethod] = useState<PayMethod>("balance");
+  const [refusal, setRefusal] = useState<TokenErrorInfo | null>(null);
   const siteKey = useTurnstileSiteKey();
   const [turnstileToken, setTurnstileToken] = useState("");
   const [resetSignal, setResetSignal] = useState(0);
   const termsId = useId();
+  const nameId = useId();
   const [accepted, setAccepted] = useState(false);
   const [termsNotice, setTermsNotice] = useState<string | null>(null);
+  const [newKey, setNewKey] = useState<string | null>(null);
 
+  // Keys that can be topped up: enabled ones, plus the wanted one.
+  const keys: TokenKeyView[] = (() => {
+    const list = (keyList.data?.items ?? []).filter((k) => !k.disabled);
+    if (wanted.data && !wanted.data.disabled && !list.some((k) => k.id === wanted.data.id)) list.unshift(wanted.data);
+    return list;
+  })();
+  const targetKey = target === "existing" ? keys.find((k) => k.id === keyId) : undefined;
+
+  // With no key chosen yet, pick the first one once the list is in.
+  useEffect(() => {
+    if (target === "existing" && !keyId && keys.length > 0) setKeyId(keys[0].id);
+  }, [target, keyId, keys]);
+
+  const onSale = offers.data?.on_sale ?? false;
+  const balances = new Map((targetKey?.families ?? []).map((f) => [f.id, f]));
+  const groups = groupOffersByFamily(offers.data?.packages ?? [])
+    .map((g) => {
+      const tokens = g.packages.filter((p) => p.kind === "tokens");
+      // Extra days only extend a balance on this key that is still running.
+      const days = balances.get(g.id)?.active ? g.packages.filter((p) => p.kind === "days") : [];
+      const base = tokens.reduce<TokenPackageOffer | undefined>((a, p) => (!a || p.tokens < a.tokens ? p : a), undefined);
+      return { ...g, tokens, days, base, hiddenDays: g.packages.some((p) => p.kind === "days") && days.length === 0 };
+    })
+    .filter((g) => g.tokens.length > 0 || g.days.length > 0)
+    .sort((a, b) => Number(b.id === wantFamily) - Number(a.id === wantFamily));
+  const all = groups.flatMap((g) => [...g.tokens, ...g.days]);
+  const picked = all.find((p) => p.id === pickedId) ?? null;
+
+  // The discount is the same for every package, so before a pick the first
+  // package's quote is enough to show the user's prices.
+  const quoteFor = picked?.id ?? all[0]?.id ?? "";
+  const quote = useQuery({
+    queryKey: [QUOTE_QK, quoteFor],
+    queryFn: () => getPortalTokenQuote(quoteFor),
+    enabled: !!quoteFor && onSale,
+    retry: false,
+  });
+  const q = quote.data && quote.data.package_id === quoteFor ? quote.data : undefined;
+  const userDiscount = q?.discount_pct ?? 0;
+  const pickedQuote = picked && q?.package_id === picked.id ? q : undefined;
+
+  const minGateway = payCfg.data?.min_topup_idr ? formatIDR(payCfg.data.min_topup_idr) : undefined;
+  const gatewayAllowed = pickedQuote ? pickedQuote.gateway_allowed : true;
+  const balanceShort = !!pickedQuote && pickedQuote.pay_micros > pickedQuote.balance_micros;
+  const method: PayMethod = payMethod === "gateway" && !gatewayAllowed ? "balance" : payMethod;
+
+  const nameError = target === "new" ? keyNameError(keyName, false) : null;
+  const targetMissing = target === "existing" && !targetKey;
+
+  // One idempotency key per purchase attempt: pressing Pay again for the same
+  // choice reuses it, so a purchase whose answer was lost is not paid twice.
+  const attempt = useRef<PurchaseAttempt | null>(null);
+  // A second answer in the same tick must not hide a key that is on screen.
+  const keyOnScreen = useRef(false);
+  const refreshAfterPurchase = () => {
+    qc.invalidateQueries({ queryKey: TOKEN_STATUS_QK });
+    qc.invalidateQueries({ queryKey: TOKEN_ORDERS_QK });
+    qc.invalidateQueries({ queryKey: TOKEN_KEYS_QK });
+    qc.invalidateQueries({ queryKey: [QUOTE_QK] });
+    qc.invalidateQueries({ queryKey: ["portal-topups"] });
+  };
   const buy = useMutation({
-    mutationFn: (packageId: string) =>
-      createPortalTokenOrder({
-        package_id: packageId,
+    // The answer can hold a new key's plaintext; keep it out of the cache.
+    gcTime: 0,
+    mutationFn: ({ pkg, quoted }: { pkg: TokenPackageOffer; quoted: PortalTokenQuote }) => {
+      const keyIdArg = target === "existing" ? keyId : undefined;
+      const newName = target === "existing" ? undefined : keyName.trim() || undefined;
+      const sig = purchaseSig({ packageId: pkg.id, payMethod: method, keyId: keyIdArg, newName });
+      attempt.current = purchaseAttempt(attempt.current, sig, () => crypto.randomUUID());
+      return createPortalTokenOrder({
+        package_id: pkg.id,
         terms_version: offers.data?.terms_version ?? "",
-        idempotency_key: crypto.randomUUID(),
+        idempotency_key: attempt.current.key,
         turnstile_token: turnstileToken || undefined,
-      }),
-    onSuccess: (o) => {
+        pay_method: method,
+        ...(method === "balance" ? { expected_pay_micros: quoted.pay_micros } : { expected_pay_idr: quoted.pay_idr }),
+        ...(target === "existing" ? { key_id: keyId } : { key_name: newName }),
+      });
+    },
+    onSuccess: (res) => {
+      attempt.current = afterPurchase(attempt.current, { kind: "success" });
       setTurnstileToken("");
       setResetSignal((n) => n + 1);
-      const link = safeHttpUrl(o.payment_link_url);
-      if (link) {
-        window.location.href = link;
-      } else {
-        toast.error("Invalid payment link");
-        buy.reset();
+      refreshAfterPurchase();
+      if (method === "gateway") {
+        const link = safeHttpUrl(res.payment_link_url ?? "");
+        if (link) {
+          window.location.href = link;
+        } else {
+          toast.error("Invalid payment link");
+          buy.reset();
+        }
+        return;
       }
+      if (res.key) {
+        keyOnScreen.current = true;
+        setNewKey(res.key);
+        return;
+      }
+      if (keyOnScreen.current) return;
+      toast.success("Package bought", target === "existing" && targetKey ? `Tokens added to ${keyLabel(targetKey)}.` : "Your new key is ready. Open it in the list to show it.");
+      navigate(portal("/token"));
     },
     onError: (e: Error) => {
       setTurnstileToken("");
       setResetSignal((n) => n + 1);
+      const status = e instanceof PortalAPIError ? e.status : undefined;
       const code = e instanceof PortalAPIError ? e.code : undefined;
-      if (code === "no_active_package") {
-        setRefusal("Extra days need an active balance in their family. Buy a tokens package of that family first.");
-        setPickedId(null);
-        qc.invalidateQueries({ queryKey: TOKEN_STATUS_QK });
-        return;
-      }
-      if (code === "family_not_on_sale") {
-        setRefusal("That family is not on sale any more. Pick a package from another family.");
-        setPickedId(null);
-        qc.invalidateQueries({ queryKey: TOKEN_PACKAGES_QK });
+      const result = purchaseResultOf(status, code);
+      attempt.current = afterPurchase(attempt.current, result);
+      if (result.kind === "unknown") {
+        setRefusal(UNKNOWN_PURCHASE_OUTCOME);
+        refreshAfterPurchase();
         return;
       }
       if (code === "terms_not_accepted") {
@@ -180,12 +349,28 @@ function TokenBuy() {
         qc.invalidateQueries({ queryKey: TOKEN_PACKAGES_QK });
         return;
       }
-      if (code === "token_key_disabled") {
-        setPickedId(null);
-        qc.invalidateQueries({ queryKey: TOKEN_STATUS_QK });
+      const fresh = priceChangedQuote(e);
+      if (fresh) {
+        // Show the new price; buying at it takes another press of Pay.
+        if (quoteIsComplete(fresh)) qc.setQueryData([QUOTE_QK, fresh.package_id], fresh);
+        else qc.invalidateQueries({ queryKey: [QUOTE_QK] });
+        setRefusal({
+          message: `The price changed to ${formatIDR(fresh.pay_idr)}${
+            method === "balance" && fresh.pay_micros > 0 ? ` (${formatMicrosUSD(fresh.pay_micros)} from your balance)` : ""
+          }. Check it, then press Pay again to buy at the new price.`,
+          action: "none",
+        });
         return;
       }
-      toast.error("Payment failed", e.message);
+      setRefusal(errorInfo(e, minGateway));
+      if (code === "price_changed") qc.invalidateQueries({ queryKey: [QUOTE_QK] });
+      if (code === "no_active_package" || code === "family_not_on_sale" || code === "package_not_found") {
+        setPickedId(null);
+        qc.invalidateQueries({ queryKey: TOKEN_PACKAGES_QK });
+      }
+      if (code === "token_key_disabled" || code === "key_not_found") qc.invalidateQueries({ queryKey: TOKEN_KEYS_QK });
+      if (code === "below_gateway_minimum") setPayMethod("balance");
+      if (code === "insufficient_balance" || code === "balance_changed") qc.invalidateQueries({ queryKey: [QUOTE_QK] });
     },
   });
 
@@ -202,43 +387,37 @@ function TokenBuy() {
     return () => window.removeEventListener("pageshow", onShow);
   }, [resetBuy]);
 
-  if (tokenStatus.isLoading || offers.isLoading) return <Spinner />;
-  if (tokenStatus.isError || !tokenStatus.data) {
-    return <LoadError message={tokenStatus.error instanceof Error ? tokenStatus.error.message : "Failed to load token package"} />;
-  }
+  if (offers.isLoading || keyList.isLoading) return <Spinner />;
   if (offers.isError || !offers.data) {
     return <LoadError message={offers.error instanceof Error ? offers.error.message : "Failed to load packages"} />;
   }
+  if (keyList.isError) return <LoadError message={errorInfo(keyList.error).message} />;
 
-  const st = tokenStatus.data;
-  const onSale = offers.data.on_sale;
-  const balances = new Map((st.families ?? []).map((f) => [f.id, f]));
-  const groups = groupOffersByFamily(offers.data.packages ?? [])
-    .map((g) => {
-      const tokens = g.packages.filter((p) => p.kind === "tokens");
-      // Extra days only extend a balance that is still running.
-      const days = balances.get(g.id)?.active ? g.packages.filter((p) => p.kind === "days") : [];
-      const base = tokens.reduce<TokenPackageOffer | undefined>((a, p) => (!a || p.tokens < a.tokens ? p : a), undefined);
-      return { ...g, tokens, days, base, hiddenDays: g.packages.some((p) => p.kind === "days") && days.length === 0 };
-    })
-    .filter((g) => g.tokens.length > 0 || g.days.length > 0)
-    .sort((a, b) => Number(b.id === wantFamily) - Number(a.id === wantFamily));
-  const picked = groups.flatMap((g) => [...g.tokens, ...g.days]).find((p) => p.id === pickedId) ?? null;
+  const clearRefusal = () => {
+    setRefusal(null);
+    buy.reset();
+  };
+  const blocked =
+    !onSale || !picked || !accepted || buy.isPending || buy.isSuccess || (!!siteKey && !turnstileToken) ||
+    !!nameError || targetMissing || !pickedQuote || quote.isFetching || (method === "balance" && balanceShort);
 
   return (
     <div className="tk-page">
       <PageHeader
         title={TITLE}
-        subtitle="Tokens go to your token key, separate from your AI PAYG credit."
+        subtitle={
+          <>
+            Buy a new token key or top up one you have. Pay from your balance or through the payment gateway.{" "}
+            <Link to={portal("/token/orders")} className={TEXT_LINK}>See your orders</Link>
+          </>
+        }
       />
 
       <PanelCard
         title="Buy tokens"
-        subtitle="Each model family has its own balance and expiry. Tokens never move between families, and the models in a family can change."
+        subtitle="Each model family has its own balance and expiry on each key. Tokens never move between families or keys, and the models in a family can change."
       >
-        {st.disabled ? (
-          <Empty title="Buying is paused while your key is disabled" hint="Once the admin enables the key, you can buy here again." />
-        ) : groups.length === 0 ? (
+        {groups.length === 0 ? (
           onSale ? (
             <Empty title="No packages for sale" />
           ) : (
@@ -247,13 +426,14 @@ function TokenBuy() {
         ) : (
           <div className={ORDER}>
             <div className="min-w-0">
-              {refusal && (
-                <p role="alert" className="border-b border-line bg-warn/10 px-4 py-3 text-[13px] text-fg lg:px-6">
-                  {refusal}
+              {refusal && <ErrorNote info={refusal} />}
+              {userDiscount > 0 && (
+                <p className="border-b border-line bg-ok/10 px-4 py-3 text-[13px] text-fg lg:px-6">
+                  You get {userDiscount}% off every package. Prices below already include it.
                 </p>
               )}
               {groups.map((g) => (
-                <FamilyBlock key={g.id} name={g.name} models={g.models} balance={balances.get(g.id)}>
+                <FamilyBlock key={g.id} name={g.name} models={g.models} note={balanceNote(balances.get(g.id), target)}>
                   {g.tokens.length > 0 && (
                     <PackageGroup legend={`${g.name} tokens`}>
                       {g.tokens.map((p) => (
@@ -261,8 +441,12 @@ function TokenBuy() {
                           key={p.id}
                           pkg={p}
                           selected={pickedId === p.id}
-                          discount={discountPct(p, g.base)}
-                          onSelect={() => setPickedId(p.id)}
+                          volumeSave={discountPct(p, g.base)}
+                          userDiscount={userDiscount}
+                          onSelect={() => {
+                            setPickedId(p.id);
+                            clearRefusal();
+                          }}
                         />
                       ))}
                     </PackageGroup>
@@ -270,13 +454,23 @@ function TokenBuy() {
                   {g.days.length > 0 && (
                     <PackageGroup legend={`${g.name} extra days`}>
                       {g.days.map((p) => (
-                        <PackageRow key={p.id} pkg={p} selected={pickedId === p.id} discount={0} onSelect={() => setPickedId(p.id)} />
+                        <PackageRow
+                          key={p.id}
+                          pkg={p}
+                          selected={pickedId === p.id}
+                          volumeSave={0}
+                          userDiscount={userDiscount}
+                          onSelect={() => {
+                            setPickedId(p.id);
+                            clearRefusal();
+                          }}
+                        />
                       ))}
                     </PackageGroup>
                   )}
                   {g.hiddenDays && (
                     <p className="border-t border-line px-4 py-2.5 text-[12.5px] text-fg-muted lg:px-6">
-                      Extra days for {g.name} open once you hold an active {g.name} balance.
+                      Extra days for {g.name} open once the chosen key holds an active {g.name} balance.
                     </p>
                   )}
                 </FamilyBlock>
@@ -289,20 +483,135 @@ function TokenBuy() {
                   Payment is not available yet, so packages cannot be bought right now.
                 </p>
               )}
-              <dl className="space-y-3">
-                <div className="flex items-baseline justify-between gap-3">
-                  <dt className="text-[13px] text-fg-muted">Family</dt>
-                  <dd className="min-w-0 truncate text-[13px] font-medium text-fg">{picked ? picked.family.name : "-"}</dd>
+
+              <p className="text-[13px] font-medium text-fg">Tokens go to</p>
+              <SegmentedControl<Target>
+                className="mt-2"
+                label="Tokens go to"
+                value={target}
+                onChange={(t) => {
+                  setTarget(t);
+                  clearRefusal();
+                  // Extra days of the old key may not apply to the new target.
+                  if (picked?.kind === "days") setPickedId(null);
+                }}
+                options={[
+                  { value: "new", label: "New key" },
+                  { value: "existing", label: "Existing key", disabled: keys.length === 0 },
+                ]}
+              />
+              {target === "new" ? (
+                <div className="mt-3 space-y-1.5">
+                  <label htmlFor={nameId} className="block text-[12.5px] text-fg-muted">Name of the new key (optional)</label>
+                  <Input
+                    id={nameId}
+                    value={keyName}
+                    onChange={(e) => setKeyName(e.target.value)}
+                    maxLength={KEY_NAME_MAX}
+                    placeholder="customer or app name"
+                    autoComplete="off"
+                    aria-invalid={!!nameError}
+                  />
+                  {nameError && <p className="text-[12px] text-bad">{nameError}</p>}
                 </div>
+              ) : (
+                <div className="mt-3 space-y-1.5">
+                  <label htmlFor={nameId} className="block text-[12.5px] text-fg-muted">Key to top up</label>
+                  <Select
+                    id={nameId}
+                    value={keyId}
+                    onChange={(e) => {
+                      setKeyId(e.target.value);
+                      clearRefusal();
+                      if (picked?.kind === "days") setPickedId(null);
+                    }}
+                  >
+                    {keys.map((k) => (
+                      <option key={k.id} value={k.id}>
+                        {k.name.trim() ? `${k.name.trim()} (${k.display})` : k.display}
+                      </option>
+                    ))}
+                  </Select>
+                  {(keyList.data?.next ?? "") !== "" && (
+                    <p className="text-[12px] text-fg-muted">
+                      Showing your first {KEY_PICKER_LIMIT} keys. For another key, use Top up on the{" "}
+                      <Link to={portal("/token")} className={TEXT_LINK}>Token keys</Link> page.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <dl className="mt-5 space-y-3 border-t border-line pt-5">
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-[13px] text-fg-muted">Package</dt>
-                  <dd className="min-w-0 truncate text-[13px] font-medium text-fg">{picked ? picked.name : "-"}</dd>
+                  <dd className="min-w-0 truncate text-[13px] font-medium text-fg">{picked ? `${picked.family.name}, ${picked.name}` : "-"}</dd>
                 </div>
+                {pickedQuote && pickedQuote.discount_pct > 0 && (
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-[13px] text-fg-muted">Your discount</dt>
+                    <dd className="text-[13px] font-medium tabular-nums text-ok">{pickedQuote.discount_pct}% off</dd>
+                  </div>
+                )}
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-[13px] text-fg-muted">You pay</dt>
-                  <dd className="text-[18px] font-semibold tabular-nums text-fg">{picked ? formatIDR(picked.price_idr) : "-"}</dd>
+                  <dd>
+                    {picked && pickedQuote ? (
+                      <Price normal={pickedQuote.normal_idr} pay={pickedQuote.pay_idr} className="text-[18px] font-semibold tabular-nums text-fg" />
+                    ) : picked && quote.isFetching ? (
+                      <span className="text-[13px] text-fg-muted">Checking price…</span>
+                    ) : (
+                      <span className="text-[18px] font-semibold text-fg">-</span>
+                    )}
+                  </dd>
                 </div>
               </dl>
+              {picked && quote.isError && <p role="alert" className="mt-2 text-[12.5px] text-bad">{errorInfo(quote.error).message}</p>}
+
+              <p className="mt-5 text-[13px] font-medium text-fg" id={`${termsId}-pay`}>Pay with</p>
+              <div role="group" aria-labelledby={`${termsId}-pay`} className="mt-2 overflow-hidden rounded-lg border border-line">
+                <PayOption
+                  selected={method === "balance"}
+                  disabled={!onSale}
+                  onSelect={() => {
+                    setPayMethod("balance");
+                    clearRefusal();
+                  }}
+                  icon={Wallet}
+                  title="Balance"
+                >
+                  {pickedQuote ? (
+                    <>
+                      <span className="tabular-nums">{formatMicrosUSD(pickedQuote.balance_micros)}</span> now,{" "}
+                      <span className="tabular-nums">{formatMicrosUSD(Math.max(0, pickedQuote.balance_after_micros))}</span> after.
+                      {balanceShort && " Not enough for this package."}
+                    </>
+                  ) : (
+                    "Paid at once from your AI PAYG balance, no minimum."
+                  )}
+                </PayOption>
+                <PayOption
+                  selected={method === "gateway"}
+                  disabled={!onSale || !gatewayAllowed}
+                  onSelect={() => {
+                    setPayMethod("gateway");
+                    clearRefusal();
+                  }}
+                  icon={CreditCard}
+                  title="Payment gateway"
+                >
+                  {gatewayAllowed
+                    ? "Pay by bank transfer or e-wallet on the payment page."
+                    : `Not available: this price is below the gateway minimum${minGateway ? ` of ${minGateway}` : ""}. Pay from your balance.`}
+                </PayOption>
+              </div>
+              {method === "balance" && balanceShort && (
+                <p className="mt-2 text-[12.5px] text-fg">
+                  Your balance is too low.{" "}
+                  <Link to={portal("/topup")} className={TEXT_LINK}>Top up your balance</Link>
+                  {gatewayAllowed ? " or pay through the payment gateway." : "."}
+                </p>
+              )}
+
               <div className="mt-5 border-t border-line pt-5">
                 <label htmlFor={termsId} className="flex cursor-pointer items-start gap-2.5 text-[13px] text-fg">
                   <input
@@ -342,57 +651,30 @@ function TokenBuy() {
                   className="mt-4 flex justify-center"
                 />
               )}
-              <Button
-                className={`mt-5 w-full ${CTA}`}
-                onClick={() => picked && buy.mutate(picked.id)}
-                disabled={!onSale || !picked || !accepted || buy.isPending || buy.isSuccess || (!!siteKey && !turnstileToken)}
-              >
-                <CreditCard aria-hidden="true" />
-                {buy.isPending ? "Starting payment…" : "Buy package"}
+              <Button className={`mt-5 w-full ${CTA}`} onClick={() => picked && pickedQuote && buy.mutate({ pkg: picked, quoted: pickedQuote })} disabled={blocked}>
+                {method === "balance" ? <Wallet aria-hidden="true" /> : <CreditCard aria-hidden="true" />}
+                {buy.isPending
+                  ? method === "balance" ? "Paying…" : "Starting payment…"
+                  : method === "balance" ? "Pay from balance" : "Continue to payment"}
               </Button>
             </div>
           </div>
         )}
       </PanelCard>
 
-      <TokenOrdersCard isError={orders.isError} orders={orders.data ?? []} />
-    </div>
-  );
-}
-
-function TokenOrdersCard({ isError, orders }: { isError: boolean; orders: PortalTokenOrder[] }) {
-  return (
-    <PanelCard title="Token orders" count={orders.length}>
-      {isError ? (
-        <LoadError message="Could not load token orders" />
-      ) : orders.length === 0 ? (
-        <Empty title="No token orders yet" />
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[560px] text-[13px]">
-            <thead className={THEAD}>
-              <tr>
-                <th scope="col" className={`${TH} text-left`}>Date</th>
-                <th scope="col" className={`${TH} text-left`}>Package</th>
-                <th scope="col" className={`${TH} text-right`}>Amount</th>
-                <th scope="col" className={`${TH} text-left`}>Status</th>
-                <th scope="col" className={`${TH} text-left`}>Paid</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {orders.map((o) => (
-                <tr key={o.id} className="transition-colors hover:bg-hover">
-                  <td className={`${TD} whitespace-nowrap tabular-nums text-fg-muted`}>{formatDateTime(o.created_at)}</td>
-                  <td className={`${TD} text-fg`}>{o.package_name || "-"}</td>
-                  <td className={`${TD} text-right tabular-nums text-fg`}>{formatIDR(o.amount_idr)}</td>
-                  <td className={TD}><Badge tone={ORDER_TONE[o.status] ?? "neutral"}>{o.status}</Badge></td>
-                  <td className={`${TD} whitespace-nowrap tabular-nums text-fg-muted`}>{paidAtLabel(o.paid_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {newKey && (
+        <KeyShownModal
+          title="Your new token key"
+          value={newKey}
+          note="Copy it into your app now. You can show it again later from the Token keys page."
+          onClose={() => {
+            keyOnScreen.current = false;
+            setNewKey(null);
+            buy.reset();
+            navigate(portal("/token"));
+          }}
+        />
       )}
-    </PanelCard>
+    </div>
   );
 }

@@ -123,6 +123,13 @@ func (r *APIKeyRepo) Delete(ctx context.Context, id string) error {
 	return err
 }
 
+// DeleteOnTx removes a key within a transaction.
+func (r *APIKeyRepo) DeleteOnTx(ctx context.Context, tx *sql.Tx, id string) error {
+	q := r.db.rebind(`DELETE FROM api_keys WHERE id = ?`)
+	_, err := tx.ExecContext(ctx, q, id)
+	return err
+}
+
 func (r *APIKeyRepo) scanOne(row *sql.Row) (APIKey, error) {
 	var (
 		k          APIKey

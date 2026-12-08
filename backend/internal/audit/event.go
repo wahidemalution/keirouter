@@ -31,6 +31,8 @@ const (
 	ActorDashboard = "dashboard"
 	ActorAPIKey    = "api_key"
 	ActorSystem    = "system"
+	// ActorPortal is a signed-in portal user acting through the portal.
+	ActorPortal = "portal"
 )
 
 // Severity texts, matching OpenTelemetry's severity names.

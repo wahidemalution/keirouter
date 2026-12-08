@@ -120,7 +120,7 @@ func TestMigratePreservesRemainingAndExpiry(t *testing.T) {
 	require.EqualValues(t, 1, rem)
 	require.True(t, f.expiresE.Equal(bal.ExpiresAt))
 
-	subs, err := f.s.db.TokenSubscriptions().List(ctx)
+	subs, err := f.s.db.TokenKeys().List(ctx)
 	require.NoError(t, err)
 	require.Len(t, subs, 3)
 	for _, sub := range subs {
@@ -263,7 +263,7 @@ func TestMigrateFailureRollsBackAndRetries(t *testing.T) {
 	var balances int
 	require.NoError(t, f.s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM token_family_balances`).Scan(&balances))
 	require.Zero(t, balances)
-	subs, err := f.s.db.TokenSubscriptions().List(ctx)
+	subs, err := f.s.db.TokenKeys().List(ctx)
 	require.NoError(t, err)
 	for _, sub := range subs {
 		own, err := f.s.budgets.ListByScope(ctx, store.ScopeAPIKey, sub.KeyID)

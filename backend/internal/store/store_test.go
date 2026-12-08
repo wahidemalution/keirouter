@@ -17,6 +17,18 @@ import (
 func newTestDB(t *testing.T) *DB {
 	t.Helper()
 	ctx := context.Background()
+	db := openTestDB(t)
+	require.NoError(t, db.Migrate(ctx))
+	require.NoError(t, db.Tenants().EnsureDefault(ctx))
+	_, err := db.EnsureSpendRollup(ctx, true)
+	require.NoError(t, err)
+	return db
+}
+
+// openTestDB opens an empty, unmigrated database for a single test.
+func openTestDB(t *testing.T) *DB {
+	t.Helper()
+	ctx := context.Background()
 	cfg := config.DatabaseConfig{Driver: "sqlite", DSN: ":memory:"}
 	if base := os.Getenv("KEIROUTER_AUDIT_PG_DSN"); base != "" {
 		schema := fmt.Sprintf("t_%d", time.Now().UnixNano())
@@ -28,10 +40,6 @@ func newTestDB(t *testing.T) *DB {
 		cfg = config.DatabaseConfig{Driver: "postgres", DSN: base + "&search_path=" + schema}
 	}
 	db, err := Open(ctx, cfg, t.TempDir())
-	require.NoError(t, err)
-	require.NoError(t, db.Migrate(ctx))
-	require.NoError(t, db.Tenants().EnsureDefault(ctx))
-	_, err = db.EnsureSpendRollup(ctx, true)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	return db

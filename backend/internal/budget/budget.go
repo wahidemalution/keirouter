@@ -11,6 +11,7 @@ package budget
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -66,6 +67,11 @@ const budgetCacheTTL = 10 * time.Second
 // service. A key holding less cannot make requests, which prevents abuse of
 // near-zero starter credit.
 const minKeyBalanceMicros int64 = 50_000 // $0.05
+
+// ErrInsufficientBalance is returned by DebitLimit when the debit is larger
+// than what remains of the balance.
+var ErrInsufficientBalance = errors.New("insufficient balance")
+
 // budgetSource and spendSource are the store slices the engine reads; the
 // concrete repos satisfy them.
 type budgetSource interface {
@@ -128,6 +134,9 @@ type Engine struct {
 	// request. Keyed by "scope_kind:scope_id". Invalidated on budget mutations.
 	budgetMu    sync.RWMutex
 	budgetCache map[string]*budgetCacheEntry
+	// limitGen counts limit writes made under e.mu (DebitLimit). Changed
+	// under budgetMu too, so a cache fill can tell its read is stale.
+	limitGen atomic.Uint64
 }
 
 // New builds a budget Engine.
@@ -233,14 +242,18 @@ func (e *Engine) cachedListByScope(ctx context.Context, kind store.BudgetScope, 
 	}
 	e.budgetMu.RUnlock()
 
-	// Slow path: fetch from DB and populate cache.
+	// Slow path: fetch from DB and populate cache. A fetch that overlapped a
+	// DebitLimit may hold the old limit: use it, but do not cache it.
+	gen := e.limitGen.Load()
 	budgets, err := e.budgets.ListByScope(ctx, kind, scopeID)
 	if err != nil {
 		return nil, err
 	}
 
 	e.budgetMu.Lock()
-	e.budgetCache[key] = &budgetCacheEntry{budgets: budgets, expires: now.Add(budgetCacheTTL)}
+	if e.limitGen.Load() == gen {
+		e.budgetCache[key] = &budgetCacheEntry{budgets: budgets, expires: now.Add(budgetCacheTTL)}
+	}
 	e.budgetMu.Unlock()
 	return budgets, nil
 }
@@ -450,6 +463,32 @@ func blockedError(dec Decision) error {
 // lock that adds the hold, so a burst of concurrent requests cannot all pass
 // on the same stale balance.
 func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reservation, error) {
+	for attempt := 0; ; attempt++ {
+		res, retry, err := e.reserveOnce(ctx, scope, est)
+		if !retry {
+			return res, err
+		}
+		if err := ctx.Err(); err != nil {
+			return Reservation{}, err
+		}
+		if attempt >= maxReserveRetries {
+			// Refuse rather than hold against a limit that keeps moving.
+			return Reservation{}, &core.ProviderError{
+				Kind:    core.ErrBudgetBlocked,
+				Message: "balance is changing; retry the request",
+			}
+		}
+	}
+}
+
+// maxReserveRetries caps how often Reserve starts over because a DebitLimit
+// changed a limit after its Check read it.
+const maxReserveRetries = 5
+
+// reserveOnce is one Reserve attempt. It asks for a retry (true) when a
+// DebitLimit lowered a limit after Check read it: the budgets Check returned
+// are stale, and holding against them could spend money the debit took.
+func (e *Engine) reserveOnce(ctx context.Context, scope Scope, est Estimate) (Reservation, bool, error) {
 	// Drop expired reservations before Check reads them: a stale one could
 	// otherwise make Check refuse, and the sweep below would never be reached.
 	e.mu.Lock()
@@ -464,22 +503,26 @@ func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reserv
 	// decision, which errs toward refusing rather than overspending.
 	scopeKeyList := scopeKeys(scope)
 	movedBefore := e.movedSnapshot(scopeKeyList)
+	gen := e.limitGen.Load()
 
 	dec, err := e.Check(ctx, scope)
 	if err != nil {
-		return Reservation{}, err
+		return Reservation{}, false, err
 	}
 	if !dec.Allowed {
 		if est.TokenMetered && dec.TokensExhausted {
-			return Reservation{}, insufficientTokensFor(*dec.Blocking, 0)
+			return Reservation{}, false, insufficientTokensFor(*dec.Blocking, 0)
 		}
-		return Reservation{}, blockedError(dec)
+		return Reservation{}, false, blockedError(dec)
 	}
 	estimatedMicros := max(est.Micros, 0)
 
 	now := time.Now()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.limitGen.Load() != gen {
+		return Reservation{}, true, nil
+	}
 	e.sweepLocked(now)
 
 	pend, movedNow := e.pendingState(scopeKeyList)
@@ -508,9 +551,9 @@ func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reserv
 			left := b.LimitTokens - spentTokens - e.reservedTokens[key]
 			if left <= 0 {
 				if est.TokenMetered {
-					return Reservation{}, insufficientTokensFor(b, 0)
+					return Reservation{}, false, insufficientTokensFor(b, 0)
 				}
-				return Reservation{}, &core.ProviderError{
+				return Reservation{}, false, &core.ProviderError{
 					Kind:    core.ErrBudgetBlocked,
 					Message: exhaustedMessage(b),
 				}
@@ -533,7 +576,7 @@ func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reserv
 		tokenOnly := b.LimitTokens > 0 && b.LimitMicros == 0
 		if b.LimitMicros <= 0 {
 			if b.ScopeKind == store.ScopeAPIKey && !tokenOnly {
-				return Reservation{}, &core.ProviderError{
+				return Reservation{}, false, &core.ProviderError{
 					Kind: core.ErrBudgetBlocked,
 					Message: fmt.Sprintf("minimum API key balance is $%.2f (remaining $%s)",
 						float64(minKeyBalanceMicros)/1_000_000, usd(0)),
@@ -544,7 +587,7 @@ func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reserv
 		}
 		remaining := b.LimitMicros - (spentNanos+500)/1000 - e.reserved[key]
 		if b.ScopeKind == store.ScopeAPIKey && remaining < minKeyBalanceMicros {
-			return Reservation{}, &core.ProviderError{
+			return Reservation{}, false, &core.ProviderError{
 				Kind: core.ErrBudgetBlocked,
 				Message: fmt.Sprintf("minimum API key balance is $%.2f (remaining $%s)",
 					float64(minKeyBalanceMicros)/1_000_000, usd(remaining)),
@@ -552,7 +595,7 @@ func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reserv
 			}
 		}
 		if estimatedMicros > remaining {
-			return Reservation{}, &core.ProviderError{
+			return Reservation{}, false, &core.ProviderError{
 				Kind: core.ErrBudgetBlocked,
 				Message: fmt.Sprintf("insufficient balance: request estimated at $%s, remaining $%s",
 					usd(estimatedMicros), usd(remaining)),
@@ -565,11 +608,11 @@ func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reserv
 	if est.TokenMetered {
 		if !tokenLimited {
 			// A token-metered key without a token limit is never unlimited.
-			return Reservation{}, insufficientTokens(0)
+			return Reservation{}, false, insufficientTokens(0)
 		}
 		outputCap = min(est.MaxOutputTokens, tokensLeft-est.PromptTokens)
 		if outputCap < 1 {
-			return Reservation{}, insufficientTokensFor(tightest, max(tokensLeft, 0))
+			return Reservation{}, false, insufficientTokensFor(tightest, max(tokensLeft, 0))
 		}
 		heldTokens = est.PromptTokens + outputCap
 	} else {
@@ -589,7 +632,7 @@ func (e *Engine) Reserve(ctx context.Context, scope Scope, est Estimate) (Reserv
 	for _, k := range tokenKeys {
 		e.reservedTokens[k] += heldTokens
 	}
-	return Reservation{ID: id, OutputCap: outputCap}, nil
+	return Reservation{ID: id, OutputCap: outputCap}, false, nil
 }
 
 // insufficientTokensFor is insufficientTokens with the family wording when b
@@ -737,6 +780,138 @@ func (e *Engine) getReservedBoth(kind store.BudgetScope, scopeID string) (micros
 	defer e.mu.RUnlock()
 	key := reservationKey(kind, scopeID)
 	return e.reserved[key], e.reservedTokens[key]
+}
+
+// BalanceMicros returns what remains of the scope's hard-cutoff "total"
+// budget: its limit, read fresh from the repo, minus recorded spend, pending
+// and moved spend, and in-flight reservations, floored at zero. It returns
+// store.ErrNotFound when the scope has no such budget.
+//
+// The figure is advisory: the repo reads run without the reservation lock,
+// which is taken only to read the reservations, so a balance check never
+// stalls request traffic on I/O. DebitLimit recomputes under the lock.
+func (e *Engine) BalanceMicros(ctx context.Context, kind store.BudgetScope, scopeID string) (int64, error) {
+	b, spent, err := e.readBalance(ctx, kind, scopeID)
+	if err != nil {
+		return 0, err
+	}
+	if b.LimitMicros <= 0 {
+		return 0, nil
+	}
+	return max(b.LimitMicros-spent-e.getReserved(kind, scopeID), 0), nil
+}
+
+// debitTimeout bounds how long DebitLimit holds the process-wide reservation
+// lock: every Reserve, Confirm and Release waits while it is held.
+var debitTimeout = 5 * time.Second
+
+// DebitLimit takes micros off the scope's hard-cutoff "total" budget. Under
+// the reservation lock it computes the remaining balance exactly as
+// BalanceMicros does and refuses with ErrInsufficientBalance when micros is
+// larger. Otherwise it calls apply, the caller's transaction that lowers the
+// limit, with the lock still held, so no Reserve can hold against the old
+// limit in between. apply's error is returned unchanged.
+//
+// The repo reads and apply run under a context derived from ctx with a
+// debitTimeout deadline, so a hung database or a row-lock wait cannot freeze
+// model traffic. apply must use the ctx it is given for all its database
+// work; when the deadline passes, its transaction must roll back and it
+// returns the context error.
+//
+// A context error does not prove nothing was written: the deadline can pass
+// while apply's commit is landing, so the commit may have happened. The
+// outcome is then unknown, and apply must be idempotent: the caller writes a
+// record keyed by its own idempotency value in the same transaction and
+// looks it up before debiting again.
+//
+// The minimum-balance gate of Reserve does not apply: a purchase may spend
+// the balance to exactly zero. The gate only stops near-empty keys from
+// starting requests.
+//
+// The lock is in-process. Reservations held by other replicas are not seen.
+//
+// apply must not call back into the engine methods that take e.mu (Reserve,
+// Check, Confirm, Release, BalanceMicros, DebitLimit): it would deadlock.
+func (e *Engine) DebitLimit(ctx context.Context, kind store.BudgetScope, scopeID string, micros int64, apply func(ctx context.Context, budget store.Budget) error) error {
+	if micros <= 0 {
+		return errors.New("budget: debit must be positive")
+	}
+	ctx, cancel := context.WithTimeout(ctx, debitTimeout)
+	defer cancel()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sweepLocked(time.Now())
+	b, spent, err := e.readBalance(ctx, kind, scopeID)
+	if err != nil {
+		return err
+	}
+	remaining := int64(0)
+	if b.LimitMicros > 0 {
+		remaining = b.LimitMicros - spent - e.reserved[reservationKey(kind, scopeID)]
+	}
+	if micros > remaining {
+		return ErrInsufficientBalance
+	}
+	err = apply(ctx, b)
+	// Even on error: apply may have committed before failing, and dropping
+	// a still-valid cache entry costs only one repo read.
+	e.limitChangedLocked(kind, scopeID)
+	return err
+}
+
+// limitChangedLocked makes every budget read that started before a limit
+// write unusable: the cached entry is dropped, a fetch in flight is not
+// stored, and a Reserve whose Check read before the write retries. Call with
+// e.mu held for writing, after the write committed.
+func (e *Engine) limitChangedLocked(kind store.BudgetScope, scopeID string) {
+	// One critical section: a Check reading the cache between the bump and
+	// the delete would get the old limit under the new generation.
+	e.budgetMu.Lock()
+	e.limitGen.Add(1)
+	delete(e.budgetCache, string(kind)+":"+scopeID)
+	e.budgetMu.Unlock()
+	if e.counter != nil {
+		// Other replicas cannot tell which scope changed; they flush all.
+		_ = e.counter.PublishInvalidate(context.Background())
+	}
+}
+
+// readBalance finds the scope's hard-cutoff "total" budget with a fresh repo
+// read and returns it with its spend in micros, counted the way Reserve
+// does: recorded spend plus pending and moved spend. Reservations are not
+// included; the caller reads them under e.mu. It does not touch e.mu.
+func (e *Engine) readBalance(ctx context.Context, kind store.BudgetScope, scopeID string) (store.Budget, int64, error) {
+	budgets, err := e.budgets.ListByScope(ctx, kind, scopeID)
+	if err != nil {
+		return store.Budget{}, 0, fmt.Errorf("budget: list %s budgets: %w", kind, err)
+	}
+	var b store.Budget
+	found := false
+	for _, cand := range budgets {
+		if cand.HardCutoff && (cand.Period == "" || cand.Period == "total") {
+			b, found = cand, true
+			break
+		}
+	}
+	if !found {
+		return store.Budget{}, 0, store.ErrNotFound
+	}
+	key := reservationKey(kind, scopeID)
+	keys := []string{key}
+	// As in Reserve: a row that becomes visible during the spend read has
+	// left pending by the time pending is read, so add back what moved.
+	movedBefore := e.movedSnapshot(keys)
+	res, err := e.spend(ctx, []store.SpendScope{{Kind: kind, ScopeID: scopeID, Since: PeriodStart(b.Period, time.Now())}})
+	if err != nil {
+		return store.Budget{}, 0, err
+	}
+	pend, movedNow := e.pendingState(keys)
+	nanos := res[0].CostNanos
+	if nanos == 0 && res[0].CostMicros != 0 {
+		nanos = res[0].CostMicros * 1000
+	}
+	spentNanos := nanos + pend[key].nanos + (movedNow[key].nanos - movedBefore[key].nanos)
+	return b, (spentNanos + 500) / 1000, nil
 }
 
 // usd formats micros as dollars for error messages.

@@ -1,17 +1,18 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { fetchPortalStatus, fetchPortalTokenUsage, fetchPortalUsage, getPortalTokenStatus, type KeyUsageData } from "../../lib/api";
+import { fetchPortalStatus, fetchPortalTokenUsage, fetchPortalUsage, listPortalTokenKeys, type KeyUsageData } from "../../lib/api";
 import { portal } from "../../lib/portalRoutes";
 import { SegmentedControl } from "../../components/ui";
 import {
-  DateFilter, Empty, InsightsSection, LoadError, ModelSection, PageHeader, PanelCard, RecentRequestsSection, ShowCostProvider, TrendSection, Spinner,
+  DateFilter, Empty, InsightsSection, LoadError, ModelSection, PageHeader, PanelCard, PromptSelect, RecentRequestsSection, ShowCostProvider, TrendSection, Spinner,
 } from "./components";
-import { LINK_BUTTON, TOKEN_STATUS_QK } from "./tokenPackage";
+import { keyLabel } from "../../lib/tokenKeys";
+import { LINK_BUTTON, TOKEN_KEYS_QK, errorInfo } from "./tokenPackage";
 
 /** Usage report of one key; the page around it decides which key and when. */
 function UsageReport({
-  title, subtitle, queryKey, fetchUsage, showCost = true, showProvider = true, families,
+  title, subtitle, queryKey, fetchUsage, showCost = true, showProvider = true, families, toolbar,
 }: {
   title: string;
   subtitle: string;
@@ -22,6 +23,8 @@ function UsageReport({
   showProvider?: boolean;
   /** Token keys: the families the request log can be narrowed to. */
   families?: { id: string; name: string }[];
+  /** A row under the title, such as the token key picker. */
+  toolbar?: ReactNode;
 }) {
   const [days, setDays] = useState(30);
   const [family, setFamily] = useState("");
@@ -62,6 +65,7 @@ function UsageReport({
           subtitle={subtitle}
           action={<DateFilter days={days} onChange={setDays} />}
         />
+        {toolbar}
 
         {daily.length > 0 && <TrendSection daily={daily} days={days} />}
 
@@ -132,19 +136,26 @@ export function PortalUsagePage() {
   );
 }
 
+/** The picker lists this many keys, newest first. */
+const USAGE_KEY_LIMIT = 100;
+
 export function PortalTokenUsagePage() {
-  const status = useQuery({ queryKey: TOKEN_STATUS_QK, queryFn: getPortalTokenStatus, retry: false });
+  const keys = useQuery({
+    queryKey: [...TOKEN_KEYS_QK, "usage"],
+    queryFn: () => listPortalTokenKeys({ limit: USAGE_KEY_LIMIT }),
+    retry: false,
+  });
+  const [picked, setPicked] = useState("");
 
-  if (status.isLoading) return <Spinner />;
-  if (status.isError || !status.data) {
-    return <LoadError message={status.error instanceof Error ? status.error.message : "Failed to load token package"} />;
-  }
+  if (keys.isLoading) return <Spinner />;
+  if (keys.isError || !keys.data) return <LoadError message={errorInfo(keys.error).message} />;
 
-  if (!status.data.exists) {
+  const list = keys.data.items;
+  if (list.length === 0) {
     return (
       <NoKeyState
         title="Token usage"
-        emptyTitle="No token package yet"
+        emptyTitle="No token key yet"
         hint="Usage shows up here once you buy a package and send requests with its key."
         to={portal("/token/buy")}
         linkLabel="Buy a package"
@@ -152,15 +163,29 @@ export function PortalTokenUsagePage() {
     );
   }
 
+  const key = list.find((k) => k.id === picked) ?? list[0];
   return (
     <UsageReport
+      // A new key is a new report: its family filter starts at All families.
+      key={key.id}
       title="Token usage"
-      subtitle="Requests made with your token key. The request log names the family each request drew on."
-      queryKey="portal-token-usage"
-      fetchUsage={fetchPortalTokenUsage}
+      subtitle="Requests made with one token key. The request log names the family each request drew on."
+      queryKey={`portal-token-usage-${key.id}`}
+      fetchUsage={(days, familyId) => fetchPortalTokenUsage(days, familyId, key.id)}
       showCost={false}
       showProvider={false}
-      families={(status.data.families ?? []).map((f) => ({ id: f.id, name: f.name }))}
+      families={(key.families ?? []).map((f) => ({ id: f.id, name: f.name }))}
+      toolbar={
+        list.length > 1 ? (
+          <PromptSelect label="key" value={key.id} onChange={setPicked}>
+            {list.map((k) => (
+              <option key={k.id} value={k.id}>
+                {k.name.trim() ? `${keyLabel(k)} (${k.display})` : k.display}
+              </option>
+            ))}
+          </PromptSelect>
+        ) : undefined
+      }
     />
   );
 }

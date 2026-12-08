@@ -602,6 +602,31 @@ export const THEAD = "border-y border-line text-[12px] text-fg-muted";
 export const TH = `${EDGES} py-2.5 font-medium whitespace-nowrap`;
 export const TD = `${EDGES} py-3`;
 
+/**
+ * Previous / Next under a cursor-paged table. It looks like TablePagination,
+ * but a cursor list has no total, so it shows the page number only.
+ */
+export function CursorPagination({ page, hasNext, onPrev, onNext, label }: {
+  page: number;
+  hasNext: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+  label: string;
+}) {
+  if (page <= 1 && !hasNext) return null;
+  const btn =
+    "inline-flex h-9 items-center justify-center rounded-lg border border-transparent px-3 font-medium text-fg-muted transition-colors hover:border-line hover:bg-surface hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 disabled:cursor-not-allowed disabled:opacity-40";
+  return (
+    <nav aria-label={label} className="flex items-center justify-between gap-2 border-t border-line bg-subtle px-4 py-2.5 text-xs lg:px-6">
+      <span className="font-medium tabular-nums text-fg-muted" aria-live="polite" aria-atomic="true">Page {page}</span>
+      <div className="flex items-center gap-1">
+        <button type="button" disabled={page <= 1} onClick={onPrev} className={btn}>Previous</button>
+        <button type="button" disabled={!hasNext} onClick={onNext} className={btn}>Next</button>
+      </div>
+    </nav>
+  );
+}
+
 // ─── Recent Requests table ─────────────────────────────────────────────────
 export function RecentRequestsSection({ recent, showProvider = true, showFamily = false, action }: {
   recent: PortalRecentRequest[];

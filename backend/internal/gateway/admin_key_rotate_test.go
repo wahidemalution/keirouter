@@ -80,7 +80,7 @@ func TestAdminRotateKeyReseals(t *testing.T) {
 	tx, err := srv.db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	now := time.Now()
-	require.NoError(t, srv.db.TokenSubscriptions().CreateOnTx(ctx, tx, store.TokenSubscription{
+	require.NoError(t, srv.db.TokenKeys().CreateOnTx(ctx, tx, store.TokenKey{
 		GoogleSub: "sub-tok", KeyID: issued.Record.ID, SealedKey: oldSealed,
 		ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now,
 	}))
@@ -93,7 +93,7 @@ func TestAdminRotateKeyReseals(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
 
-	sub, err := srv.db.TokenSubscriptions().GetByKey(ctx, issued.Record.ID)
+	sub, err := srv.db.TokenKeys().Get(ctx, issued.Record.ID)
 	require.NoError(t, err)
 	plain, err := srv.vault.Sealer().OpenString(sub.SealedKey)
 	require.NoError(t, err)

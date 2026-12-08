@@ -378,9 +378,9 @@ func (s *Server) tokenFamilyInUse(ctx context.Context, id string) (string, error
 	return "", nil
 }
 
-// adminSubscriberBalances lists a subscriber's balances per family.
-func (s *Server) adminSubscriberBalances(ctx context.Context, sub string, names map[string]string, now time.Time) ([]map[string]any, error) {
-	bals, err := s.db.TokenFamilyBalances().ListBySub(ctx, sub)
+// adminSubscriberBalances lists a token key's balances per family.
+func (s *Server) adminSubscriberBalances(ctx context.Context, keyID string, names map[string]string, now time.Time) ([]map[string]any, error) {
+	bals, err := s.db.TokenFamilyBalances().ListByKey(ctx, keyID)
 	if err != nil {
 		return nil, err
 	}

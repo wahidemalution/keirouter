@@ -10,7 +10,7 @@ import (
 	"github.com/mydisha/keirouter/backend/internal/store"
 )
 
-// familyRoute is what a token request on one chain draws on: the owner's
+// familyRoute is what a token request on one chain draws on: the key's
 // balance in the chain's family and the family's step lock for the chain.
 type familyRoute struct {
 	familyID, familyName, balanceID string
@@ -19,14 +19,15 @@ type familyRoute struct {
 	enabled                         bool
 }
 
-// loadFamilyRoutes maps every chain of a family sub holds a balance in to its
-// route. Chains of families without a balance are left out, so they read as
-// not permitted. A disabled family still serves its holders.
-func (s *Server) loadFamilyRoutes(ctx context.Context, sub string) (map[string]familyRoute, error) {
-	if sub == "" {
+// loadFamilyRoutes maps every chain of a family the token key keyID holds a
+// balance in to its route. Chains of families without a balance are left
+// out, so they read as not permitted. A disabled family still serves its
+// holders.
+func (s *Server) loadFamilyRoutes(ctx context.Context, keyID string) (map[string]familyRoute, error) {
+	if keyID == "" {
 		return nil, nil
 	}
-	bals, err := s.db.TokenFamilyBalances().ListBySub(ctx, sub)
+	bals, err := s.db.TokenFamilyBalances().ListByKey(ctx, keyID)
 	if err != nil || len(bals) == 0 {
 		return nil, err
 	}
@@ -120,7 +121,7 @@ func hasChainStep(targets []dispatch.Target) bool {
 }
 
 // tokenFamilyGate admits a token key's request on chainID only through a
-// balance its owner holds in the chain's family, and narrows the targets to
+// balance the key holds in the chain's family, and narrows the targets to
 // the family's step lock. It returns the targets to dispatch, their pinned
 // tail and the balance id to stamp on the request; status is non-zero, with
 // msg, when the request must be refused. Any other key passes unchanged.

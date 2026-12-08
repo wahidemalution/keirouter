@@ -14,8 +14,8 @@ import (
 )
 
 // buyPortalTokenKey pays a tp-100m order for the portal user "gsub" and
-// returns the resulting subscription and the token key's plaintext.
-func buyPortalTokenKey(t *testing.T, s *Server, tok string) (store.TokenSubscription, string) {
+// returns the resulting token key and its plaintext.
+func buyPortalTokenKey(t *testing.T, s *Server, tok string) (store.TokenKey, string) {
 	t.Helper()
 	ctx := t.Context()
 	rec := createTokenOrder(t, s, tok, `{"terms_version":"`+tokenpkg.TermsVersion+`","package_id":"tp-100m","idempotency_key":"buy-1"}`)
@@ -27,7 +27,7 @@ func buyPortalTokenKey(t *testing.T, s *Server, tok string) (store.TokenSubscrip
 	applied, err := s.markTokenOrderPaid(ctx, o, store.PaymentCompleted, "webhook", "")
 	require.NoError(t, err)
 	require.True(t, applied)
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, "gsub")
+	sub, err := tokenKeyBySub(ctx, s.db, "gsub")
 	require.NoError(t, err)
 	plain, err := s.vault.Sealer().OpenString(sub.SealedKey)
 	require.NoError(t, err)
@@ -38,7 +38,7 @@ func TestAdminTopupRefusesTokenKey(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	s.settings = s.db.Settings()
 	require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 
 	rec := adminTokenCall(s, http.MethodPost, "/keys/"+sub.KeyID+"/topup",
@@ -55,7 +55,7 @@ func TestAdminLimitAdjustmentRefusesTokenKey(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	s.settings = s.db.Settings()
 	require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -99,7 +99,7 @@ func TestAdminDeletePortalUserDeletesTokenKey(t *testing.T) {
 
 	_, err := s.identity.Get(ctx, sub.KeyID)
 	require.ErrorIs(t, err, store.ErrNotFound)
-	_, err = s.db.TokenSubscriptions().GetBySub(ctx, "gsub")
+	_, err = tokenKeyBySub(ctx, s.db, "gsub")
 	require.ErrorIs(t, err, store.ErrNotFound)
 	rec, called := callAuth(s, plain)
 	require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
@@ -127,7 +127,7 @@ func TestPortalTokenOrderRefusesDisabledKey(t *testing.T) {
 	before := calls.Load()
 
 	for _, pkg := range []string{"tp-20m", "tp-days-15"} {
-		rec := createTokenOrder(t, s, tok, `{"terms_version":"`+tokenpkg.TermsVersion+`","package_id":"`+pkg+`","idempotency_key":"d-`+pkg+`"}`)
+		rec := createTokenOrder(t, s, tok, `{"terms_version":"`+tokenpkg.TermsVersion+`","package_id":"`+pkg+`","idempotency_key":"d-`+pkg+`","key_id":"`+sub.KeyID+`"}`)
 		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 		require.Contains(t, rec.Body.String(), "token_key_disabled")
 	}
@@ -149,7 +149,7 @@ func TestTokenKeyModelsFollowPlan(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	ctx := t.Context()
 	require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, tokenTestSub)
+	sub, err := tokenKeyBySub(ctx, s.db, tokenTestSub)
 	require.NoError(t, err)
 	key, err := s.identity.Get(ctx, sub.KeyID)
 	require.NoError(t, err)

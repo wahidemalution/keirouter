@@ -76,7 +76,7 @@ func TestTokenFamilyBalances(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
-	bal := TokenFamilyBalance{ID: "b1", GoogleSub: "sub1", FamilyID: "f", BudgetID: "bud1",
+	bal := TokenFamilyBalance{ID: "b1", GoogleSub: "sub1", KeyID: "k1", FamilyID: "f", BudgetID: "bud1",
 		ExpiresAt: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now}
 	tx := mustTx(t, db)
 	require.NoError(t, db.TokenFamilyBalances().CreateOnTx(ctx, tx, bal))

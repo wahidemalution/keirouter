@@ -32,6 +32,23 @@ type PortalUser struct {
 	SealedKey crypto.Sealed
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// TokenDiscountPct is the percent (0..90) taken off token package
+	// prices for this user. TokenKeyLimit caps the user's token keys; zero
+	// means DefaultTokenKeyLimit (see EffectiveTokenKeyLimit).
+	TokenDiscountPct int
+	TokenKeyLimit    int
+}
+
+// DefaultTokenKeyLimit is the token key cap of a portal user whose
+// TokenKeyLimit is unset.
+const DefaultTokenKeyLimit = 100
+
+// EffectiveTokenKeyLimit returns the user's token key cap.
+func (u PortalUser) EffectiveTokenKeyLimit() int {
+	if u.TokenKeyLimit <= 0 {
+		return DefaultTokenKeyLimit
+	}
+	return u.TokenKeyLimit
 }
 
 // Project partitions usage and budgets within a tenant.
@@ -628,7 +645,30 @@ type PaymentOrder struct {
 	// TokenFamilyID copies the package's family at checkout; empty for a
 	// package that grants the key-wide balance.
 	TokenFamilyID string
+	// Source is OrderSourcePortal or OrderSourceAPI, PayMethod is
+	// PayMethodGateway or PayMethodBalance; empty values are stored as
+	// portal and gateway. For a discounted token order BaseAmountIDR is the
+	// normal price, AmountIDR the price paid and DiscountPct the percent
+	// taken off. BalanceMicros is the PAYG balance a balance-paid order
+	// took. TokenKeyID and TokenKeyName name the token key the order tops
+	// up or creates. TokenNewKey marks an order that creates a new key;
+	// fulfilment stamps TokenKeyID on both kinds.
+	Source        string
+	PayMethod     string
+	DiscountPct   int
+	BalanceMicros int64
+	TokenKeyID    string
+	TokenKeyName  string
+	TokenNewKey   bool
 }
+
+// Payment order sources and payment methods.
+const (
+	OrderSourcePortal = "portal"
+	OrderSourceAPI    = "api"
+	PayMethodGateway  = "gateway"
+	PayMethodBalance  = "balance"
+)
 
 // Payment order products.
 const (

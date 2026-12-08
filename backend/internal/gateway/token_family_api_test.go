@@ -158,13 +158,13 @@ func portalTwoFamilies(t *testing.T, s *Server, tok string) (keyID string, secon
 	applied, err := s.markTokenOrderPaid(ctx, o, store.PaymentCompleted, "webhook", "")
 	require.NoError(t, err)
 	require.True(t, applied)
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, "gsub")
+	sub, err := tokenKeyBySub(ctx, s.db, "gsub")
 	require.NoError(t, err)
 	now := time.Now()
 	require.NoError(t, s.db.TokenFamilies().Create(ctx, store.TokenFamily{
 		ID: "fam-two", TenantID: store.DefaultTenantID, Name: "Two", Enabled: true, Sort: 9, CreatedAt: now, UpdatedAt: now,
 	}))
-	second = grantFamilyBalance(t, s.db, "gsub", "fam-two", 5_000_000, now.Add(48*time.Hour))
+	second = grantFamilyBalance(t, s.db, "gsub", sub.KeyID, "fam-two", 5_000_000, now.Add(48*time.Hour))
 	s.invalidateTokenSub(sub.KeyID)
 	return sub.KeyID, second
 }

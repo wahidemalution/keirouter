@@ -15,7 +15,7 @@ func TestTokenKeyGetsPlanLimits(t *testing.T) {
 	ctx := t.Context()
 	require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
 
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, tokenTestSub)
+	sub, err := tokenKeyBySub(ctx, s.db, tokenTestSub)
 	require.NoError(t, err)
 	key, err := s.identity.Get(ctx, sub.KeyID)
 	require.NoError(t, err)
@@ -51,7 +51,7 @@ func TestTokenKeyWithoutPlanIDStaysLimited(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	ctx := t.Context()
 	require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, tokenTestSub)
+	sub, err := tokenKeyBySub(ctx, s.db, tokenTestSub)
 	require.NoError(t, err)
 	key, err := s.identity.Get(ctx, sub.KeyID)
 	require.NoError(t, err)

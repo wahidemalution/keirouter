@@ -1,13 +1,17 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router-dom";
-import { fetchPortalStatus, type PortalTokenOrder, type TokenPackageOffer } from "../../lib/api";
+import { fetchPortalStatus, PortalAPIError, type PaymentOrder, type TokenPackageOffer } from "../../lib/api";
+import { nextCursors, prevCursors, tokenErrorInfo, type TokenErrorInfo } from "../../lib/tokenKeys";
 import { portal } from "../../lib/portalRoutes";
-import { Empty, LoadError, PageHeader, formatDateTime, Spinner } from "./components";
+import { Button, Modal, ModalFooter } from "../../components/ui";
+import { Empty, IdField, LoadError, PageHeader, TEXT_LINK, formatDateTime, Spinner } from "./components";
 
 export const TOKEN_STATUS_QK = ["portal-token-status"] as const;
 export const TOKEN_PACKAGES_QK = ["portal-token-packages"] as const;
 export const TOKEN_ORDERS_QK = ["portal-token-orders"] as const;
+export const TOKEN_KEYS_QK = ["portal-token-keys"] as const;
+export const MANAGEMENT_KEYS_QK = ["portal-management-keys"] as const;
 
 /** Primary-button look for a router link. */
 export const LINK_BUTTON =
@@ -23,7 +27,7 @@ export function formatIDR(n: number): string {
   return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n);
 }
 
-export const ORDER_TONE: Record<PortalTokenOrder["status"], "success" | "warning" | "danger" | "neutral"> = {
+export const ORDER_TONE: Record<PaymentOrder["status"], "success" | "warning" | "danger" | "neutral"> = {
   completed: "success",
   manual: "success",
   pending: "warning",
@@ -77,4 +81,78 @@ export function RequireCreditKey({ title, children }: { title: string; children:
     );
   }
   return <>{children}</>;
+}
+
+/** The value once it has stopped changing for ms, for search boxes that query the server. */
+export function useDebounced<T>(value: T, ms = 300): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
+
+/**
+ * Pages of a cursor list. A new resetKey (such as a new search) starts again
+ * at page 1.
+ */
+export function useCursorStack(resetKey: string) {
+  const [state, setState] = useState({ key: resetKey, cursors: [""] });
+  const cursors = state.key === resetKey ? state.cursors : [""];
+  return {
+    cursor: cursors[cursors.length - 1],
+    page: cursors.length,
+    next: (c: string) => setState({ key: resetKey, cursors: nextCursors(cursors, c) }),
+    prev: () => setState({ key: resetKey, cursors: prevCursors(cursors) }),
+  };
+}
+
+/** Plain words for a refused token request. */
+export function errorInfo(e: unknown, minGatewayIDR?: string): TokenErrorInfo {
+  const code = e instanceof PortalAPIError ? e.code : undefined;
+  return tokenErrorInfo(code, e instanceof Error ? e.message : "", minGatewayIDR);
+}
+
+/** A refused request, with a link to what fixes it. */
+export function ErrorNote({ info }: { info: TokenErrorInfo }) {
+  return (
+    <p role="alert" className="border-b border-line bg-warn/10 px-4 py-3 text-[13px] leading-relaxed text-fg lg:px-6">
+      {info.message}
+      {info.action === "topup" && (
+        <>
+          {" "}
+          <Link to={portal("/topup")} className={TEXT_LINK}>Go to Topup</Link>
+        </>
+      )}
+      {info.action === "orders" && (
+        <>
+          {" "}
+          <Link to={portal("/token/orders")} className={TEXT_LINK}>Check your orders</Link>
+        </>
+      )}
+      {info.action === "keys" && (
+        <>
+          {" "}
+          <Link to={portal("/token")} className={TEXT_LINK}>Open your token keys</Link>
+        </>
+      )}
+    </p>
+  );
+}
+
+/** A key's plaintext right after it was made or rotated, with copy. */
+export function KeyShownModal({ title, value, note, onClose }: { title: string; value: string; note: string; onClose: () => void }) {
+  // Only the button closes it, so a stray click or Escape cannot lose the key.
+  return (
+    <Modal open onClose={onClose} title={title} dismissible={false}>
+      <div className="space-y-3 px-5 py-4">
+        <IdField value={value} />
+        <p className="text-[13px] leading-relaxed text-fg-muted">{note}</p>
+      </div>
+      <ModalFooter>
+        <Button type="button" onClick={onClose} data-modal-autofocus>I have copied it</Button>
+      </ModalFooter>
+    </Modal>
+  );
 }

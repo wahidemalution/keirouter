@@ -106,6 +106,8 @@ type Server struct {
 	authFailures     *ipLimiter
 	loginLimiter     *ipLimiter
 	modelsLimiter    *ipLimiter
+	mgmtLimiter      *ipLimiter         // management API requests, per management key
+	ownerEnableHook  func(keyID string) // tests only: runs between an owner enable's check and its write
 	refresher        dispatch.TokenRefresher
 	reloadPricing    func(context.Context) error
 	syncMarketPrices func(context.Context) (int, error)
@@ -153,6 +155,13 @@ type Server struct {
 	hostingOrderLocks sync.Map // key id -> *sync.Mutex
 	// creditOrderLocks serializes credit top-up checkouts per API key.
 	creditOrderLocks sync.Map // key id -> *sync.Mutex
+	// balanceOrderBeforeCommit and balanceOrderAfterCommit are test hooks
+	// around the commit of a balance token purchase; an error they return
+	// stands for a deadline or a failed commit. balanceOrderBeforeApply runs
+	// after the balance check, before the purchase transaction.
+	balanceOrderBeforeApply  func()
+	balanceOrderBeforeCommit func() error
+	balanceOrderAfterCommit  func() error
 	// couponChecks limits coupon lookups per API key against code guessing.
 	couponChecks     *ipLimiter
 	couponChecksOnce sync.Once
@@ -290,6 +299,7 @@ func New(d Deps) *Server {
 		authFailures:        newIPLimiter(d.Config.Limits.AuthFailuresPerMinute, time.Minute),
 		loginLimiter:        newIPLimiter(d.Config.Limits.LoginAttemptsPerMinute, time.Minute),
 		modelsLimiter:       newIPLimiter(d.Config.Limits.ModelsRequestsPerMinute, time.Minute),
+		mgmtLimiter:         newIPLimiter(managementRequestsPerMinute, time.Minute),
 		refresher:           d.Refresher,
 		reloadPricing:       d.ReloadPricing,
 		syncMarketPrices:    d.SyncMarketPrices,
@@ -460,6 +470,13 @@ func (s *Server) routes() chi.Router {
 		r.With(s.pricingRateLimiter).Get("/v1/pricing", s.handlePricing)
 	})
 
+	// Token package management API: management keys only, never the model
+	// group's auth, and limited per management key rather than per IP.
+	r.Group(func(r chi.Router) {
+		r.Use(s.managementAuth)
+		s.mountManagementAPI(r)
+	})
+
 	// Public portal endpoints (no auth required)
 	r.Get("/v1/portal/branding", s.portalBranding)
 
@@ -476,7 +493,9 @@ func (s *Server) routes() chi.Router {
 	r.Get("/portal/token/packages", s.handlePortalTokenPackages)
 	r.Group(func(r chi.Router) {
 		r.Use(s.portalSessionMiddleware)
-		r.Post("/portal/auth/claim", s.handlePortalClaim)
+		// Claiming a key and opening a payment take the cross-site guard
+		// of the token routes.
+		r.With(s.portalWriteGuard).Post("/portal/auth/claim", s.handlePortalClaim)
 		// Portal-session data endpoints live under /portal/api/* so their
 		// paths never shadow the SPA routes /portal/key, /portal/usage and
 		// /portal/topup (a browser refresh must return the app, not JSON).
@@ -493,18 +512,14 @@ func (s *Server) routes() chi.Router {
 		r.Put("/portal/api/model-settings/{model}/providers/{provider}", s.handlePortalSetModelProvider)
 		r.Put("/portal/api/model-settings/{model}/final-fallback", s.handlePortalSetModelFinalFallback)
 		r.Get("/portal/api/topups", s.handlePortalTopups)
-		r.Post("/portal/api/topup/orders", s.handlePortalCreateOrder)
+		r.With(s.portalWriteGuard).Post("/portal/api/topup/orders", s.handlePortalCreateOrder)
 		r.Get("/portal/api/topup/orders", s.handlePortalListOrders)
 		r.Get("/portal/api/topup/orders/{id}", s.handlePortalGetOrder)
 		r.Get("/portal/api/hosting", s.handlePortalHosting)
-		r.Post("/portal/api/hosting/orders", s.handlePortalCreateHostingOrder)
+		r.With(s.portalWriteGuard).Post("/portal/api/hosting/orders", s.handlePortalCreateHostingOrder)
 		r.Get("/portal/api/hosting/instances/{id}/password", s.handlePortalHostingPassword)
 		r.Post("/portal/api/hosting/coupons/check", s.handlePortalCheckHostingCoupon)
-		r.Get("/portal/api/token", s.handlePortalTokenStatus)
-		r.Post("/portal/api/token/key/reveal", s.handlePortalTokenKeyReveal)
-		r.Post("/portal/api/token/orders", s.handlePortalCreateTokenOrder)
-		r.Get("/portal/api/token/orders", s.handlePortalListTokenOrders)
-		r.Get("/portal/api/token/usage", s.handlePortalTokenUsage)
+		s.mountPortalTokenRoutes(r)
 		s.mountPortalImageRoutes(r)
 		r.Post("/portal/auth/logout", s.handlePortalLogout)
 	})

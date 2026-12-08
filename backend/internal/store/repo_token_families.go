@@ -284,11 +284,14 @@ func scanTokenFamily(scan func(dest ...any) error) (TokenFamily, error) {
 	return f, nil
 }
 
-// TokenFamilyBalance is one portal user's token balance in one family. The
-// token budget BudgetID enforces it, and usage rows reference ID.
+// TokenFamilyBalance is one token key's balance in one family. KeyID is the
+// owning token key (empty only on a balance whose user had no token key when
+// it was migrated), GoogleSub its portal user. The token budget BudgetID
+// enforces it, and usage rows reference ID.
 type TokenFamilyBalance struct {
 	ID        string
 	GoogleSub string
+	KeyID     string
 	FamilyID  string
 	BudgetID  string
 	ExpiresAt time.Time
@@ -302,7 +305,7 @@ type TokenFamilyBalanceRepo struct{ db *DB }
 // TokenFamilyBalances returns the family balance repository.
 func (db *DB) TokenFamilyBalances() *TokenFamilyBalanceRepo { return &TokenFamilyBalanceRepo{db: db} }
 
-const tokenFamilyBalanceCols = `id, google_sub, family_id, budget_id, expires_at, created_at, updated_at`
+const tokenFamilyBalanceCols = `id, google_sub, key_id, family_id, budget_id, expires_at, created_at, updated_at`
 
 type sqlQueryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
@@ -319,8 +322,28 @@ func (r *TokenFamilyBalanceRepo) ListBySubOnTx(ctx context.Context, tx *sql.Tx, 
 }
 
 func (r *TokenFamilyBalanceRepo) listBySub(ctx context.Context, q sqlQueryer, sub string) ([]TokenFamilyBalance, error) {
+	return r.list(ctx, q, `google_sub`, sub)
+}
+
+// ListByKey returns a token key's balances, one per family.
+func (r *TokenFamilyBalanceRepo) ListByKey(ctx context.Context, keyID string) ([]TokenFamilyBalance, error) {
+	return r.list(ctx, r.db.sql, `key_id`, keyID)
+}
+
+// ListByKeyOnTx is ListByKey within a transaction.
+func (r *TokenFamilyBalanceRepo) ListByKeyOnTx(ctx context.Context, tx *sql.Tx, keyID string) ([]TokenFamilyBalance, error) {
+	return r.list(ctx, tx, `key_id`, keyID)
+}
+
+// list returns the balances whose col equals arg. col is a fixed column
+// name from this file, never caller input. An empty key id matches nothing,
+// so owner-less balances never answer a key lookup.
+func (r *TokenFamilyBalanceRepo) list(ctx context.Context, q sqlQueryer, col, arg string) ([]TokenFamilyBalance, error) {
+	if col == `key_id` && arg == "" {
+		return nil, nil
+	}
 	rows, err := q.QueryContext(ctx, r.db.rebind(`SELECT `+tokenFamilyBalanceCols+
-		` FROM token_family_balances WHERE google_sub = ? ORDER BY created_at, id`), sub)
+		` FROM token_family_balances WHERE `+col+` = ? ORDER BY created_at, id`), arg)
 	if err != nil {
 		return nil, fmt.Errorf("store: list token family balances: %w", err)
 	}
@@ -339,7 +362,7 @@ func (r *TokenFamilyBalanceRepo) listBySub(ctx context.Context, q sqlQueryer, su
 // GetOnTx returns a user's balance in one family within a transaction.
 func (r *TokenFamilyBalanceRepo) GetOnTx(ctx context.Context, tx *sql.Tx, sub, familyID string) (TokenFamilyBalance, error) {
 	row := tx.QueryRowContext(ctx, r.db.rebind(`SELECT `+tokenFamilyBalanceCols+
-		` FROM token_family_balances WHERE google_sub = ? AND family_id = ?`), sub, familyID)
+		` FROM token_family_balances WHERE google_sub = ? AND family_id = ? ORDER BY created_at, id`), sub, familyID)
 	b, err := scanTokenFamilyBalance(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TokenFamilyBalance{}, ErrNotFound
@@ -347,11 +370,97 @@ func (r *TokenFamilyBalanceRepo) GetOnTx(ctx context.Context, tx *sql.Tx, sub, f
 	return b, err
 }
 
+// GetByKeyOnTx returns a token key's balance in one family within a
+// transaction.
+func (r *TokenFamilyBalanceRepo) GetByKeyOnTx(ctx context.Context, tx *sql.Tx, keyID, familyID string) (TokenFamilyBalance, error) {
+	if keyID == "" {
+		return TokenFamilyBalance{}, ErrNotFound
+	}
+	row := tx.QueryRowContext(ctx, r.db.rebind(`SELECT `+tokenFamilyBalanceCols+
+		` FROM token_family_balances WHERE key_id = ? AND family_id = ?`), keyID, familyID)
+	b, err := scanTokenFamilyBalance(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TokenFamilyBalance{}, ErrNotFound
+	}
+	return b, err
+}
+
+// GetOwnerlessOnTx returns a user's oldest balance in one family that has
+// no owner key, within a transaction. Such a balance is left from a user who
+// had no token key when balances moved to keys; a purchase adopts it.
+func (r *TokenFamilyBalanceRepo) GetOwnerlessOnTx(ctx context.Context, tx *sql.Tx, sub, familyID string) (TokenFamilyBalance, error) {
+	row := tx.QueryRowContext(ctx, r.db.rebind(`SELECT `+tokenFamilyBalanceCols+
+		` FROM token_family_balances WHERE key_id = '' AND google_sub = ? AND family_id = ? ORDER BY created_at, id`), sub, familyID)
+	b, err := scanTokenFamilyBalance(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TokenFamilyBalance{}, ErrNotFound
+	}
+	return b, err
+}
+
+// AdoptOnTx gives the owner-less balance id the owner key keyID within a
+// transaction. A balance that already has an owner is left alone and
+// returns ErrNotFound; a key that already holds a balance in the family
+// returns ErrAlreadyExists.
+func (r *TokenFamilyBalanceRepo) AdoptOnTx(ctx context.Context, tx *sql.Tx, id, keyID string) error {
+	if keyID == "" {
+		return errors.New("store: adopt token family balance: empty key id")
+	}
+	q := r.db.rebind(`UPDATE token_family_balances SET key_id = ?, updated_at = ? WHERE id = ? AND key_id = ''`)
+	res, err := tx.ExecContext(ctx, q, keyID, formatTime(time.Now()), id)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return ErrAlreadyExists
+		}
+		return fmt.Errorf("store: adopt token family balance: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteByKeyOnTx deletes a token key's balances within a transaction and
+// returns the deleted rows, so the caller can remove their budgets.
+func (r *TokenFamilyBalanceRepo) DeleteByKeyOnTx(ctx context.Context, tx *sql.Tx, keyID string) ([]TokenFamilyBalance, error) {
+	bals, err := r.ListByKeyOnTx(ctx, tx, keyID)
+	if err != nil || len(bals) == 0 {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, r.db.rebind(`DELETE FROM token_family_balances WHERE key_id = ?`), keyID); err != nil {
+		return nil, fmt.Errorf("store: delete token family balances: %w", err)
+	}
+	return bals, nil
+}
+
+// DeleteOwnerlessBySubOnTx deletes a user's balances that have no owner key
+// within a transaction and returns the deleted rows, so the caller can
+// remove their budgets.
+func (r *TokenFamilyBalanceRepo) DeleteOwnerlessBySubOnTx(ctx context.Context, tx *sql.Tx, sub string) ([]TokenFamilyBalance, error) {
+	all, err := r.listBySub(ctx, tx, sub)
+	if err != nil {
+		return nil, err
+	}
+	var out []TokenFamilyBalance
+	for _, b := range all {
+		if b.KeyID == "" {
+			out = append(out, b)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.ExecContext(ctx, r.db.rebind(`DELETE FROM token_family_balances WHERE google_sub = ? AND key_id = ''`), sub); err != nil {
+		return nil, fmt.Errorf("store: delete owner-less token family balances: %w", err)
+	}
+	return out, nil
+}
+
 // CreateOnTx inserts a balance within a transaction. A second balance for the
-// same user and family returns ErrAlreadyExists.
+// same token key and family returns ErrAlreadyExists.
 func (r *TokenFamilyBalanceRepo) CreateOnTx(ctx context.Context, tx *sql.Tx, b TokenFamilyBalance) error {
-	q := r.db.rebind(`INSERT INTO token_family_balances (` + tokenFamilyBalanceCols + `) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-	_, err := tx.ExecContext(ctx, q, b.ID, b.GoogleSub, b.FamilyID, b.BudgetID,
+	q := r.db.rebind(`INSERT INTO token_family_balances (` + tokenFamilyBalanceCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	_, err := tx.ExecContext(ctx, q, b.ID, b.GoogleSub, b.KeyID, b.FamilyID, b.BudgetID,
 		formatTime(b.ExpiresAt), formatTime(b.CreatedAt), formatTime(b.UpdatedAt))
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -390,7 +499,7 @@ func scanTokenFamilyBalance(scan func(dest ...any) error) (TokenFamilyBalance, e
 		b                         TokenFamilyBalance
 		expires, created, updated string
 	)
-	if err := scan(&b.ID, &b.GoogleSub, &b.FamilyID, &b.BudgetID, &expires, &created, &updated); err != nil {
+	if err := scan(&b.ID, &b.GoogleSub, &b.KeyID, &b.FamilyID, &b.BudgetID, &expires, &created, &updated); err != nil {
 		return TokenFamilyBalance{}, err
 	}
 	b.ExpiresAt = parseTime(expires)

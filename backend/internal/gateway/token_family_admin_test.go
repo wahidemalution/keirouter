@@ -439,23 +439,6 @@ func TestAdjustFamilyIdempotencyIsPerFamily(t *testing.T) {
 	require.EqualValues(t, 7000, tokenBudgetByID(t, s, f.dsBal.BudgetID).LimitTokens)
 }
 
-func TestAdminSubscribersListBalancesPerFamily(t *testing.T) {
-	f := newFamFix(t)
-	s := f.h.gateway
-	s.budgets, s.usage = s.db.Budgets(), s.db.Usage()
-	rec := adminTokenCall(s, http.MethodGet, "/x", "", nil, s.adminListTokenSubscriptions)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var rows []struct {
-		Balances []struct {
-			FamilyID string `json:"family_id"`
-			Active   bool   `json:"active"`
-		} `json:"balances"`
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rows))
-	require.Len(t, rows, 1)
-	require.Len(t, rows[0].Balances, 2)
-}
-
 func tokenBudgetByID(t *testing.T, s *Server, id string) store.Budget {
 	t.Helper()
 	b, err := s.budgets.Get(context.Background(), id)

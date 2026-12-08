@@ -26,7 +26,7 @@ func setPackageLimits(t *testing.T, s *Server, id string, rpm, conc *int64) {
 
 func tokenKeyLimits(t *testing.T, s *Server, sub string) limits.EffectiveLimits {
 	t.Helper()
-	ts, err := s.db.TokenSubscriptions().GetBySub(t.Context(), sub)
+	ts, err := tokenKeyBySub(t.Context(), s.db, sub)
 	require.NoError(t, err)
 	key, err := s.identity.Get(t.Context(), ts.KeyID)
 	require.NoError(t, err)
@@ -45,7 +45,7 @@ func requireLimits(t *testing.T, got limits.EffectiveLimits, rpm, conc int64) {
 
 func requireSubLimits(t *testing.T, s *Server, sub string, rpm, conc *int64) {
 	t.Helper()
-	ts, err := s.db.TokenSubscriptions().GetBySub(t.Context(), sub)
+	ts, err := tokenKeyBySub(t.Context(), s.db, sub)
 	require.NoError(t, err)
 	require.Equal(t, rpm, ts.RPMLimit, "stored rpm")
 	require.Equal(t, conc, ts.ConcurrencyLimit, "stored concurrency")
@@ -242,12 +242,12 @@ func TestPortalTokenOrderReuseNeedsMatchingLimits(t *testing.T) {
 func TestTokenStoredZeroLimitFollowsPlan(t *testing.T) {
 	s, payg := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, payg, "o1", "tp-100m"))
+	ts, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
+	require.NoError(t, err)
 	tx, err := s.db.SQL().BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	require.NoError(t, s.db.TokenSubscriptions().SetLimitsOnTx(t.Context(), tx, tokenTestSub, i64(0), i64(-1)))
+	require.NoError(t, s.db.TokenKeys().SetLimitsOnTx(t.Context(), tx, ts.KeyID, i64(0), i64(-1)))
 	require.NoError(t, tx.Commit())
-	ts, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
-	require.NoError(t, err)
 	s.invalidateTokenSub(ts.KeyID)
 	requireLimits(t, tokenKeyLimits(t, s, tokenTestSub), 60, 3)
 }

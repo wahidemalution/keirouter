@@ -560,7 +560,7 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, version str
 	})
 
 	// After migrations and the rollup, before any request is served.
-	gw.MigrateTokenFamilies(ctx)
+	gw.MigrateTokenData(ctx)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr(),

@@ -45,10 +45,10 @@ func displayRemaining(limit, used int64) int64 {
 	return max(limit-used, 0)
 }
 
-// tokenFamilyViews lists the balances the portal user sub holds, ordered by
+// tokenFamilyViews lists the balances the token key tk holds, ordered by
 // family sort then name. Used tokens are the balance's whole history.
-func (s *Server) tokenFamilyViews(ctx context.Context, tenantID, sub, keyID string, now time.Time) ([]tokenFamilyView, error) {
-	bals, err := s.db.TokenFamilyBalances().ListBySub(ctx, sub)
+func (s *Server) tokenFamilyViews(ctx context.Context, tenantID string, tk store.TokenKey, now time.Time) ([]tokenFamilyView, error) {
+	bals, err := s.db.TokenFamilyBalances().ListByKey(ctx, tk.KeyID)
 	if err != nil || len(bals) == 0 {
 		return nil, err
 	}
@@ -68,11 +68,11 @@ func (s *Server) tokenFamilyViews(ctx context.Context, tenantID, sub, keyID stri
 	for _, c := range chains {
 		chainByID[c.ID] = c
 	}
-	orders, err := s.db.PaymentOrders().ListTokenOrdersBySub(ctx, sub)
+	orders, err := s.tokenKeyOrders(ctx, tk)
 	if err != nil {
 		return nil, err
 	}
-	adjustments, err := s.db.TokenAdjustments().ListByKey(ctx, keyID)
+	adjustments, err := s.db.TokenAdjustments().ListByKey(ctx, tk.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -121,6 +121,32 @@ func (s *Server) tokenFamilyViews(ctx context.Context, tenantID, sub, keyID stri
 		sort.Strings(v.Models)
 		sort.Strings(v.chainNames)
 		out = append(out, v)
+	}
+	return out, nil
+}
+
+// tokenKeyOrders returns the token orders of tk's owner that went to tk. An
+// order that names no key was settled before orders recorded their key, when
+// a user had only one token key: it counts for the user's oldest key only,
+// so a later key never shows those purchases as its own.
+func (s *Server) tokenKeyOrders(ctx context.Context, tk store.TokenKey) ([]store.PaymentOrder, error) {
+	orders, err := s.db.PaymentOrders().ListTokenOrdersBySub(ctx, tk.GoogleSub)
+	if err != nil {
+		return nil, err
+	}
+	oldest := ""
+	out := orders[:0]
+	for _, o := range orders {
+		if o.TokenKeyID == "" && oldest == "" {
+			first, err := s.oldestTokenKey(ctx, tk.GoogleSub)
+			if err != nil {
+				return nil, err
+			}
+			oldest = first.KeyID
+		}
+		if o.TokenKeyID == tk.KeyID || (o.TokenKeyID == "" && oldest == tk.KeyID) {
+			out = append(out, o)
+		}
 	}
 	return out, nil
 }
@@ -256,7 +282,7 @@ type budgetOut struct {
 // keyUsageTokenState returns the family views of a token key and whether the
 // key is one. Other keys get nil.
 func (s *Server) keyUsageTokenState(ctx context.Context, key store.APIKey, now time.Time) ([]tokenFamilyView, bool, error) {
-	sub, err := s.db.TokenSubscriptions().GetByKey(ctx, key.ID)
+	tk, err := s.db.TokenKeys().Get(ctx, key.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		st, err := s.tokenKeyState(ctx, key)
 		return nil, st.isToken, err
@@ -264,6 +290,6 @@ func (s *Server) keyUsageTokenState(ctx context.Context, key store.APIKey, now t
 	if err != nil {
 		return nil, false, err
 	}
-	views, err := s.tokenFamilyViews(ctx, tenantOf(key), sub.GoogleSub, sub.KeyID, now)
+	views, err := s.tokenFamilyViews(ctx, tenantOf(key), tk, now)
 	return views, true, err
 }

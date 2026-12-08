@@ -662,7 +662,10 @@ export function ModalFooter({ children, className = "" }: { children: ReactNode;
   );
 }
 
-// Modal is a reusable dialog overlay. Escape and backdrop click close it.
+// Modal is a reusable dialog overlay. Escape and backdrop click close it,
+// unless dismissible is false: then only the dialog's own buttons close it,
+// for content that is shown once (a new key) and must not be lost by a stray
+// click.
 // Focus moves into the dialog on open (an element marked data-modal-autofocus,
 // an already-focused autoFocus field, or the close button), is trapped while
 // open, and returns to the opener on close.
@@ -678,6 +681,7 @@ export function Modal({
   children,
   footer,
   maxWidth = "max-w-lg",
+  dismissible = true,
 }: {
   open: boolean;
   onClose: () => void;
@@ -687,15 +691,19 @@ export function Modal({
   /** Action row rendered outside the scrolling body (see ModalFooter). */
   footer?: ReactNode;
   maxWidth?: string;
+  /** False: no close button, and Escape and the backdrop do nothing. */
+  dismissible?: boolean;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
+  const dismissibleRef = useRef(dismissible);
   const titleId = useId();
   const subtitleId = useId();
 
   useEffect(() => {
     onCloseRef.current = onClose;
-  }, [onClose]);
+    dismissibleRef.current = dismissible;
+  }, [onClose, dismissible]);
 
   useEffect(() => {
     if (!open) return;
@@ -730,7 +738,7 @@ export function Modal({
       if (event.key === "Escape") {
         if (inFloatingLayer(dialog, event.target)) return;
         event.preventDefault();
-        onCloseRef.current();
+        if (dismissibleRef.current) onCloseRef.current();
         return;
       }
       if (event.key !== "Tab" || !dialog) return;
@@ -775,7 +783,7 @@ export function Modal({
   return createPortal(
     <div
       className="fixed inset-0 z-50 overflow-y-auto overscroll-contain bg-black/45 animate-in fade-in-0 duration-150"
-      onClick={onClose}
+      onClick={dismissible ? onClose : undefined}
     >
       {/* The overlay can still scroll as a last resort (e.g. 400% zoom). */}
       <div
@@ -801,7 +809,7 @@ export function Modal({
             <h2 id={titleId} className="text-[15px] font-semibold tracking-[-0.01em]">{title}</h2>
             {subtitle && <p id={subtitleId} className="mt-0.5 text-[13px] text-fg-muted">{subtitle}</p>}
           </div>
-          <button
+          {dismissible && <button
             type="button"
             onClick={onClose}
             aria-label="Close"
@@ -810,7 +818,7 @@ export function Modal({
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-hover hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
           >
             <X className="h-4 w-4" aria-hidden="true" />
-          </button>
+          </button>}
         </div>
         <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${STICKY_MODAL_FOOTERS}`}>{children}</div>
         {footer && <ModalFooter>{footer}</ModalFooter>}

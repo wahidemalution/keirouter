@@ -20,11 +20,11 @@ type tokenSubEntry struct {
 	// planID is the configured token plan when isToken; it sets the key's
 	// rate limits. Model access comes from families.
 	planID string
-	// rpm and concurrency are the subscription's own key limits; nil
-	// follows the plan.
+	// rpm and concurrency are the token key's own limits; nil follows the
+	// plan.
 	rpm, concurrency *int64
-	// families maps a chain id to the family route of a family the key's
-	// owner holds a balance in, active or not.
+	// families maps a chain id to the family route of a family the key
+	// holds a balance in, active or not.
 	families map[string]familyRoute
 	loaded   time.Time
 }
@@ -39,15 +39,15 @@ type tokenSubCache struct {
 	gen uint64
 }
 
-// expired reports whether this is a token-package key whose subscription has
-// run out. A key on the token plan without a subscription (its owner was
-// deleted) has a zero expiry, so it can never run without one.
+// expired reports whether this is a token-package key that has run out. A
+// key on the token plan without a token_keys row (its owner was deleted) has
+// a zero expiry, so it can never run without one.
 func (e tokenSubEntry) expired() bool {
 	return e.isToken && !time.Now().Before(e.expiresAt)
 }
 
 // tokenKeyState returns the cached token-package state of key: whether it is
-// a token key (it has a subscription or sits on the token plan), its expiry
+// a token key (it has a token_keys row or sits on the token plan), its expiry
 // and the token plan id. PAYG keys are cached as non-token.
 func (s *Server) tokenKeyState(ctx context.Context, key store.APIKey) (tokenSubEntry, error) {
 	keyID := key.ID
@@ -60,14 +60,14 @@ func (s *Server) tokenKeyState(ctx context.Context, key store.APIKey) (tokenSubE
 	if ok && now.Sub(ent.loaded) < tokenSubCacheTTL {
 		return ent, nil
 	}
-	sub, err := s.db.TokenSubscriptions().GetByKey(ctx, keyID)
+	tk, err := s.db.TokenKeys().Get(ctx, keyID)
 	switch {
 	case err == nil:
 		ent = tokenSubEntry{
-			expiresAt: sub.ExpiresAt, isToken: true, loaded: now,
-			rpm: sub.RPMLimit, concurrency: sub.ConcurrencyLimit,
+			expiresAt: tk.ExpiresAt, isToken: true, loaded: now,
+			rpm: tk.RPMLimit, concurrency: tk.ConcurrencyLimit,
 		}
-		if ent.families, err = s.loadFamilyRoutes(ctx, sub.GoogleSub); err != nil {
+		if ent.families, err = s.loadFamilyRoutes(ctx, tk.KeyID); err != nil {
 			return tokenSubEntry{}, err
 		}
 	case errors.Is(err, store.ErrNotFound):

@@ -48,7 +48,7 @@ func (s *Server) adminPaymentSummary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
-	var totalIDR, totalCredit, tokenIDR int64
+	var totalIDR, totalCredit, tokenIDR, fromBalanceIDR, fromBalanceOrders int64
 	counts := map[string]int{}
 	tokenCounts := map[string]int{}
 	for _, o := range orders {
@@ -62,6 +62,15 @@ func (s *Server) adminPaymentSummary(w http.ResponseWriter, r *http.Request) {
 			}
 		case store.ProductToken:
 			// Kept apart so token sales never read as PAYG credit sold.
+			// A package paid from the PAYG balance spends credit already
+			// counted when it was sold, so it is not revenue.
+			if o.PayMethod == store.PayMethodBalance {
+				if paid {
+					fromBalanceIDR += o.AmountIDR
+					fromBalanceOrders++
+				}
+				continue
+			}
 			tokenCounts[string(o.Status)]++
 			if paid {
 				tokenIDR += o.AmountIDR
@@ -75,6 +84,9 @@ func (s *Server) adminPaymentSummary(w http.ResponseWriter, r *http.Request) {
 		"count_by_status":       counts,
 		"token_total_idr":       tokenIDR,
 		"token_count_by_status": tokenCounts,
+		// Packages bought with PAYG balance: not revenue, shown apart.
+		"token_from_balance_idr":    fromBalanceIDR,
+		"token_from_balance_orders": fromBalanceOrders,
 	})
 }
 
@@ -128,6 +140,10 @@ func (s *Server) adminApprovePaymentOrder(w http.ResponseWriter, r *http.Request
 			return
 		}
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	}
+	if order.PayMethod == store.PayMethodBalance {
+		writeError(w, http.StatusConflict, "order was paid from the balance")
 		return
 	}
 	if !order.Status.Settleable() {
@@ -220,6 +236,10 @@ func (s *Server) adminCancelPaymentOrder(w http.ResponseWriter, r *http.Request)
 	}
 	if p := productOrCredit(order.Product); p != store.ProductCredit && p != store.ProductToken {
 		writeError(w, http.StatusConflict, "only credit top-up and token package orders can be cancelled")
+		return
+	}
+	if order.PayMethod == store.PayMethodBalance {
+		writeError(w, http.StatusConflict, "order was paid from the balance")
 		return
 	}
 	if order.Status != store.PaymentPending {

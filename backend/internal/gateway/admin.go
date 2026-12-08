@@ -786,15 +786,23 @@ func (s *Server) adminDeleteKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the bansos key is managed from the Bansos page")
 		return
 	}
-	// Deleting a portal user's PAYG key cascades away the binding and its token
-	// subscription; the token key's cached expiry must not outlive them.
-	var orphanTokenKey string
+	// A token key goes with its family balances and their budgets.
+	if tk, err := s.db.TokenKeys().Get(r.Context(), id); err == nil {
+		if err := s.deleteTokenKeys(r.Context(), tk.GoogleSub, []string{id}, false); err != nil {
+			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	} else if !errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	}
+	// Deleting a portal user's PAYG key cascades away the binding, which
+	// ends the user: their token and management keys go first, as when the
+	// portal user is deleted.
 	if u, err := s.db.PortalUsers().GetByKey(r.Context(), id); err == nil {
-		tsub, err := s.db.TokenSubscriptions().GetBySub(r.Context(), u.GoogleSub)
-		switch {
-		case err == nil:
-			orphanTokenKey = tsub.KeyID
-		case !errors.Is(err, store.ErrNotFound):
+		if err := s.deletePortalUserKeys(r.Context(), u.GoogleSub); err != nil {
 			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 			return
 		}
@@ -807,9 +815,6 @@ func (s *Server) adminDeleteKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateTokenSub(id)
-	if orphanTokenKey != "" {
-		s.invalidateTokenSub(orphanTokenKey)
-	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -862,7 +867,7 @@ func (s *Server) adminUpdateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Disabled != nil {
-		if err := s.identity.SetDisabled(r.Context(), id, *body.Disabled); err != nil {
+		if err := s.adminSetKeyDisabled(r.Context(), id, *body.Disabled); err != nil {
 			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 			return
 		}
@@ -2880,7 +2885,7 @@ func (s *Server) adminCreateBudget(w http.ResponseWriter, r *http.Request) {
 
 // tokenFamilyBudgetMsg answers edits to a family balance's budget through the
 // generic API: changing its period or limit there would refill it for free.
-const tokenFamilyBudgetMsg = "token family balances are managed with POST /token-packages/subscriptions/{sub}/tokens, not the budgets API"
+const tokenFamilyBudgetMsg = "token family balances are managed with POST /token-packages/keys/{keyID}/tokens, not the budgets API"
 
 func (s *Server) adminDeleteBudget(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")

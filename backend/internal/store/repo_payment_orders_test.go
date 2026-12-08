@@ -95,3 +95,94 @@ func TestPaymentOrderRepo_ListAndSum(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 3_100_000, sum)
 }
+
+func TestPaymentOrderRejectsUnknownSourceAndPayMethod(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+
+	bad := sampleOrder("bad-src")
+	bad.Source = "mobile"
+	require.Error(t, db.PaymentOrders().Create(ctx, bad))
+	bad = sampleOrder("bad-pay")
+	bad.PayMethod = "card"
+	require.Error(t, db.PaymentOrders().Create(ctx, bad))
+	_, err := db.PaymentOrders().Get(ctx, "bad-src")
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = db.PaymentOrders().Get(ctx, "bad-pay")
+	require.ErrorIs(t, err, ErrNotFound)
+
+	for i, c := range []struct{ src, pay string }{
+		{OrderSourcePortal, PayMethodGateway}, {OrderSourceAPI, PayMethodBalance}, {"", ""},
+	} {
+		o := sampleOrder("ok-" + string(rune('a'+i)))
+		o.Source, o.PayMethod = c.src, c.pay
+		require.NoError(t, db.PaymentOrders().Create(ctx, o))
+	}
+}
+
+func TestBalanceTokenTotalsBetween(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	mk := func(id, pay string, status PaymentOrderStatus, amount int64) {
+		o := sampleOrder(id)
+		o.Product, o.PayMethod, o.Status, o.AmountIDR, o.CreditMicros = ProductToken, pay, status, amount, 0
+		o.PaidAt = time.Now().UTC().Format(time.RFC3339)
+		require.NoError(t, db.PaymentOrders().Create(ctx, o))
+	}
+	mk("g1", PayMethodGateway, PaymentCompleted, 59000)
+	mk("b1", PayMethodBalance, PaymentCompleted, 53100)
+	mk("b2", PayMethodBalance, PaymentCompleted, 15000)
+	mk("b3", PayMethodBalance, PaymentPending, 99999)
+
+	since := time.Now().Add(-time.Hour)
+	cash, err := db.PaymentOrders().PaidTokenTotalsBetween(ctx, since, time.Time{})
+	require.NoError(t, err)
+	require.Equal(t, PaidOrderTotals{Count: 1, AmountIDR: 59000}, cash)
+	bal, err := db.PaymentOrders().BalanceTokenTotalsBetween(ctx, since, time.Time{})
+	require.NoError(t, err)
+	require.Equal(t, PaidOrderTotals{Count: 2, AmountIDR: 68100}, bal)
+}
+
+func TestPaymentOrderTokenNewKeyRoundTrip(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	o := sampleOrder("nk1")
+	o.TokenNewKey = true
+	require.NoError(t, db.PaymentOrders().Create(ctx, o))
+	require.NoError(t, db.PaymentOrders().Create(ctx, sampleOrder("nk0")))
+	got, err := db.PaymentOrders().Get(ctx, "nk1")
+	require.NoError(t, err)
+	require.True(t, got.TokenNewKey)
+	got, err = db.PaymentOrders().Get(ctx, "nk0")
+	require.NoError(t, err)
+	require.False(t, got.TokenNewKey)
+}
+
+func TestPaymentOrderRepo_SumBalancePaidByKey(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	token := func(id, payMethod string, status PaymentOrderStatus, micros int64) PaymentOrder {
+		o := sampleOrder(id)
+		o.Product, o.PayMethod, o.Status, o.BalanceMicros, o.CreditMicros = ProductToken, payMethod, status, micros, 0
+		if payMethod == PayMethodBalance {
+			o.Provider, o.ProviderPaymentID, o.PaymentLinkURL = "", "", ""
+		}
+		return o
+	}
+	require.NoError(t, db.PaymentOrders().Create(ctx, token("b1", PayMethodBalance, PaymentCompleted, 1_000_000)))
+	require.NoError(t, db.PaymentOrders().Create(ctx, token("b2", PayMethodBalance, PaymentCompleted, 250_000)))
+	require.NoError(t, db.PaymentOrders().Create(ctx, token("g1", PayMethodGateway, PaymentCompleted, 0)))
+	other := token("b3", PayMethodBalance, PaymentCompleted, 9_000_000)
+	other.KeyID = "key2"
+	require.NoError(t, db.PaymentOrders().Create(ctx, other))
+	credit := sampleOrder("c1")
+	credit.Status = PaymentCompleted
+	require.NoError(t, db.PaymentOrders().Create(ctx, credit))
+
+	sum, err := db.PaymentOrders().SumBalancePaidByKey(ctx, "key1")
+	require.NoError(t, err)
+	require.EqualValues(t, 1_250_000, sum)
+	sum, err = db.PaymentOrders().SumBalancePaidByKey(ctx, "nobody")
+	require.NoError(t, err)
+	require.EqualValues(t, 0, sum)
+}

@@ -145,14 +145,15 @@ func addFamAccount(t *testing.T, h *e2eHarness, id, provider string) {
 	require.NoError(t, h.db.Accounts().Create(context.Background(), acc))
 }
 
-// grantFamilyBalance gives sub a balance in familyID: a token_family budget
-// of limit tokens and an expiry, stored as fulfilment stores them.
-func grantFamilyBalance(t *testing.T, db *store.DB, sub, familyID string, limit int64, expires time.Time) store.TokenFamilyBalance {
+// grantFamilyBalance gives the token key keyID of sub a balance in familyID:
+// a token_family budget of limit tokens and an expiry, stored as fulfilment
+// stores them.
+func grantFamilyBalance(t *testing.T, db *store.DB, sub, keyID, familyID string, limit int64, expires time.Time) store.TokenFamilyBalance {
 	t.Helper()
 	ctx := context.Background()
 	now := time.Now()
 	bal := store.TokenFamilyBalance{
-		ID: "bal-" + sub + "-" + familyID, GoogleSub: sub, FamilyID: familyID,
+		ID: "bal-" + sub + "-" + familyID, GoogleSub: sub, KeyID: keyID, FamilyID: familyID,
 		BudgetID: "bud-bal-" + sub + "-" + familyID, ExpiresAt: expires, CreatedAt: now, UpdatedAt: now,
 	}
 	tx, err := db.SQL().BeginTx(ctx, nil)
@@ -166,7 +167,7 @@ func grantFamilyBalance(t *testing.T, db *store.DB, sub, familyID string, limit 
 	return bal
 }
 
-// createTokenKey issues a token-plan key for sub with a subscription that
+// createTokenKey issues a token-plan key for sub with a token_keys row that
 // expires at expires.
 func createTokenKey(t *testing.T, s *Server, sub string, expires time.Time) (string, string) {
 	t.Helper()
@@ -178,7 +179,7 @@ func createTokenKey(t *testing.T, s *Server, sub string, expires time.Time) (str
 	require.NoError(t, s.identity.Keys().Create(ctx, issued.Record))
 	tx, err := s.db.SQL().BeginTx(ctx, nil)
 	require.NoError(t, err)
-	require.NoError(t, s.db.TokenSubscriptions().CreateOnTx(ctx, tx, store.TokenSubscription{
+	require.NoError(t, s.db.TokenKeys().CreateOnTx(ctx, tx, store.TokenKey{
 		GoogleSub: sub, KeyID: issued.Record.ID, ExpiresAt: expires, CreatedAt: now, UpdatedAt: now,
 	}))
 	require.NoError(t, tx.Commit())
@@ -223,14 +224,14 @@ func newFamFix(t *testing.T) *famFix {
 	require.NoError(t, h.db.TokenFamilies().Create(ctx, store.TokenFamily{
 		ID: famDeepSeek, Name: "DeepSeek", Enabled: true, Sort: 2, Chains: f.dsList, CreatedAt: now, UpdatedAt: now,
 	}))
-	f.claudeBal = grantFamilyBalance(t, h.db, famSub, famClaude, 1_000_000, now.Add(24*time.Hour))
-	f.dsBal = grantFamilyBalance(t, h.db, famSub, famDeepSeek, 1_000_000, now.Add(24*time.Hour))
 	payg, err := h.gateway.identity.Authenticate(ctx, h.apiKey)
 	require.NoError(t, err)
 	require.NoError(t, h.db.PortalUsers().Upsert(ctx, store.PortalUser{
 		GoogleSub: famSub, Email: "fam@example.com", KeyID: payg.ID, CreatedAt: now, UpdatedAt: now,
 	}))
 	f.tokenKey, f.keyID = createTokenKey(t, h.gateway, famSub, now.Add(24*time.Hour))
+	f.claudeBal = grantFamilyBalance(t, h.db, famSub, f.keyID, famClaude, 1_000_000, now.Add(24*time.Hour))
+	f.dsBal = grantFamilyBalance(t, h.db, famSub, f.keyID, famDeepSeek, 1_000_000, now.Add(24*time.Hour))
 	return f
 }
 

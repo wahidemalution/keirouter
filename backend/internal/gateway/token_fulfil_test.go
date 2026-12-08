@@ -96,9 +96,33 @@ func familyBalance(t *testing.T, s *Server, familyID string) (store.TokenFamilyB
 	return familyBalanceOf(t, s, tokenTestSub, familyID)
 }
 
+// familyBalanceOf returns the balance of a user's oldest token key in a
+// family and its budget.
 func familyBalanceOf(t *testing.T, s *Server, googleSub, familyID string) (store.TokenFamilyBalance, store.Budget) {
 	t.Helper()
-	bals, err := s.db.TokenFamilyBalances().ListBySub(t.Context(), googleSub)
+	tk, err := tokenKeyBySub(t.Context(), s.db, googleSub)
+	require.NoError(t, err)
+	return familyBalanceOfKey(t, s, tk.KeyID, familyID)
+}
+
+// tokenKeyBySub returns a portal user's oldest token key, or
+// store.ErrNotFound when the user has none.
+func tokenKeyBySub(ctx context.Context, db *store.DB, sub string) (store.TokenKey, error) {
+	keys, err := db.TokenKeys().ListBySub(ctx, sub)
+	if err != nil {
+		return store.TokenKey{}, err
+	}
+	if len(keys) == 0 {
+		return store.TokenKey{}, store.ErrNotFound
+	}
+	return keys[0], nil
+}
+
+// familyBalanceOfKey returns a token key's balance in a family and its
+// budget.
+func familyBalanceOfKey(t *testing.T, s *Server, keyID, familyID string) (store.TokenFamilyBalance, store.Budget) {
+	t.Helper()
+	bals, err := s.db.TokenFamilyBalances().ListByKey(t.Context(), keyID)
 	require.NoError(t, err)
 	for _, b := range bals {
 		if b.FamilyID != familyID {
@@ -123,9 +147,9 @@ func tokenBudget(t *testing.T, s *Server, keyID string) store.Budget {
 	if len(own) > 0 {
 		return own[0]
 	}
-	owner, err := s.db.TokenSubscriptions().GetByKey(t.Context(), keyID)
+	_, err = s.db.TokenKeys().Get(t.Context(), keyID)
 	require.NoError(t, err)
-	_, bud := familyBalanceOf(t, s, owner.GoogleSub, tokenTestFamily)
+	_, bud := familyBalanceOfKey(t, s, keyID, tokenTestFamily)
 	return bud
 }
 
@@ -137,7 +161,7 @@ func setTokenExpiry(t *testing.T, s *Server, at time.Time) {
 	tx, err := s.db.SQL().BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	require.NoError(t, s.db.TokenFamilyBalances().SetExpiresOnTx(t.Context(), tx, bal.ID, at))
-	require.NoError(t, s.db.TokenSubscriptions().SetExpiresOnTx(t.Context(), tx, tokenTestSub, at))
+	require.NoError(t, s.db.TokenKeys().SetExpiresOnTx(t.Context(), tx, bal.KeyID, at))
 	require.NoError(t, tx.Commit())
 }
 
@@ -146,13 +170,13 @@ func recordTokens(t *testing.T, s *Server, id, keyID string, costMicros int64, t
 	recordFamilyTokens(t, s, id, keyID, tokenTestFamily, costMicros, tokens)
 }
 
-// recordFamilyTokens records usage drawn from the test user's balance in a
+// recordFamilyTokens records usage drawn from the token key's balance in a
 // family; a family without a balance records none.
 func recordFamilyTokens(t *testing.T, s *Server, id, keyID, familyID string, costMicros int64, tokens int) {
 	t.Helper()
 	balanceID := ""
-	if owner, err := s.db.TokenSubscriptions().GetByKey(t.Context(), keyID); err == nil {
-		bals, err := s.db.TokenFamilyBalances().ListBySub(t.Context(), owner.GoogleSub)
+	if _, err := s.db.TokenKeys().Get(t.Context(), keyID); err == nil {
+		bals, err := s.db.TokenFamilyBalances().ListByKey(t.Context(), keyID)
 		require.NoError(t, err)
 		for _, b := range bals {
 			if b.FamilyID == familyID {
@@ -172,7 +196,7 @@ func TestTokenOrderFirstPurchaseCreatesKey(t *testing.T) {
 	ctx := t.Context()
 	require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
 
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, tokenTestSub)
+	sub, err := tokenKeyBySub(ctx, s.db, tokenTestSub)
 	require.NoError(t, err)
 	require.NotEqual(t, paygKey, sub.KeyID)
 	require.NotEmpty(t, sub.SealedKey.Ciphertext)
@@ -205,11 +229,11 @@ func TestTokenOrderFirstPurchaseCreatesKey(t *testing.T) {
 func TestTokenOrderStacksWhileActive(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
-	sub1, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub1, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 
 	require.True(t, payTokenOrder(t, s, paygKey, "t2", "tp-50m"))
-	sub2, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub2, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	require.Equal(t, sub1.KeyID, sub2.KeyID)
 	require.True(t, sub1.ExpiresAt.Equal(sub2.ExpiresAt))
@@ -219,13 +243,13 @@ func TestTokenOrderStacksWhileActive(t *testing.T) {
 func TestTokenOrderAfterExpiryDropsRemainder(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	setTokenExpiry(t, s, time.Now().Add(-time.Hour))
 	recordTokens(t, s, "u1", sub.KeyID, 0, 10_000_000)
 
 	require.True(t, payTokenOrder(t, s, paygKey, "t2", "tp-20m"))
-	got, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	got, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	require.WithinDuration(t, time.Now().Add(15*24*time.Hour), got.ExpiresAt, time.Minute)
 	require.EqualValues(t, 30_000_000, tokenBudget(t, s, sub.KeyID).LimitTokens)
@@ -244,7 +268,7 @@ func TestTokenDaysOrderAfterExpiryIsManual(t *testing.T) {
 	require.Contains(t, order.Reason, "no active package")
 	require.True(t, strings.HasPrefix(order.Reason, "refund_required: "))
 
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	require.True(t, past.Equal(sub.ExpiresAt), "expiry unchanged")
 	require.EqualValues(t, 100_000_000, tokenBudget(t, s, sub.KeyID).LimitTokens)
@@ -263,7 +287,7 @@ func TestTokenOrderDeletedPackageIsManual(t *testing.T) {
 	require.Equal(t, store.PaymentManual, order.Status)
 	require.Contains(t, order.Reason, "refund_required: package deleted")
 
-	_, err = s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	_, err = tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.ErrorIs(t, err, store.ErrNotFound, "no key is created for a deleted package")
 }
 
@@ -289,7 +313,7 @@ func TestTokenWebhookAppliesOnce(t *testing.T) {
 	require.Equal(t, http.StatusOK, deliver())
 	require.Equal(t, http.StatusOK, deliver())
 
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	require.EqualValues(t, 100_000_000, tokenBudget(t, s, sub.KeyID).LimitTokens)
 	require.EqualValues(t, 5_000_000, tokenBudget(t, s, paygKey).LimitMicros, "a token order never adds credit")
@@ -301,7 +325,7 @@ func TestTokenWebhookAppliesOnce(t *testing.T) {
 func TestTokenAndCreditIsolation(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 
 	recordTokens(t, s, "u-payg", paygKey, 1_000_000, 5_000_000)
@@ -337,7 +361,7 @@ func TestAdminApproveTokenOrder(t *testing.T) {
 	require.Equal(t, http.StatusOK, approve())
 	require.Equal(t, http.StatusConflict, approve())
 
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	require.EqualValues(t, 100_000_000, tokenBudget(t, s, sub.KeyID).LimitTokens)
 	require.EqualValues(t, 5_000_000, tokenBudget(t, s, paygKey).LimitMicros)
@@ -389,7 +413,7 @@ func TestTokenDaysOrderNeverLeavesUnlimitedBudget(t *testing.T) {
 	t.Run("zeroed limit", func(t *testing.T) {
 		s, paygKey := newTokenTestServer(t)
 		require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
-		sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+		sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 		require.NoError(t, err)
 		recordTokens(t, s, "u1", sub.KeyID, 0, 500)
 		tx, err := s.db.SQL().BeginTx(t.Context(), nil)
@@ -403,7 +427,7 @@ func TestTokenDaysOrderNeverLeavesUnlimitedBudget(t *testing.T) {
 	t.Run("deleted budget", func(t *testing.T) {
 		s, paygKey := newTokenTestServer(t)
 		require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
-		sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+		sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 		require.NoError(t, err)
 		recordTokens(t, s, "u1", sub.KeyID, 0, 700)
 		require.NoError(t, s.budgets.Delete(t.Context(), tokenBudget(t, s, sub.KeyID).ID))
@@ -417,7 +441,7 @@ func TestTokenDaysOrderNeverLeavesUnlimitedBudget(t *testing.T) {
 	t.Run("deleted budget, nothing used", func(t *testing.T) {
 		s, paygKey := newTokenTestServer(t)
 		require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
-		sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+		sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 		require.NoError(t, err)
 		require.NoError(t, s.budgets.Delete(t.Context(), tokenBudget(t, s, sub.KeyID).ID))
 
@@ -438,7 +462,7 @@ func TestTokenOrderDeletedPortalUserIsManual(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, store.PaymentManual, order.Status)
 	require.Contains(t, order.Reason, "refund_required: portal user deleted")
-	_, err = s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	_, err = tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
@@ -468,7 +492,7 @@ func TestTokenOrderFulfilsSnapshotAfterPackageEdit(t *testing.T) {
 	applied, err := s.markTokenOrderPaid(ctx, o, store.PaymentCompleted, "webhook", "")
 	require.NoError(t, err)
 	require.True(t, applied)
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, "gsub")
+	sub, err := tokenKeyBySub(ctx, s.db, "gsub")
 	require.NoError(t, err)
 	require.EqualValues(t, 100_000_000, tokenBudget(t, s, sub.KeyID).LimitTokens, "tokens as bought")
 	require.WithinDuration(t, time.Now().Add(15*24*time.Hour), sub.ExpiresAt, time.Minute, "days as bought")
@@ -486,7 +510,7 @@ func TestTokenOrderSnapshotWhenPackageDeleted(t *testing.T) {
 	got, err := s.db.PaymentOrders().Get(ctx, o.ID)
 	require.NoError(t, err)
 	require.Equal(t, store.PaymentCompleted, got.Status)
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, "gsub")
+	sub, err := tokenKeyBySub(ctx, s.db, "gsub")
 	require.NoError(t, err)
 	require.EqualValues(t, 100_000_000, tokenBudget(t, s, sub.KeyID).LimitTokens)
 }

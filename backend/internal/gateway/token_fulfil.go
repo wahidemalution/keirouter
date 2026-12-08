@@ -11,20 +11,23 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mydisha/keirouter/backend/internal/budget"
-	"github.com/mydisha/keirouter/backend/internal/crypto"
 	"github.com/mydisha/keirouter/backend/internal/store"
 	"github.com/mydisha/keirouter/backend/internal/tokenpkg"
 )
 
 // markTokenOrderPaid settles a token package order exactly once: the guarded
-// transition out of a settleable status must win, then the user's token key
-// gains the package (created on the first purchase). It never adds PAYG
-// credit. It grants the package as copied at checkout. A payment that
-// cannot be applied (an order without that copy whose package was deleted,
-// a deleted portal user, or a days package with no active package) moves the
-// order to manual with reason refund_required, grants nothing and reports
-// applied=false.
+// transition out of a settleable status must win, then the order's token key
+// gains the package (fulfilTokenOrderOnTx). It never adds PAYG credit. A
+// payment that cannot be applied (an order without the checkout copy whose
+// package was deleted, a deleted portal user, a deleted family, a days
+// package with no active package, or a named key the user does not own)
+// moves the order to manual with reason refund_required, grants nothing and
+// reports applied=false.
 func (s *Server) markTokenOrderPaid(ctx context.Context, order store.PaymentOrder, to store.PaymentOrderStatus, actor, reason string) (bool, error) {
+	// A balance order was paid and granted when it was created.
+	if order.PayMethod == store.PayMethodBalance {
+		return false, fmt.Errorf("token: order %s was paid from the balance and cannot be settled again", order.ID)
+	}
 	if !order.Status.Settleable() {
 		return false, nil
 	}
@@ -42,32 +45,71 @@ func (s *Server) markTokenOrderPaid(ctx context.Context, order store.PaymentOrde
 	}
 	defer func() { _ = tx.Rollback() }()
 	// Serialize fulfilments per user so two paid orders cannot both read the
-	// same limit, or both create the token key.
+	// same limit, or both create a token key.
 	if err := s.budgets.LockKeyTopup(ctx, tx, "token_sub:"+order.GoogleSub); err != nil {
 		return false, err
 	}
-
-	pkg, ok, err := s.tokenOrderPackageOnTx(ctx, tx, order)
+	now := time.Now()
+	applied, err := s.db.PaymentOrders().TransitionFromOnTx(ctx, tx, order.ID, store.PaymentSettleable, to, actor, reason, now.UTC().Format(time.RFC3339))
+	if err != nil || !applied {
+		return false, err
+	}
+	keyID, _, err := s.fulfilTokenOrderOnTx(ctx, tx, order, now)
+	var refund *tokenRefundError
+	if errors.As(err, &refund) {
+		_ = tx.Rollback()
+		return s.markTokenOrderManual(ctx, order, actor, refund.why, reason)
+	}
 	if err != nil {
 		return false, err
 	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	s.invalidateTokenKey(ctx, keyID)
+	return true, nil
+}
+
+// tokenRefundError is a paid token order that cannot be applied; the order
+// goes to manual with reason refund_required and why.
+type tokenRefundError struct{ why string }
+
+func (e *tokenRefundError) Error() string { return "token: payment cannot be applied: " + e.why }
+
+func refundToken(why string) error { return &tokenRefundError{why: why} }
+
+// fulfilTokenOrderOnTx grants a paid token order within tx, which already
+// moved the order to paid under the per-user lock. The target key is the
+// order's TokenKeyID when set (it must belong to the order's user); else,
+// for a portal order of a user with exactly one token key, that key; else a
+// new token key named TokenKeyName. The key's balance in the order's family
+// gains the package; a user's owner-less balance in that family is adopted
+// instead of opening a second one. The key's expiry follows its longest
+// balance and its rate limits follow tokenpkg.Apply. The order records the
+// key it went to. plaintext is set only when a key was created. A
+// *tokenRefundError means nothing may be granted; the caller rolls tx back.
+func (s *Server) fulfilTokenOrderOnTx(ctx context.Context, tx *sql.Tx, order store.PaymentOrder, now time.Time) (keyID, plaintext string, err error) {
+	pkg, ok, err := s.tokenOrderPackageOnTx(ctx, tx, order)
+	if err != nil {
+		return "", "", err
+	}
 	if !ok {
-		return s.markTokenOrderManualOnTx(ctx, tx, order, actor, "package deleted", reason)
+		return "", "", refundToken("package deleted")
 	}
 	// The user can be deleted between checkout and payment; without it there
 	// is no key to grant to, so the payment goes to manual instead of failing
 	// on every retry.
 	user, err := s.db.PortalUsers().GetBySub(ctx, order.GoogleSub)
 	if errors.Is(err, store.ErrNotFound) {
-		return s.markTokenOrderManualOnTx(ctx, tx, order, actor, "portal user deleted", reason)
+		return "", "", refundToken("portal user deleted")
 	}
 	if err != nil {
-		return false, fmt.Errorf("token: load portal user: %w", err)
+		return "", "", fmt.Errorf("token: load portal user: %w", err)
 	}
 
 	settings, err := tokenpkg.Load(ctx, s.db.Settings())
 	if err != nil {
-		return false, err
+		return "", "", err
 	}
 	// An order made before families existed has none and settles into the
 	// default family. Without one, or with a family that is gone, the
@@ -77,49 +119,64 @@ func (s *Server) markTokenOrderPaid(ctx context.Context, order store.PaymentOrde
 		familyID = settings.DefaultFamilyID
 	}
 	if familyID == "" {
-		return s.markTokenOrderManualOnTx(ctx, tx, order, actor, "order has no family and no default family is set", reason)
+		return "", "", refundToken("order has no family and no default family is set")
 	}
 	// Read inside the transaction, so a family deleted while the order is
 	// being settled is seen here and never gets an orphan balance.
 	if ok, err := s.db.TokenFamilies().ExistsOnTx(ctx, tx, familyID); err != nil {
-		return false, err
+		return "", "", err
 	} else if !ok {
-		return s.markTokenOrderManualOnTx(ctx, tx, order, actor, "token family deleted", reason)
+		return "", "", refundToken("token family deleted")
 	}
 
-	now := time.Now()
-	sub, err := s.db.TokenSubscriptions().GetBySubOnTx(ctx, tx, order.GoogleSub)
-	hasSub := err == nil
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return false, err
-	}
-	balances, err := s.db.TokenFamilyBalances().ListBySubOnTx(ctx, tx, order.GoogleSub)
+	key, hasKey, err := s.tokenOrderKeyOnTx(ctx, tx, order)
 	if err != nil {
-		return false, err
+		return "", "", err
+	}
+	var balances []store.TokenFamilyBalance
+	var own *store.TokenFamilyBalance
+	if hasKey {
+		if balances, err = s.db.TokenFamilyBalances().ListByKeyOnTx(ctx, tx, key.KeyID); err != nil {
+			return "", "", err
+		}
+		for i := range balances {
+			if balances[i].FamilyID == familyID {
+				own = &balances[i]
+			}
+		}
+	}
+	adopt := false
+	if own == nil {
+		// A balance left without an owner key (its user had none when
+		// balances moved to keys) holds paid tokens: the key takes it over.
+		orphan, err := s.db.TokenFamilyBalances().GetOwnerlessOnTx(ctx, tx, order.GoogleSub, familyID)
+		switch {
+		case err == nil:
+			own, adopt = &orphan, true
+			balances = append(balances, orphan)
+		case !errors.Is(err, store.ErrNotFound):
+			return "", "", err
+		}
 	}
 	anyActive := false
-	var own *store.TokenFamilyBalance
-	for i := range balances {
-		if now.Before(balances[i].ExpiresAt) {
+	for _, b := range balances {
+		if now.Before(b.ExpiresAt) {
 			anyActive = true
-		}
-		if balances[i].FamilyID == familyID {
-			own = &balances[i]
 		}
 	}
 
 	var state tokenpkg.State
-	if hasSub {
-		state.Limits = tokenpkg.Limits{RPM: sub.RPMLimit, Concurrency: sub.ConcurrencyLimit}
+	if hasKey {
+		state.Limits = tokenpkg.Limits{RPM: key.RPMLimit, Concurrency: key.ConcurrencyLimit}
 	}
 	if own != nil {
 		bud, err := s.budgets.GetOnTx(ctx, tx, own.BudgetID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return false, err
+			return "", "", err
 		}
 		_, used, err := s.db.Usage().SpendAndTokens(ctx, store.ScopeTokenFamily, own.ID, budget.PeriodStart("total", now))
 		if err != nil {
-			return false, err
+			return "", "", err
 		}
 		limit := bud.LimitTokens
 		if limit <= 0 {
@@ -134,62 +191,90 @@ func (s *Server) markTokenOrderPaid(ctx context.Context, order store.PaymentOrde
 
 	planLimits, err := s.tokenPlanLimits(ctx, settings.PlanID)
 	if err != nil {
-		return false, err
+		return "", "", err
 	}
 	res, err := tokenpkg.Apply(state, pkg, planLimits, anyActive, now)
 	if errors.Is(err, tokenpkg.ErrNoActivePackage) {
-		return s.markTokenOrderManualOnTx(ctx, tx, order, actor, "no active package", reason)
+		return "", "", refundToken("no active package")
 	}
 	if err != nil {
-		return false, err
+		return "", "", err
 	}
-
 	if res.LimitTokens <= 0 {
 		// Only a days package on an unused family whose budget was lost lands
 		// here; the smallest non-zero limit keeps it from being unlimited.
 		res.LimitTokens = 1
 	}
 
-	applied, err := s.db.PaymentOrders().TransitionFromOnTx(ctx, tx, order.ID, store.PaymentSettleable, to, actor, reason, now.UTC().Format(time.RFC3339))
-	if err != nil || !applied {
-		return false, err
-	}
-	if !hasSub {
-		if sub, err = s.ensureTokenKeyOnTx(ctx, tx, order.GoogleSub, user.Email, settings); err != nil {
-			return false, err
+	if !hasKey {
+		if key, plaintext, err = s.createTokenKeyOnTx(ctx, tx, order.GoogleSub, user.Email, order.TokenKeyName, settings); err != nil {
+			return "", "", err
 		}
 	}
-	bal, bud, err := s.ensureFamilyBalanceOnTx(ctx, tx, order.GoogleSub, sub.KeyID, familyID, now)
+	if adopt {
+		if err := s.db.TokenFamilyBalances().AdoptOnTx(ctx, tx, own.ID, key.KeyID); err != nil {
+			return "", "", fmt.Errorf("token: adopt owner-less balance: %w", err)
+		}
+		s.log.Info("token: key adopted an owner-less balance", "key", key.KeyID, "balance", own.ID, "order", order.ID)
+	}
+	bal, bud, err := s.ensureFamilyBalanceOnTx(ctx, tx, order.GoogleSub, key.KeyID, familyID, now)
 	if err != nil {
-		return false, err
+		return "", "", err
 	}
 	if err := s.budgets.SetTokenLimitOnTx(ctx, tx, bud.ID, res.LimitTokens); err != nil {
-		return false, err
+		return "", "", err
 	}
 	if err := s.db.TokenFamilyBalances().SetExpiresOnTx(ctx, tx, bal.ID, res.ExpiresAt); err != nil {
-		return false, err
+		return "", "", err
 	}
 	// The key lives as long as its longest balance.
-	subExpires := res.ExpiresAt
+	keyExpires := res.ExpiresAt
 	for _, b := range balances {
-		if b.ID != bal.ID && b.ExpiresAt.After(subExpires) {
-			subExpires = b.ExpiresAt
+		if b.ID != bal.ID && b.ExpiresAt.After(keyExpires) {
+			keyExpires = b.ExpiresAt
 		}
 	}
-	if err := s.db.TokenSubscriptions().SetExpiresOnTx(ctx, tx, order.GoogleSub, subExpires); err != nil {
-		return false, err
+	if err := s.db.TokenKeys().SetExpiresOnTx(ctx, tx, key.KeyID, keyExpires); err != nil {
+		return "", "", err
 	}
-	if err := s.db.TokenSubscriptions().SetLimitsOnTx(ctx, tx, order.GoogleSub, res.Limits.RPM, res.Limits.Concurrency); err != nil {
-		return false, err
+	if err := s.db.TokenKeys().SetLimitsOnTx(ctx, tx, key.KeyID, res.Limits.RPM, res.Limits.Concurrency); err != nil {
+		return "", "", err
 	}
-	if err := tx.Commit(); err != nil {
-		return false, err
+	if err := s.db.PaymentOrders().SetTokenKeyIDOnTx(ctx, tx, order.ID, key.KeyID); err != nil {
+		return "", "", err
 	}
-	if s.budgetEngine != nil {
-		s.budgetEngine.InvalidateBudgetCacheForScope(store.ScopeTokenFamily, bal.ID)
+	return key.KeyID, plaintext, nil
+}
+
+// tokenOrderKeyOnTx returns the existing token key an order tops up, or
+// ok=false when the order makes a new key. A named key the order's user
+// does not own is a refund. A gateway order naming no key whose Source is
+// portal or empty (orders made before Source existed, or an in-memory order
+// the store has not defaulted yet) tops up the user's key when there is
+// exactly one, unless it asked for a new key.
+func (s *Server) tokenOrderKeyOnTx(ctx context.Context, tx *sql.Tx, order store.PaymentOrder) (store.TokenKey, bool, error) {
+	if order.TokenKeyID != "" {
+		k, err := s.db.TokenKeys().GetOnTx(ctx, tx, order.TokenKeyID)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && k.GoogleSub != order.GoogleSub) {
+			return store.TokenKey{}, false, refundToken("token key not found")
+		}
+		return k, err == nil, err
 	}
-	s.invalidateTokenSub(sub.KeyID)
-	return true, nil
+	// An order from the portal gateway checkout (Source portal, or empty on
+	// an order built in memory before the store defaults it) that knows one
+	// key per user tops up that key, as before keys were many. A balance
+	// order naming no key, and a checkout that asked for a new key, always
+	// make a new one.
+	if (order.Source == store.OrderSourcePortal || order.Source == "") && order.PayMethod != store.PayMethodBalance && !order.TokenNewKey {
+		keys, err := s.db.TokenKeys().ListBySubOnTx(ctx, tx, order.GoogleSub)
+		if err != nil {
+			return store.TokenKey{}, false, err
+		}
+		if len(keys) == 1 {
+			return keys[0], true, nil
+		}
+	}
+	return store.TokenKey{}, false, nil
 }
 
 // tokenPlanLimits returns the token plan's key rate limits, the value a nil
@@ -227,6 +312,20 @@ func (s *Server) tokenOrderPackageOnTx(ctx context.Context, tx *sql.Tx, order st
 	return pkg, err == nil, err
 }
 
+// markTokenOrderManual records a payment that cannot be applied in a
+// transaction of its own, under the per-user lock.
+func (s *Server) markTokenOrderManual(ctx context.Context, order store.PaymentOrder, actor, why, reason string) (bool, error) {
+	tx, err := s.db.SQL().BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.budgets.LockKeyTopup(ctx, tx, "token_sub:"+order.GoogleSub); err != nil {
+		return false, err
+	}
+	return s.markTokenOrderManualOnTx(ctx, tx, order, actor, why, reason)
+}
+
 // markTokenOrderManualOnTx records a payment that cannot be applied, so an
 // admin refunds it. It commits tx and always reports applied=false.
 func (s *Server) markTokenOrderManualOnTx(ctx context.Context, tx *sql.Tx, order store.PaymentOrder, actor, why, reason string) (bool, error) {
@@ -245,12 +344,15 @@ func (s *Server) markTokenOrderManualOnTx(ctx context.Context, tx *sql.Tx, order
 	return false, nil
 }
 
-// ensureFamilyBalanceOnTx returns a user's balance in a family and its token
-// budget, creating both on the first purchase. A balance whose budget was
-// removed gets it back under the same id, so the purchase still lands on a
-// token-only budget.
+// ensureFamilyBalanceOnTx returns a token key's balance in a family and its
+// token budget, creating both on the key's first purchase in the family. A
+// balance whose budget was removed gets it back under the same id, so the
+// purchase still lands on a token-only budget. googleSub is the key's owner.
 func (s *Server) ensureFamilyBalanceOnTx(ctx context.Context, tx *sql.Tx, googleSub, keyID, familyID string, now time.Time) (store.TokenFamilyBalance, store.Budget, error) {
-	bal, err := s.db.TokenFamilyBalances().GetOnTx(ctx, tx, googleSub, familyID)
+	if keyID == "" {
+		return store.TokenFamilyBalance{}, store.Budget{}, errors.New("token: family balance needs a token key")
+	}
+	bal, err := s.db.TokenFamilyBalances().GetByKeyOnTx(ctx, tx, keyID, familyID)
 	switch {
 	case err == nil:
 		bud, err := s.budgets.GetOnTx(ctx, tx, bal.BudgetID)
@@ -267,7 +369,7 @@ func (s *Server) ensureFamilyBalanceOnTx(ctx context.Context, tx *sql.Tx, google
 		return store.TokenFamilyBalance{}, store.Budget{}, err
 	}
 	bal = store.TokenFamilyBalance{
-		ID: uuid.NewString(), GoogleSub: googleSub, FamilyID: familyID,
+		ID: uuid.NewString(), GoogleSub: googleSub, KeyID: keyID, FamilyID: familyID,
 		ExpiresAt: now, CreatedAt: now, UpdatedAt: now,
 	}
 	bud := newFamilyBudget(bal.ID, now)
@@ -287,35 +389,4 @@ func newFamilyBudget(balanceID string, now time.Time) store.Budget {
 		LimitMicros: 0, LimitTokens: 0, Period: "total", AlertPct: 80, HardCutoff: true,
 		CreatedAt: now, UpdatedAt: now,
 	}
-}
-
-// ensureTokenKeyOnTx creates a user's token key: the key and the
-// subscription holding the sealed key. Balances live per family, so the key
-// has no budget of its own. The key has no model
-// override, so it follows the token plan's allowed models. The subscription
-// starts expired; the caller sets the real expiry.
-func (s *Server) ensureTokenKeyOnTx(ctx context.Context, tx *sql.Tx, sub, email string, settings tokenpkg.Settings) (store.TokenSubscription, error) {
-	issued, err := s.identity.Generate(store.DefaultTenantID, "", "token:"+email)
-	if err != nil {
-		return store.TokenSubscription{}, err
-	}
-	issued.Record.PlanID = settings.PlanID
-	if err := s.identity.Keys().CreateOnTx(ctx, tx, issued.Record); err != nil {
-		return store.TokenSubscription{}, err
-	}
-	now := time.Now()
-	sealed := crypto.Sealed{}
-	if s.vault != nil {
-		if sealed, err = s.vault.Sealer().SealString(issued.Plaintext); err != nil {
-			return store.TokenSubscription{}, err
-		}
-	}
-	ts := store.TokenSubscription{
-		GoogleSub: sub, KeyID: issued.Record.ID, SealedKey: sealed,
-		ExpiresAt: now, CreatedAt: now, UpdatedAt: now,
-	}
-	if err := s.db.TokenSubscriptions().CreateOnTx(ctx, tx, ts); err != nil {
-		return store.TokenSubscription{}, err
-	}
-	return ts, nil
 }

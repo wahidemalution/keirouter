@@ -1,6 +1,6 @@
-import { useMemo, useState, type FormEvent } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, BarChart3, Check, Coins, History, Layers, LayoutDashboard, Loader2, Package, Pencil, Plus, Power, Receipt, Search, Settings2, ShoppingCart, SlidersHorizontal, Trash2, Users, Wallet } from "lucide-react";
+import { Fragment, useEffect, useMemo, useState, type FormEvent } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, BarChart3, Check, ChevronRight, Coins, KeyRound, Layers, LayoutDashboard, Loader2, Package, Pencil, Plus, Power, Receipt, Search, Settings2, ShoppingCart, SlidersHorizontal, Trash2, Users, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   api,
@@ -14,13 +14,19 @@ import {
   type TokenPackageKind,
   type TokenSettings,
   type TokenStepRef,
-  type TokenSubscriberBalance,
-  type TokenSubscriberOrder,
-  type TokenSubscription,
+  type ManagementKeyView,
+  type TokenKeyFamily,
+  type TokenKeyView,
+  type TokenOrderView,
+  type TokenUserRow,
   type TokenUpstreamCost,
 } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { formatTokens } from "../lib/format";
+import {
+  DISCOUNT_MAX, KEY_LIMIT_DEFAULT, KEY_LIMIT_MAX, KEY_STATUS_LABEL, KEY_STATUS_TONE, REASON_MAX, discountError, effectiveKeyLimit,
+  keyLimitError, keyLimitLabel, keyStatus, payMethodLabel, reasonError, sortFamilies, sourceLabel,
+} from "../lib/tokenKeys";
 import { PageHeader } from "../components/Layout";
 import { ChartCard, TimeBars, dayLabel } from "../components/charts/TimeSeries";
 import { useToast } from "../components/Toast";
@@ -49,13 +55,13 @@ import {
 import { ORDER_STATUS_LABEL, ORDER_STATUS_TONE, PortalOrders } from "./payments/PortalOrders";
 import { Panel, REFETCH_MS, TH, THEAD, count, dateID, errorText, idr } from "./payments/shared";
 
-const TABS = ["overview", "families", "packages", "subscribers", "orders"] as const;
+const TABS = ["overview", "families", "packages", "users", "orders"] as const;
 type Tab = (typeof TABS)[number];
 const TABS_ID = "token-package-tabs";
 
 const QK_PACKAGES = ["token-packages"] as const;
 const QK_SETTINGS = ["token-settings"] as const;
-const QK_SUBSCRIPTIONS = ["token-subscriptions"] as const;
+const QK_USERS = ["token-users"] as const;
 const QK_OVERVIEW = ["token-overview"] as const;
 const QK_FAMILIES = ["token-families"] as const;
 const QK_CHAINS = ["chains"] as const;
@@ -69,7 +75,7 @@ const DESCRIPTION: Record<Tab, string> = {
   overview: "Unspent tokens, subscriber count and daily token usage across all token package keys.",
   families: "Model families sold as token packages: the chains each family serves and the chain steps its requests may use. Balances never move between families.",
   packages: "Token packages sold in the portal, one family each: price, token amount, validity and rate limits.",
-  subscribers: "Owners of token package keys: balance and expiry per family, a balance correction, and a switch to disable a key.",
+  users: "Users who hold token keys: their keys, management keys and orders, a per-user discount and key limit, a balance correction per key, and switches to disable keys.",
   orders: "Token package payments from the portal. Approve one manually if the gateway missed it.",
 };
 
@@ -126,7 +132,7 @@ export function TokenPackagesPage() {
           { value: "overview", label: "Overview", icon: LayoutDashboard },
           { value: "families", label: "Families", icon: Layers },
           { value: "packages", label: "Packages", icon: Package },
-          { value: "subscribers", label: "Subscribers", icon: Users },
+          { value: "users", label: "Users", icon: Users },
           { value: "orders", label: "Orders", icon: ShoppingCart },
         ]}
       />
@@ -140,8 +146,8 @@ export function TokenPackagesPage() {
             <SettingsPanel />
             <PackagesPanel />
           </>
-        ) : tab === "subscribers" ? (
-          <SubscribersPanel />
+        ) : tab === "users" ? (
+          <UsersPanel />
         ) : (
           <PortalOrders product="token" searchable />
         )}
@@ -1160,14 +1166,14 @@ function OverviewBody({ o, stale }: { o: TokenOverview; stale: string | null }) 
           icon={Coins}
           label="Unused tokens"
           value={exactTokens(o.unused_tokens)}
-          hint={`Still spendable on ${count(o.subscribers_active)} active ${o.subscribers_active === 1 ? "subscription" : "subscriptions"}`}
+          hint="Left on family balances that have not expired"
         />
         <Kpi
           icon={Users}
-          label="Subscribers"
+          label="Users with token keys"
           value={count(o.subscribers_total)}
-          hint={`${count(o.subscribers_active)} active · ${count(o.subscribers_total - o.subscribers_active)} expired${
-            o.subscribers_disabled > 0 ? ` · ${count(o.subscribers_disabled)} key disabled` : ""
+          hint={`${count(o.subscribers_active)} with an active key · ${count(o.token_keys_total)} ${o.token_keys_total === 1 ? "key" : "keys"} in all${
+            o.subscribers_disabled > 0 ? ` · ${count(o.subscribers_disabled)} with every key disabled` : ""
           }`}
         />
         <Kpi
@@ -1235,36 +1241,23 @@ function UpstreamCostNote({ cost }: { cost: TokenUpstreamCost | undefined }) {
   );
 }
 
-// ─── Subscribers ────────────────────────────────────────────────────────────
+// ─── Users ──────────────────────────────────────────────────────────────────
 
-const SUBSCRIBERS_PER_PAGE = 20;
+const USERS_PER_PAGE = 20;
+const tokenUserKey = (sub: string) => ["token-user", sub] as const;
 
-function subscriptionStatus(s: TokenSubscription): { label: string; tone: "success" | "danger" | "neutral" } {
-  if (s.disabled) return { label: "Key disabled", tone: "danger" };
-  if (!s.active) return { label: "Inactive", tone: "neutral" };
-  return { label: "Active", tone: "success" };
-}
-
-function subscriberMatches(s: TokenSubscription, q: string): boolean {
-  return [s.email, s.google_sub, s.key_display, s.key_id, ...(s.balances ?? []).map((b) => b.family_name)].some((v) => v?.toLowerCase().includes(q));
-}
-
-function balanceFamily(b: TokenSubscriberBalance): string {
-  return b.family_name || "Deleted family";
-}
-
-/** One line per family balance: tokens left and expiry. */
-function BalanceLines({ balances }: { balances: TokenSubscriberBalance[] }) {
-  if (balances.length === 0) return <span className="text-fg-muted">No balance</span>;
+/** One line per family balance of a key: tokens left and expiry. */
+function KeyBalanceLines({ families }: { families: TokenKeyFamily[] }) {
+  if (families.length === 0) return <span className="text-fg-muted">No balance</span>;
   return (
     <ul className="space-y-1">
-      {balances.map((b) => (
-        <li key={b.family_id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 tabular-nums">
-          <span className={cn("truncate", b.active ? "text-fg" : "text-fg-muted")}>
-            {balanceFamily(b)} <span className="font-semibold">{exactTokens(b.tokens_left)}</span>
+      {families.map((f) => (
+        <li key={f.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 tabular-nums">
+          <span className={cn("truncate", f.active ? "text-fg" : "text-fg-muted")}>
+            {f.name || "Deleted family"} <span className="font-semibold">{exactTokens(f.tokens_left)}</span>
           </span>
           <span className="text-right text-[12px] text-fg-muted">
-            {b.active ? `until ${dateID(b.expires_at, true)}` : `expired ${dateID(b.expires_at, true)}`}
+            {f.active ? `until ${dateID(f.expires_at, true)}` : `expired ${dateID(f.expires_at, true)}`}
           </span>
         </li>
       ))}
@@ -1272,307 +1265,500 @@ function BalanceLines({ balances }: { balances: TokenSubscriberBalance[] }) {
   );
 }
 
-function SubscribersPanel() {
-  const qc = useQueryClient();
-  const toast = useToast();
-  const subs = useQuery({ queryKey: QK_SUBSCRIPTIONS, queryFn: api.listTokenSubscriptions, refetchInterval: REFETCH_MS });
-
-  // The endpoint flips the current state, so a second request in flight could
-  // undo the first. One toggle at a time keeps the result predictable.
-  const toggle = useMutation({
-    mutationFn: (sub: string) => api.toggleTokenKey(sub),
-    onSuccess: (res) => {
-      toast.success(res.disabled ? "Key disabled" : "Key enabled again");
-      qc.invalidateQueries({ queryKey: QK_SUBSCRIPTIONS });
-    },
-    onError: (e) => toast.error("Couldn't change key status", errorText(e)),
-  });
-
-  const [adjusting, setAdjusting] = useState<TokenSubscription | null>(null);
-  const [viewing, setViewing] = useState<string | null>(null);
+function UsersPanel() {
   const [search, setSearch] = useState("");
-  const all = subs.data;
-  const list = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return q ? (all ?? []).filter((s) => subscriberMatches(s, q)) : (all ?? []);
-  }, [all, search]);
-  const { paged, page, pages, setPage, total } = useClientPagination(list, SUBSCRIBERS_PER_PAGE);
-  // Read from the live list so the detail view shows the balance after an adjustment.
-  const viewed = viewing ? (all ?? []).find((s) => s.google_sub === viewing) ?? null : null;
+  const [q, setQ] = useState("");
+  const [page, setPage] = useState(1);
+  // Search hits the server, so wait for the typing to stop.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setQ(search.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  const users = useQuery({
+    queryKey: [...QK_USERS, q, page],
+    queryFn: () => api.listTokenUsers({ q, page, limit: USERS_PER_PAGE }),
+    refetchInterval: REFETCH_MS,
+    placeholderData: keepPreviousData,
+  });
+  const [open, setOpen] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ kind: "discount" | "limit"; user: TokenUserRow } | null>(null);
+
+  const list = users.data?.users ?? [];
+  const total = users.data?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(total / USERS_PER_PAGE));
 
   return (
-    <Panel icon={Users} title="Token package subscribers" subtitle="Each family has its own balance and expiry: tokens left are that family's limit minus its usage. Select a subscriber to see their purchases and balance changes.">
-      {subs.isLoading ? (
-        <LoadingRegion label="Loading subscribers" className="space-y-2 p-4">
+    <Panel
+      icon={Users}
+      title="Token package users"
+      subtitle="Everyone who holds a token key or a management key. Open a user to see their keys, management keys and orders, to disable a key or to correct a balance."
+    >
+      <div className="border-b border-line px-4 py-3" role="search" aria-label="Filter users">
+        <label className="relative block min-w-0 sm:w-80">
+          <span className="sr-only">Search users</span>
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-faint" strokeWidth={1.75} aria-hidden="true" />
+          <Input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search email or key" className="pl-8" />
+        </label>
+      </div>
+      {users.isLoading ? (
+        <LoadingRegion label="Loading users" className="space-y-2 p-4">
           {[0, 1, 2].map((i) => (
             <Skeleton key={i} className="h-10 w-full" />
           ))}
         </LoadingRegion>
-      ) : subs.isError && !subs.data ? (
+      ) : users.isError && !users.data ? (
         <div className="p-4">
-          <ErrorBanner message={`Couldn't load subscribers. ${errorText(subs.error)}`} />
+          <ErrorBanner message={`Couldn't load users. ${errorText(users.error)}`} />
         </div>
-      ) : (all ?? []).length === 0 ? (
-        <EmptyState icon={Users} size="sm" title="No subscribers yet" hint="Token package key owners show up here after their first payment completes." />
+      ) : list.length === 0 ? (
+        q ? (
+          <EmptyState icon={Search} size="sm" title="No user matches" hint={`Nothing matches "${q}". Search by email or key, or clear the search.`} />
+        ) : (
+          <EmptyState icon={Users} size="sm" title="No token package users yet" hint="Users show up here once they hold a token key or a management key." />
+        )
       ) : (
         <>
-          <div className="border-b border-line px-4 py-3" role="search" aria-label="Filter subscribers">
-            <label className="relative block min-w-0 sm:w-80">
-              <span className="sr-only">Search subscribers</span>
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-faint" strokeWidth={1.75} aria-hidden="true" />
-              <Input
-                type="search"
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="Search email, key or family"
-                className="pl-8"
-              />
-            </label>
-          </div>
-          {list.length === 0 ? (
-            <EmptyState icon={Search} size="sm" title="No subscriber matches" hint={`Nothing matches "${search.trim()}". Search by email, key or family, or clear the search.`} />
-          ) : (
-            <>
-              <div className="overflow-x-auto" role="region" aria-label="Token package subscribers table" tabIndex={0}>
-                <table className="w-full min-w-[940px] text-[13px]">
-                  <thead>
-                    <tr className={THEAD}>
-                      <th scope="col" className={TH}>Subscriber</th>
-                      <th scope="col" className={TH}>Key</th>
-                      <th scope="col" className={TH}>Tokens left per family</th>
-                      <th scope="col" className={TH}>Status</th>
-                      <th scope="col" className={cn(TH, "text-right")}>
-                        <span className="sr-only">Actions</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {paged.map((s) => {
-                      const status = subscriptionStatus(s);
-                      const busy = toggle.isPending && toggle.variables === s.google_sub;
-                      const owner = s.email || s.google_sub;
-                      return (
-                        <tr key={s.google_sub} className="transition-colors hover:bg-hover">
-                          <td className="px-4 py-2.5">
-                            <button
-                              type="button"
-                              onClick={() => setViewing(s.google_sub)}
-                              className="rounded text-left text-fg underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
-                              aria-label={`Show purchase and balance history of ${owner}`}
-                            >
-                              {owner}
-                            </button>
-                          </td>
-                          <td className="px-4 py-2.5 font-mono text-[12px] text-fg-muted">{s.key_display || s.key_id}</td>
-                          <td className="min-w-[280px] px-4 py-2.5 text-[13px]">
-                            <BalanceLines balances={s.balances ?? []} />
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <Badge tone={status.tone}>{status.label}</Badge>
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <div className="flex justify-end gap-2">
-                              <Button
-                                variant="secondary"
-                                onClick={() => setAdjusting(s)}
-                                disabled={(s.balances ?? []).length === 0}
-                                aria-label={`Adjust tokens for ${owner}`}
-                              >
-                                <SlidersHorizontal aria-hidden="true" />
-                                Adjust tokens
-                              </Button>
-                              <Button
-                                variant={s.disabled ? "ghost" : "danger"}
-                                onClick={() => toggle.mutate(s.google_sub)}
-                                disabled={toggle.isPending}
-                                title={s.disabled ? "Enable key again" : "Disable key"}
-                                aria-label={`${s.disabled ? "Enable" : "Disable"} key for ${owner}`}
-                              >
-                                {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Power aria-hidden="true" />}
-                                {s.disabled ? "Enable" : "Disable"}
-                              </Button>
-                            </div>
+          <div className="overflow-x-auto" role="region" aria-label="Token package users table" tabIndex={0}>
+            <table className="w-full min-w-[960px] text-[13px]">
+              <thead>
+                <tr className={THEAD}>
+                  <th scope="col" className={TH}>User</th>
+                  <th scope="col" className={TH}>Token keys</th>
+                  <th scope="col" className={cn(TH, "text-right")}>Management keys</th>
+                  <th scope="col" className={cn(TH, "text-right")}>Spend, 30 days</th>
+                  <th scope="col" className={cn(TH, "text-right")}>Discount</th>
+                  <th scope="col" className={cn(TH, "text-right")}>
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {list.map((u) => {
+                  const owner = u.email || u.google_sub;
+                  const isOpen = open === u.google_sub;
+                  const detailId = `token-user-${u.google_sub}`;
+                  return (
+                    <Fragment key={u.google_sub}>
+                      <tr className="transition-colors hover:bg-hover">
+                        <td className="px-4 py-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setOpen(isOpen ? null : u.google_sub)}
+                            aria-expanded={isOpen}
+                            aria-controls={detailId}
+                            className="inline-flex items-center gap-1.5 rounded text-left text-fg underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+                          >
+                            <ChevronRight className={cn("h-3.5 w-3.5 shrink-0 text-fg-muted transition-transform", isOpen && "rotate-90")} aria-hidden="true" />
+                            {owner}
+                          </button>
+                        </td>
+                        <td className="px-4 py-2.5 tabular-nums">
+                          <span className="text-fg">{keyLimitLabel(u.token_keys, u.token_key_limit)}</span>
+                          <span className="block text-[12px] text-fg-muted">{count(u.active_keys)} active</span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right tabular-nums text-fg">{count(u.management_keys)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums text-fg">{idr(u.spend_30d_idr)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums">
+                          {u.discount_pct > 0 ? <span className="font-medium text-ok">{u.discount_pct}%</span> : <span className="text-fg-muted">None</span>}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <div className="flex justify-end gap-2">
+                            <Button variant="secondary" onClick={() => setEditing({ kind: "discount", user: u })} aria-label={`Edit discount of ${owner}`}>
+                              <Pencil aria-hidden="true" />
+                              Discount
+                            </Button>
+                            <Button variant="secondary" onClick={() => setEditing({ kind: "limit", user: u })} aria-label={`Edit key limit of ${owner}`}>
+                              <Pencil aria-hidden="true" />
+                              Key limit
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                      {isOpen && (
+                        <tr id={detailId}>
+                          <td colSpan={6} className="bg-subtle/50 p-0">
+                            <UserDetail sub={u.google_sub} owner={owner} />
                           </td>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <TablePagination page={page} pages={pages} total={total} onPage={setPage} label="Subscriber pages" />
-            </>
-          )}
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <TablePagination page={page} pages={pages} total={total} onPage={setPage} label="User pages" />
         </>
       )}
-      {viewed && (
-        <SubscriberHistoryModal
-          sub={viewed}
-          onClose={() => setViewing(null)}
-          onAdjust={() => {
-            setViewing(null);
-            setAdjusting(viewed);
-          }}
-        />
-      )}
-      {adjusting && <AdjustTokensModal sub={adjusting} onClose={() => setAdjusting(null)} />}
+      {editing?.kind === "discount" && <DiscountModal user={editing.user} onClose={() => setEditing(null)} />}
+      {editing?.kind === "limit" && <KeyLimitModal user={editing.user} onClose={() => setEditing(null)} />}
     </Panel>
   );
 }
 
-const tokenAdjustmentsKey = (sub: string) => ["token-adjustments", sub] as const;
-const tokenSubscriberOrdersKey = (sub: string) => ["token-subscriber-orders", sub] as const;
+const SUB_TH = "px-3 py-2 font-medium";
 
-/** What one order bought, in words: "100.000.000 tokens, 15 days" or "+30 days". */
-function orderContents(o: TokenSubscriberOrder): string {
-  if (o.token_kind === "tokens") return `${exactTokens(o.tokens)} tokens, ${o.days} days`;
-  if (o.token_kind === "days") return `+${o.days} days, no tokens`;
-  return "Package details unknown";
-}
+/** A user's token keys, management keys and orders. */
+function UserDetail({ sub, owner }: { sub: string; owner: string }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const detail = useQuery({ queryKey: tokenUserKey(sub), queryFn: () => api.getTokenUser(sub) });
+  const [adjusting, setAdjusting] = useState<TokenKeyView | null>(null);
 
-/**
- * A subscriber's audit trail: every token package order with what it bought,
- * and every manual balance change with its reason.
- */
-function SubscriberHistoryModal({ sub, onClose, onAdjust }: { sub: TokenSubscription; onClose: () => void; onAdjust: () => void }) {
-  const orders = useQuery({ queryKey: tokenSubscriberOrdersKey(sub.google_sub), queryFn: () => api.listTokenSubscriberOrders(sub.google_sub) });
-  const adjustments = useQuery({ queryKey: tokenAdjustmentsKey(sub.google_sub), queryFn: () => api.listTokenAdjustments(sub.google_sub) });
-  const owner = sub.email || sub.google_sub;
-  const balances = sub.balances ?? [];
-  const familyNames = new Map(balances.map((b) => [b.family_id, balanceFamily(b)]));
-  const paid = (orders.data?.orders ?? []).filter((o) => o.status === "completed" || o.status === "manual");
-  const boughtTokens = paid.reduce((n, o) => n + (o.token_kind === "tokens" ? o.tokens : 0), 0);
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: tokenUserKey(sub) });
+    qc.invalidateQueries({ queryKey: QK_USERS });
+    qc.invalidateQueries({ queryKey: QK_OVERVIEW });
+  };
+  // The endpoints flip the current state, so one toggle at a time keeps the
+  // result predictable.
+  const toggleKey = useMutation({
+    mutationFn: (id: string) => api.toggleTokenKey(id),
+    onSuccess: (res) => {
+      toast.success(res.disabled ? "Token key disabled" : "Token key enabled again");
+      refresh();
+    },
+    onError: (e) => toast.error("Couldn't change key status", errorText(e)),
+  });
+  const toggleMgmt = useMutation({
+    mutationFn: (id: string) => api.toggleManagementKey(id),
+    onSuccess: (res) => {
+      toast.success(res.disabled ? "Management key disabled" : "Management key enabled again");
+      refresh();
+    },
+    onError: (e) => toast.error("Couldn't change key status", errorText(e)),
+  });
+
+  const onToggleKey = async (k: TokenKeyView) => {
+    if (!k.disabled) {
+      const ok = await confirm({
+        title: `Disable token key ${k.display}?`,
+        description: `Every request with this key is refused at once, and ${owner} cannot enable it again. Its tokens and expiry stay as they are.`,
+        confirmLabel: "Disable key",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    toggleKey.mutate(k.id);
+  };
+  const onToggleMgmt = async (k: ManagementKeyView) => {
+    if (!k.disabled) {
+      const ok = await confirm({
+        title: `Disable management key ${k.display}?`,
+        description: `${owner} can no longer buy packages or manage token keys through the API with it. Their token keys keep working.`,
+        confirmLabel: "Disable key",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    toggleMgmt.mutate(k.id);
+  };
+
+  if (detail.isLoading) {
+    return (
+      <LoadingRegion label="Loading user" className="space-y-2 p-4">
+        <Skeleton className="h-10 w-full" />
+        <Skeleton className="h-10 w-full" />
+      </LoadingRegion>
+    );
+  }
+  if (detail.isError || !detail.data) {
+    return (
+      <div className="p-4">
+        <ErrorBanner message={`Couldn't load this user. ${errorText(detail.error)}`} />
+      </div>
+    );
+  }
+  const d = detail.data;
+  const keys = d.token_keys ?? [];
+  const mgmt = d.management_keys ?? [];
+  const orders = d.orders ?? [];
+  const busy = toggleKey.isPending || toggleMgmt.isPending;
 
   return (
-    <Modal open onClose={onClose} title={owner} subtitle="Token package purchases and manual balance changes, newest first." maxWidth="max-w-2xl">
-      <div className="space-y-5 px-5 py-4">
-        <section aria-labelledby="sub-history-balances">
-          <h3 id="sub-history-balances" className="mb-2 flex items-center gap-1.5 text-[13px] font-medium text-fg">
-            <Wallet className="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
-            Balances
-          </h3>
-          {balances.length === 0 ? (
-            <p className="text-[12.5px] text-fg-muted">No family balance yet.</p>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-line">
-              <table className="w-full min-w-[480px] text-[13px]">
-                <thead>
-                  <tr className={THEAD}>
-                    <th scope="col" className="px-3 py-2 font-medium">Family</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">Tokens left</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">Used</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">Limit</th>
-                    <th scope="col" className="px-3 py-2 font-medium">Valid until</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {balances.map((b) => (
-                    <tr key={b.family_id}>
-                      <td className="px-3 py-2 text-fg">{balanceFamily(b)}</td>
-                      <td className="px-3 py-2 text-right font-semibold tabular-nums text-fg">{exactTokens(b.tokens_left)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums text-fg-muted">{exactTokens(b.used_tokens)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums text-fg-muted">{exactTokens(b.limit_tokens)}</td>
-                      <td className="whitespace-nowrap px-3 py-2 tabular-nums">
-                        {b.active ? <span className="text-fg-muted">{dateID(b.expires_at, true)}</span> : <Badge>Expired {dateID(b.expires_at, true)}</Badge>}
+    <div className="space-y-5 px-4 py-4">
+      <section aria-labelledby={`${sub}-keys`}>
+        <h3 id={`${sub}-keys`} className="mb-2 flex items-center gap-1.5 text-[13px] font-medium text-fg">
+          <Coins className="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+          Token keys
+        </h3>
+        {keys.length === 0 ? (
+          <p className="text-[12.5px] text-fg-muted">No token keys.</p>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+            <table className="w-full min-w-[720px] text-[13px]">
+              <thead>
+                <tr className={THEAD}>
+                  <th scope="col" className={SUB_TH}>Key</th>
+                  <th scope="col" className={SUB_TH}>Tokens left per family</th>
+                  <th scope="col" className={SUB_TH}>Status</th>
+                  <th scope="col" className={cn(SUB_TH, "text-right")}><span className="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {keys.map((k) => {
+                  const st = keyStatus(k);
+                  const families = sortFamilies(k.families);
+                  return (
+                    <tr key={k.id} className="align-top">
+                      <td className="px-3 py-2">
+                        <p className="max-w-52 truncate text-fg">{k.name.trim() || "Unnamed key"}</p>
+                        <p className="font-mono text-[12px] text-fg-muted">{k.display}</p>
+                      </td>
+                      <td className="min-w-[260px] px-3 py-2">
+                        <KeyBalanceLines families={families} />
+                      </td>
+                      <td className="px-3 py-2">
+                        <Badge tone={KEY_STATUS_TONE[st]}>{st === "disabled" ? "Disabled by owner" : KEY_STATUS_LABEL[st]}</Badge>
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="flex justify-end gap-2">
+                          <Button variant="secondary" onClick={() => setAdjusting(k)} disabled={families.length === 0} aria-label={`Adjust tokens of ${k.display}`}>
+                            <SlidersHorizontal aria-hidden="true" />
+                            Adjust tokens
+                          </Button>
+                          <Button
+                            variant={k.disabled ? "ghost" : "danger"}
+                            onClick={() => onToggleKey(k)}
+                            disabled={busy}
+                            aria-label={`${k.disabled ? "Enable" : "Disable"} ${k.display}`}
+                          >
+                            {toggleKey.isPending && toggleKey.variables === k.id ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Power aria-hidden="true" />}
+                            {k.disabled ? "Enable" : "Disable"}
+                          </Button>
+                        </div>
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section aria-labelledby={`${sub}-mgmt`}>
+        <h3 id={`${sub}-mgmt`} className="mb-2 flex items-center gap-1.5 text-[13px] font-medium text-fg">
+          <KeyRound className="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+          Management keys
+        </h3>
+        {mgmt.length === 0 ? (
+          <p className="text-[12.5px] text-fg-muted">No management keys. This user buys in the portal only.</p>
+        ) : (
+          <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
+            {mgmt.map((k) => (
+              <li key={k.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 text-[13px]">
+                <div className="min-w-0">
+                  <p className="text-fg">
+                    {k.name.trim() || "Unnamed key"} <span className="font-mono text-[12px] text-fg-muted">{k.display}</span>
+                  </p>
+                  <p className="text-[12px] tabular-nums text-fg-muted">
+                    {k.last_used_at && new Date(k.last_used_at).getFullYear() > 2000 ? `Last used ${formatDateTime(k.last_used_at)}` : "Never used"} · created {dateID(k.created_at, true)}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {k.admin_disabled ? (
+                    <Badge tone="danger">Disabled by admin</Badge>
+                  ) : k.disabled ? (
+                    <Badge tone="danger">Disabled</Badge>
+                  ) : (
+                    <Badge tone="success">Active</Badge>
+                  )}
+                  <Button variant={k.disabled ? "ghost" : "danger"} onClick={() => onToggleMgmt(k)} disabled={busy} aria-label={`${k.disabled ? "Enable" : "Disable"} management key ${k.display}`}>
+                    <Power aria-hidden="true" />
+                    {k.disabled ? "Enable" : "Disable"}
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section aria-labelledby={`${sub}-orders`}>
+        <h3 id={`${sub}-orders`} className="mb-2 flex items-center gap-1.5 text-[13px] font-medium text-fg">
+          <Receipt className="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+          Orders
+        </h3>
+        {orders.length === 0 ? (
+          <p className="text-[12.5px] text-fg-muted">No token package orders from this user.</p>
+        ) : (
+          <UserOrders orders={orders} />
+        )}
+      </section>
+
+      {adjusting && <AdjustTokensModal tokenKey={adjusting} owner={owner} sub={sub} onClose={() => setAdjusting(null)} />}
+    </div>
+  );
+}
+
+function UserOrders({ orders }: { orders: TokenOrderView[] }) {
+  const { paged, page, pages, setPage, total } = useClientPagination(orders, 10);
+  return (
+    <div className="overflow-hidden rounded-xl border border-line bg-surface">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[820px] text-[13px]">
+          <thead>
+            <tr className={THEAD}>
+              <th scope="col" className={SUB_TH}>Date</th>
+              <th scope="col" className={SUB_TH}>Package</th>
+              <th scope="col" className={SUB_TH}>Source</th>
+              <th scope="col" className={SUB_TH}>Payment</th>
+              <th scope="col" className={cn(SUB_TH, "text-right")}>Normal</th>
+              <th scope="col" className={cn(SUB_TH, "text-right")}>Discount</th>
+              <th scope="col" className={cn(SUB_TH, "text-right")}>Paid</th>
+              <th scope="col" className={SUB_TH}>Status</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {paged.map((o) => (
+              <tr key={o.id}>
+                <td className="whitespace-nowrap px-3 py-2 tabular-nums text-fg-muted">{dateID(o.created_at, true)}</td>
+                <td className="px-3 py-2 text-fg">{o.package_name || "Deleted package"}</td>
+                <td className="px-3 py-2 text-fg">{sourceLabel(o.source)}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-fg">{payMethodLabel(o.pay_method)}</td>
+                <td className="px-3 py-2 text-right tabular-nums text-fg-muted">{idr(o.normal_idr)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{o.discount_pct > 0 ? `${o.discount_pct}%` : <span className="text-fg-muted">None</span>}</td>
+                <td className="px-3 py-2 text-right font-medium tabular-nums text-fg">{idr(o.amount_idr)}</td>
+                <td className="px-3 py-2">
+                  <Badge tone={ORDER_STATUS_TONE[o.status] ?? "neutral"}>{ORDER_STATUS_LABEL[o.status] ?? o.status}</Badge>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <TablePagination page={page} pages={pages} total={total} onPage={setPage} label="Order pages" />
+    </div>
+  );
+}
+
+/** Percent off every Token Package the user buys, from the next order on. */
+function DiscountModal({ user, onClose }: { user: TokenUserRow; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [value, setValue] = useState(String(user.discount_pct ?? 0));
+  const [reason, setReason] = useState("");
+  const [touched, setTouched] = useState(false);
+  const valueErr = discountError(value);
+  const reasonErr = reasonError(reason);
+  const owner = user.email || user.google_sub;
+  const save = useMutation({
+    mutationFn: () => api.setTokenUserDiscount(user.google_sub, { discount_pct: Number(value.trim()), reason: reason.trim() }),
+    onSuccess: (res) => {
+      toast.success("Discount saved", `${owner} gets ${res.discount_pct}% off from the next order.`);
+      qc.invalidateQueries({ queryKey: QK_USERS });
+      qc.invalidateQueries({ queryKey: tokenUserKey(user.google_sub) });
+      onClose();
+    },
+  });
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setTouched(true);
+    if (valueErr || reasonErr || save.isPending) return;
+    save.mutate();
+  };
+  return (
+    <Modal
+      open
+      onClose={save.isPending ? () => {} : onClose}
+      title="Edit discount"
+      subtitle={`Percent off every Token Package ${owner} buys, in the portal or by API. Past orders and an open checkout keep their price.`}
+    >
+      <form onSubmit={onSubmit} noValidate>
+        <div className="space-y-4 px-5 py-4">
+          <Field label="Discount (%)" error={touched || value !== String(user.discount_pct ?? 0) ? valueErr : null} hint={`0 to ${DISCOUNT_MAX}. Now ${user.discount_pct ?? 0}%.`} required>
+            <Input type="number" inputMode="numeric" min="0" max={DISCOUNT_MAX} step="1" value={value} onChange={(e) => setValue(e.target.value)} className="tabular-nums" autoFocus />
+          </Field>
+          <Field label="Reason" error={touched ? reasonErr : null} hint="Saved to the audit log." required>
+            <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="reseller agreement, December" maxLength={REASON_MAX} autoComplete="off" />
+          </Field>
+          {save.isError && <ErrorBanner message={`Couldn't save the discount. ${errorText(save.error)}`} />}
+        </div>
+        <ModalFooter>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={save.isPending}>Cancel</Button>
+          <Button type="submit" disabled={save.isPending}>
+            {save.isPending ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Check aria-hidden="true" />}
+            Save discount
+          </Button>
+        </ModalFooter>
+      </form>
+    </Modal>
+  );
+}
+
+/** How many token keys the user may hold. Lowering it blocks new keys only. */
+function KeyLimitModal({ user, onClose }: { user: TokenUserRow; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [value, setValue] = useState(String(user.token_key_limit ?? 0));
+  const [reason, setReason] = useState("");
+  const [touched, setTouched] = useState(false);
+  const valueErr = keyLimitError(value);
+  const reasonErr = reasonError(reason);
+  const owner = user.email || user.google_sub;
+  const next = valueErr ? null : Number(value.trim());
+  const save = useMutation({
+    mutationFn: () => api.setTokenUserKeyLimit(user.google_sub, { token_key_limit: Number(value.trim()), reason: reason.trim() }),
+    onSuccess: (res) => {
+      toast.success("Key limit saved", `${owner} may hold ${effectiveKeyLimit(res.token_key_limit).toLocaleString("en-US")} token keys.`);
+      qc.invalidateQueries({ queryKey: QK_USERS });
+      qc.invalidateQueries({ queryKey: tokenUserKey(user.google_sub) });
+      onClose();
+    },
+  });
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setTouched(true);
+    if (valueErr || reasonErr || save.isPending) return;
+    save.mutate();
+  };
+  return (
+    <Modal
+      open
+      onClose={save.isPending ? () => {} : onClose}
+      title="Edit key limit"
+      subtitle={`How many token keys ${owner} may hold. Now ${keyLimitLabel(user.token_keys, user.token_key_limit)}.`}
+    >
+      <form onSubmit={onSubmit} noValidate>
+        <div className="space-y-4 px-5 py-4">
+          <Field
+            label="Token key limit"
+            error={touched || value !== String(user.token_key_limit ?? 0) ? valueErr : null}
+            hint={`0 uses the default of ${KEY_LIMIT_DEFAULT}. Otherwise 1 to ${KEY_LIMIT_MAX.toLocaleString("en-US")}.`}
+            required
+          >
+            <Input type="number" inputMode="numeric" min="0" max={KEY_LIMIT_MAX} step="1" value={value} onChange={(e) => setValue(e.target.value)} className="tabular-nums" autoFocus />
+          </Field>
+          {next != null && (
+            <div className="flex items-center justify-between rounded-xl border border-line bg-subtle px-4 py-3 text-[13px]">
+              <span className="text-fg-muted">After saving</span>
+              <span className="font-semibold tabular-nums text-fg">{keyLimitLabel(user.token_keys, next)}</span>
             </div>
           )}
-        </section>
-
-        <section aria-labelledby="sub-history-orders">
-          <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-            <h3 id="sub-history-orders" className="flex items-center gap-1.5 text-[13px] font-medium text-fg">
-              <Receipt className="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
-              Purchases
-            </h3>
-            {paid.length > 0 && (
-              <p className="text-[12px] text-fg-muted">
-                {count(paid.length)} paid · {exactTokens(boughtTokens)} tokens bought
-              </p>
-            )}
-          </div>
-          {orders.isLoading ? (
-            <LoadingRegion label="Loading purchases">
-              <Skeleton className="h-10 w-full" />
-            </LoadingRegion>
-          ) : orders.isError ? (
-            <ErrorBanner message={`Couldn't load purchases. ${errorText(orders.error)}`} />
-          ) : !orders.data?.orders.length ? (
-            <p className="text-[12.5px] text-fg-muted">No token package orders from this user.</p>
-          ) : (
-            <ul className="max-h-64 divide-y divide-line overflow-y-auto rounded-xl border border-line">
-              {orders.data.orders.map((o) => (
-                <li key={o.order_id} className="flex flex-wrap items-start justify-between gap-2 px-3 py-2.5 text-[13px]">
-                  <div className="min-w-0">
-                    <p className="font-medium text-fg">{o.package_name || "Deleted package"}</p>
-                    <p className="tabular-nums text-[12px] text-fg-muted">
-                      {orderContents(o)} · {idr(o.amount_idr)}
-                    </p>
-                  </div>
-                  <div className="text-right text-[12px] text-fg-muted">
-                    <Badge tone={ORDER_STATUS_TONE[o.status] ?? "neutral"}>{ORDER_STATUS_LABEL[o.status] ?? o.status}</Badge>
-                    <p className="mt-1 tabular-nums">{o.paid_at ? `Paid ${dateID(o.paid_at, true)}` : `Created ${dateID(o.created_at, true)}`}</p>
-                  </div>
-                </li>
-              ))}
-            </ul>
+          {next != null && user.token_keys > effectiveKeyLimit(next) && (
+            <p className="text-[12.5px] text-fg">
+              This is below the {count(user.token_keys)} keys the user already holds. Those keys keep working; new keys are refused until the count drops below the limit.
+            </p>
           )}
-        </section>
-
-        <section aria-labelledby="sub-history-adjustments">
-          <h3 id="sub-history-adjustments" className="mb-2 flex items-center gap-1.5 text-[13px] font-medium text-fg">
-            <History className="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
-            Balance changes by admin
-          </h3>
-          {adjustments.isLoading ? (
-            <LoadingRegion label="Loading balance changes">
-              <Skeleton className="h-10 w-full" />
-            </LoadingRegion>
-          ) : adjustments.isError ? (
-            <ErrorBanner message={`Couldn't load balance changes. ${errorText(adjustments.error)}`} />
-          ) : !adjustments.data?.adjustments.length ? (
-            <p className="text-[12.5px] text-fg-muted">No manual changes. Each one shows here with its reason and the balance before and after.</p>
-          ) : (
-            <ul className="max-h-56 divide-y divide-line overflow-y-auto rounded-xl border border-line">
-              {adjustments.data.adjustments.map((a) => (
-                <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-[13px]">
-                  <div className="min-w-0">
-                    <p className={cn("font-medium tabular-nums", a.delta_tokens < 0 ? "text-bad" : "text-fg")}>
-                      {a.delta_tokens < 0 ? "−" : "+"}
-                      {exactTokens(Math.abs(a.delta_tokens))}
-                    </p>
-                    <p className="break-words text-[12px] text-fg-muted">
-                      {a.family_id ? `${familyNames.get(a.family_id) ?? "Other family"}: ` : ""}
-                      {a.reason}
-                    </p>
-                  </div>
-                  <div className="text-right text-[12px] text-fg-muted">
-                    <p className="tabular-nums">
-                      {exactTokens(a.tokens_left_before)} → {exactTokens(a.tokens_left_after)} left
-                    </p>
-                    <p>{formatDateTime(a.created_at)}</p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
-      <ModalFooter>
-        <Button type="button" variant="ghost" onClick={onClose}>
-          Close
-        </Button>
-        <Button type="button" variant="secondary" onClick={onAdjust} disabled={balances.length === 0}>
-          <SlidersHorizontal aria-hidden="true" />
-          Adjust tokens
-        </Button>
-      </ModalFooter>
+          <Field label="Reason" error={touched ? reasonErr : null} hint="Saved to the audit log." required>
+            <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="reseller with many customers" maxLength={REASON_MAX} autoComplete="off" />
+          </Field>
+          {save.isError && <ErrorBanner message={`Couldn't save the key limit. ${errorText(save.error)}`} />}
+        </div>
+        <ModalFooter>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={save.isPending}>Cancel</Button>
+          <Button type="submit" disabled={save.isPending}>
+            {save.isPending ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Check aria-hidden="true" />}
+            Save limit
+          </Button>
+        </ModalFooter>
+      </form>
     </Modal>
   );
 }
@@ -1588,19 +1774,19 @@ const ADJUST_MODES: { value: AdjustMode; label: string }[] = [
 ];
 
 /**
- * Adds tokens to one family balance of a subscriber, removes them, or sets
+ * Adds tokens to one family balance of a token key, removes them, or sets
  * that balance. Add and Remove send a delta, so usage while the dialog is open
  * does not change what is added. Set sends the balance; the server adds the
  * family's usage at that moment to get the new limit.
  */
-function AdjustTokensModal({ sub, onClose }: { sub: TokenSubscription; onClose: () => void }) {
+function AdjustTokensModal({ tokenKey, owner, sub, onClose }: { tokenKey: TokenKeyView; owner: string; sub: string; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const balances = sub.balances ?? [];
-  const [familyId, setFamilyId] = useState(() => (balances.find((b) => b.active) ?? balances[0])?.family_id ?? "");
-  const bal = balances.find((b) => b.family_id === familyId);
+  const balances = sortFamilies(tokenKey.families);
+  const [familyId, setFamilyId] = useState(() => (balances.find((b) => b.active) ?? balances[0])?.id ?? "");
+  const bal = balances.find((b) => b.id === familyId);
   const current = bal?.tokens_left ?? 0;
-  const used = bal?.used_tokens ?? 0;
+  const used = bal ? Math.max(0, bal.tokens_total - bal.tokens_left) : 0;
   const [mode, setMode] = useState<AdjustMode>("add");
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
@@ -1619,11 +1805,11 @@ function AdjustTokensModal({ sub, onClose }: { sub: TokenSubscription; onClose: 
   else if (after === 0 && used === 0) amountError = "This balance has used no tokens, so 0 left would make it unlimited. Disable the key instead.";
   else if (after > MAX_TOKENS_LEFT) amountError = "That balance is too large.";
   const unchanged = !amountError && mode === "set" && n === current;
-  const reasonError = touched && !reason.trim() ? "Write why the balance changes. It is kept in the subscriber's history." : null;
+  const reasonErr = touched && !reason.trim() ? "Write why the balance changes. It is saved to the audit log." : null;
 
   const save = useMutation({
     mutationFn: () =>
-      api.adjustTokenKey(sub.google_sub, {
+      api.adjustTokenKey(tokenKey.id, {
         ...(mode === "set" ? { tokens_left: n } : { delta_tokens: mode === "add" ? n : -n }),
         family_id: familyId,
         reason: reason.trim(),
@@ -1632,11 +1818,11 @@ function AdjustTokensModal({ sub, onClose }: { sub: TokenSubscription; onClose: 
     onSuccess: (res) => {
       toast.success(
         "Tokens adjusted",
-        `${sub.email || sub.google_sub} now has ${exactTokens(res.adjustment.tokens_left_after)} ${bal ? balanceFamily(bal) : ""} tokens left.`,
+        `${tokenKey.display} now has ${exactTokens(res.adjustment.tokens_left_after)} ${bal?.name ?? ""} tokens left.`,
       );
-      qc.invalidateQueries({ queryKey: QK_SUBSCRIPTIONS });
+      qc.invalidateQueries({ queryKey: tokenUserKey(sub) });
+      qc.invalidateQueries({ queryKey: QK_USERS });
       qc.invalidateQueries({ queryKey: QK_OVERVIEW });
-      qc.invalidateQueries({ queryKey: tokenAdjustmentsKey(sub.google_sub) });
       onClose();
     },
   });
@@ -1655,9 +1841,8 @@ function AdjustTokensModal({ sub, onClose }: { sub: TokenSubscription; onClose: 
     save.mutate();
   };
 
-  const owner = sub.email || sub.google_sub;
   return (
-    <Modal open onClose={save.isPending ? () => {} : onClose} title="Adjust tokens" subtitle={`Add or remove tokens in one family balance of ${owner}. Use this to correct a balance, not to sell a package.`}>
+    <Modal open onClose={save.isPending ? () => {} : onClose} title="Adjust tokens" subtitle={`Add or remove tokens in one family balance of key ${tokenKey.display} (${owner}). Use this to correct a balance, not to sell a package.`}>
       <form onSubmit={onSubmit} noValidate>
         <div className="space-y-4 px-5 py-4">
           <Field
@@ -1667,8 +1852,8 @@ function AdjustTokensModal({ sub, onClose }: { sub: TokenSubscription; onClose: 
           >
             <Select value={familyId} onChange={(e) => edit(() => setFamilyId(e.target.value))} disabled={balances.length < 2}>
               {balances.map((b) => (
-                <option key={b.family_id} value={b.family_id}>
-                  {balanceFamily(b)}: {exactTokens(b.tokens_left)} left{b.active ? "" : ", expired"}
+                <option key={b.id} value={b.id}>
+                  {b.name || "Deleted family"}: {exactTokens(b.tokens_left)} left{b.active ? "" : ", expired"}
                 </option>
               ))}
             </Select>
@@ -1709,7 +1894,7 @@ function AdjustTokensModal({ sub, onClose }: { sub: TokenSubscription; onClose: 
               This family balance has expired. The key cannot spend these tokens, and they are dropped when the next package of this family starts a new period.
             </p>
           )}
-          <Field label="Reason" error={reasonError} required>
+          <Field label="Reason" error={reasonErr} required>
             <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="refund for failed requests" maxLength={500} autoComplete="off" />
           </Field>
           {save.isError && <ErrorBanner message={`Couldn't adjust tokens. ${errorText(save.error)}`} />}

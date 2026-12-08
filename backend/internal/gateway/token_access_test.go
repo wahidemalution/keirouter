@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +37,7 @@ func e2eTokenKey(t *testing.T, h *e2eHarness) (string, string) {
 	require.NoError(t, s.identity.Keys().Create(ctx, issued.Record))
 	tx, err := s.db.SQL().BeginTx(ctx, nil)
 	require.NoError(t, err)
-	require.NoError(t, s.db.TokenSubscriptions().CreateOnTx(ctx, tx, store.TokenSubscription{
+	require.NoError(t, s.db.TokenKeys().CreateOnTx(ctx, tx, store.TokenKey{
 		GoogleSub: "sub-e2e", KeyID: issued.Record.ID, ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now,
 	}))
 	require.NoError(t, tx.Commit())
@@ -62,7 +61,7 @@ func e2eTokenKey(t *testing.T, h *e2eHarness) (string, string) {
 		CreatedAt: now, UpdatedAt: now,
 	}))
 	require.NoError(t, s.db.TokenFamilyBalances().CreateOnTx(ctx, tx, store.TokenFamilyBalance{
-		ID: balID, GoogleSub: "sub-e2e", FamilyID: "fam-e2e", BudgetID: e2eTokenBudgetID(issued.Record.ID),
+		ID: balID, GoogleSub: "sub-e2e", KeyID: issued.Record.ID, FamilyID: "fam-e2e", BudgetID: e2eTokenBudgetID(issued.Record.ID),
 		ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now,
 	}))
 	require.NoError(t, tx.Commit())
@@ -70,7 +69,7 @@ func e2eTokenKey(t *testing.T, h *e2eHarness) (string, string) {
 }
 
 // e2eTokenBudgetID names the family balance budget e2eTokenKey gives its
-// key's owner; token keys without one are refused.
+// key; token keys without one are refused.
 func e2eTokenBudgetID(keyID string) string { return "tokbud-" + keyID }
 
 func (h *e2eHarness) get(t *testing.T, path, auth string) *http.Response {
@@ -300,7 +299,7 @@ func TestAdminPutTokenSettingsRefusesUnlimitedRates(t *testing.T) {
 func TestAdminUpdateKeyRefusesTokenKeyModels(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 
 	rec := adminTokenCall(s, http.MethodPatch, "/keys/"+sub.KeyID, `{"allowed_models":["*"],"disabled":true}`,
@@ -391,8 +390,8 @@ func TestAdminDeletePAYGKeyStopsTokenKey(t *testing.T) {
 	s.adminDeleteKey(del, withChiID(http.MethodDelete, "/keys/"+paygKey, paygKey))
 	require.Equal(t, http.StatusNoContent, del.Code, del.Body.String())
 
+	// The token key is deleted with the PAYG key, and its cached auth with it.
 	rec, called = callAuth(s, plain)
-	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	require.True(t, strings.Contains(rec.Body.String(), "token_package_expired"))
+	require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 	require.False(t, called)
 }

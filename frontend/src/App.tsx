@@ -41,6 +41,8 @@ const PortalModelSettingsRoute = lazy(routeLoaders["/portal-model-settings"]);
 const PortalTokensRoute = lazy(routeLoaders["/portal-token"]);
 const PortalTokenBuyRoute = lazy(routeLoaders["/portal-token-buy"]);
 const PortalTokenUsageRoute = lazy(routeLoaders["/portal-token-usage"]);
+const PortalTokenOrdersRoute = lazy(routeLoaders["/portal-token-orders"]);
+const PortalManagementKeysRoute = lazy(routeLoaders["/portal-management-keys"]);
 const PortalHostingRoute = lazy(routeLoaders["/portal-hosting"]);
 const PortalDocsRoute = lazy(routeLoaders["/portal-docs"]);
 const PortalImagesRoute = lazy(routeLoaders["/portal-images"]);
@@ -104,6 +106,8 @@ export function App() {
             <Route path="token" element={<PortalTokensRoute />} />
             <Route path="token/buy" element={<PortalTokenBuyRoute />} />
             <Route path="token/usage" element={<PortalTokenUsageRoute />} />
+            <Route path="token/orders" element={<PortalTokenOrdersRoute />} />
+            <Route path="token/management-keys" element={<PortalManagementKeysRoute />} />
             <Route path="hosting" element={SHOW_HOSTING ? <PortalHostingRoute /> : <Navigate to=".." replace />} />
             <Route path="docs" element={<PortalDocsRoute />} />
           </Route>

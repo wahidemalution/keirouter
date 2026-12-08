@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -72,4 +73,47 @@ func TestBuildRejectsShortPassphrase(t *testing.T) {
 	_, err := Build(context.Background(), newDB(t), newSealer(t), "short", &bytes.Buffer{})
 	require.Error(t, err)
 	require.False(t, errors.Is(err, ErrWrongPassphrase))
+}
+
+// A token key's sealed plaintext copy is re-sealed under the restoring
+// master key, so the owner can still reveal it after a restore.
+func TestBuildResealsTokenKeyCopies(t *testing.T) {
+	ctx := context.Background()
+	db, sealer := newDB(t), newSealer(t)
+	now := time.Now()
+	for _, id := range []string{"payg-1", "tok-1"} {
+		require.NoError(t, db.APIKeys().Create(ctx, store.APIKey{
+			ID: id, TenantID: store.DefaultTenantID, Name: id, KeyHash: "h-" + id, LookupHash: "l-" + id,
+			Display: id, CreatedAt: now,
+		}))
+	}
+	require.NoError(t, db.PortalUsers().Upsert(ctx, store.PortalUser{
+		GoogleSub: "sub-1", Email: "a@example.com", KeyID: "payg-1", CreatedAt: now, UpdatedAt: now,
+	}))
+	sealed, err := sealer.SealString("sk-token-plain-77")
+	require.NoError(t, err)
+	tx, err := db.SQL().BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, db.TokenKeys().CreateOnTx(ctx, tx, store.TokenKey{
+		KeyID: "tok-1", GoogleSub: "sub-1", Name: "k", SealedKey: sealed,
+		ExpiresAt: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, tx.Commit())
+
+	var buf bytes.Buffer
+	_, err = Build(ctx, db, sealer, "long-enough-pass", &buf)
+	require.NoError(t, err)
+	b, err := store.DecodeBackup(&buf)
+	require.NoError(t, err)
+	other := newSealer(t)
+	require.NoError(t, PrepareRestore(&b, other, "long-enough-pass"))
+	dst := newDB(t)
+	_, err = dst.RestoreBackup(ctx, b)
+	require.NoError(t, err)
+
+	got, err := dst.TokenKeys().Get(ctx, "tok-1")
+	require.NoError(t, err)
+	plain, err := other.OpenString(got.SealedKey)
+	require.NoError(t, err)
+	require.Equal(t, "sk-token-plain-77", plain)
 }

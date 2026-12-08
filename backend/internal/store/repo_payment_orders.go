@@ -20,7 +20,8 @@ const paymentOrderCols = `id, tenant_id, key_id, google_sub, amount_idr, credit_
 	idempotency_key, actor, reason, created_at, updated_at, paid_at, expires_at,
 	product, hosting_instance_id, terms_version, terms_accepted_at,
 	coupon_id, coupon_code, base_amount_idr, bonus_days, token_package_id,
-	token_kind, token_amount, token_days, token_rpm_limit, token_concurrency_limit, token_family_id`
+	token_kind, token_amount, token_days, token_rpm_limit, token_concurrency_limit, token_family_id,
+	source, pay_method, discount_pct, balance_micros, token_key_id, token_key_name, token_new_key`
 
 // Create inserts a payment order.
 func (r *PaymentOrderRepo) Create(ctx context.Context, o PaymentOrder) error {
@@ -37,8 +38,23 @@ func (r *PaymentOrderRepo) insert(ctx context.Context, ex sqlExec, o PaymentOrde
 	if product == "" {
 		product = ProductCredit
 	}
+	source := o.Source
+	if source == "" {
+		source = OrderSourcePortal
+	}
+	payMethod := o.PayMethod
+	if payMethod == "" {
+		payMethod = PayMethodGateway
+	}
+	if source != OrderSourcePortal && source != OrderSourceAPI {
+		return fmt.Errorf("store: payment order source %q is not portal or api", source)
+	}
+	if payMethod != PayMethodGateway && payMethod != PayMethodBalance {
+		return fmt.Errorf("store: payment order pay method %q is not gateway or balance", payMethod)
+	}
 	q := r.db.rebind(`INSERT INTO payment_orders (` + paymentOrderCols + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?, ?)`)
 	_, err := ex.ExecContext(ctx, q,
 		o.ID, o.TenantID, o.KeyID, o.GoogleSub, o.AmountIDR, o.CreditMicros,
 		o.FxRateMicros, string(o.Status), o.Provider, o.ProviderPaymentID,
@@ -46,7 +62,8 @@ func (r *PaymentOrderRepo) insert(ctx context.Context, ex sqlExec, o PaymentOrde
 		formatTime(o.CreatedAt), formatTime(o.UpdatedAt), o.PaidAt, o.ExpiresAt,
 		product, o.HostingInstanceID, o.TermsVersion, o.TermsAcceptedAt,
 		o.CouponID, o.CouponCode, o.BaseAmountIDR, o.BonusDays, o.TokenPackageID,
-		o.TokenKind, o.TokenAmount, o.TokenDays, nullInt64Ptr(o.TokenRPMLimit), nullInt64Ptr(o.TokenConcurrencyLimit), nullString(o.TokenFamilyID))
+		o.TokenKind, o.TokenAmount, o.TokenDays, nullInt64Ptr(o.TokenRPMLimit), nullInt64Ptr(o.TokenConcurrencyLimit), nullString(o.TokenFamilyID),
+		source, payMethod, o.DiscountPct, o.BalanceMicros, o.TokenKeyID, o.TokenKeyName, boolToInt(o.TokenNewKey))
 	if err != nil {
 		return fmt.Errorf("store: create payment order: %w", err)
 	}
@@ -138,6 +155,16 @@ func (r *PaymentOrderRepo) TransitionFromOnTx(ctx context.Context, tx *sql.Tx, i
 	return n == 1, nil
 }
 
+// SetTokenKeyIDOnTx records the token key a token order was applied to,
+// within a transaction. An order that already names a key keeps it.
+func (r *PaymentOrderRepo) SetTokenKeyIDOnTx(ctx context.Context, tx *sql.Tx, id, keyID string) error {
+	q := r.db.rebind(`UPDATE payment_orders SET token_key_id = ?, updated_at = ? WHERE id = ? AND token_key_id = ''`)
+	if _, err := tx.ExecContext(ctx, q, keyID, formatTime(time.Now()), id); err != nil {
+		return fmt.Errorf("store: set payment order token key: %w", err)
+	}
+	return nil
+}
+
 // ExpireHostingCheckouts marks pending hosting orders created before cutoff
 // as expired, so the portal stops offering their payment links. A payment
 // that still arrives later settles them as a late payment. It returns the
@@ -189,6 +216,19 @@ func (r *PaymentOrderRepo) SumCompletedCreditByKey(ctx context.Context, keyID st
 	return sum, nil
 }
 
+// SumBalancePaidByKey sums balance_micros across completed token orders paid
+// from the key's PAYG balance. Each such purchase lowered the key's limit, so
+// a plan re-base must take it off again.
+func (r *PaymentOrderRepo) SumBalancePaidByKey(ctx context.Context, keyID string) (int64, error) {
+	q := r.db.rebind(`SELECT COALESCE(SUM(balance_micros), 0) FROM payment_orders
+		WHERE key_id = ? AND product = ? AND pay_method = ? AND status = ?`)
+	var sum int64
+	if err := r.db.sql.QueryRowContext(ctx, q, keyID, ProductToken, PayMethodBalance, string(PaymentCompleted)).Scan(&sum); err != nil {
+		return 0, fmt.Errorf("store: sum balance-paid token orders: %w", err)
+	}
+	return sum, nil
+}
+
 func (r *PaymentOrderRepo) queryList(ctx context.Context, q string, args ...any) ([]PaymentOrder, error) {
 	rows, err := r.db.sql.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -214,18 +254,21 @@ func scanPaymentOrder(scan func(dest ...any) error) (PaymentOrder, error) {
 		tokenRPM         sql.NullInt64
 		tokenConc        sql.NullInt64
 		tokenFamily      sql.NullString
+		newKey           int64
 	)
 	err := scan(&o.ID, &o.TenantID, &o.KeyID, &o.GoogleSub, &o.AmountIDR, &o.CreditMicros,
 		&o.FxRateMicros, &status, &o.Provider, &o.ProviderPaymentID, &o.PaymentLinkURL,
 		&o.IdempotencyKey, &o.Actor, &o.Reason, &created, &updated, &o.PaidAt, &o.ExpiresAt,
 		&o.Product, &o.HostingInstanceID, &o.TermsVersion, &o.TermsAcceptedAt,
 		&o.CouponID, &o.CouponCode, &o.BaseAmountIDR, &o.BonusDays, &o.TokenPackageID,
-		&o.TokenKind, &o.TokenAmount, &o.TokenDays, &tokenRPM, &tokenConc, &tokenFamily)
+		&o.TokenKind, &o.TokenAmount, &o.TokenDays, &tokenRPM, &tokenConc, &tokenFamily,
+		&o.Source, &o.PayMethod, &o.DiscountPct, &o.BalanceMicros, &o.TokenKeyID, &o.TokenKeyName, &newKey)
 	if err != nil {
 		return PaymentOrder{}, err
 	}
 	o.TokenRPMLimit, o.TokenConcurrencyLimit = int64PtrOf(tokenRPM), int64PtrOf(tokenConc)
 	o.TokenFamilyID = tokenFamily.String
+	o.TokenNewKey = newKey != 0
 	o.Status = PaymentOrderStatus(status)
 	o.CreatedAt = parseTime(created)
 	o.UpdatedAt = parseTime(updated)
@@ -245,20 +288,27 @@ func (r *PaymentOrderRepo) PaidTotalsSince(ctx context.Context, since time.Time)
 // PaidTotalsBetween is PaidTotalsSince limited to orders paid before until.
 // A zero until means no upper bound.
 func (r *PaymentOrderRepo) PaidTotalsBetween(ctx context.Context, since, until time.Time) (PaidOrderTotals, error) {
-	return r.paidTotals(ctx, ProductCredit, since, until)
+	return r.paidTotals(ctx, ProductCredit, "", since, until)
 }
 
-// PaidTokenTotalsBetween is PaidTotalsBetween for token package orders.
+// PaidTokenTotalsBetween is PaidTotalsBetween for token package orders paid
+// through the payment gateway; orders paid from a balance are left out.
 // CreditMicros is always zero for them.
 func (r *PaymentOrderRepo) PaidTokenTotalsBetween(ctx context.Context, since, until time.Time) (PaidOrderTotals, error) {
-	return r.paidTotals(ctx, ProductToken, since, until)
+	return r.paidTotals(ctx, ProductToken, " AND pay_method <> '"+PayMethodBalance+"'", since, until)
 }
 
-func (r *PaymentOrderRepo) paidTotals(ctx context.Context, product string, since, until time.Time) (PaidOrderTotals, error) {
-	where := ""
+// BalanceTokenTotalsBetween totals token package orders paid from a PAYG
+// balance in [since, until). That money came in earlier as credit top-ups,
+// so it is reported apart from token cash.
+func (r *PaymentOrderRepo) BalanceTokenTotalsBetween(ctx context.Context, since, until time.Time) (PaidOrderTotals, error) {
+	return r.paidTotals(ctx, ProductToken, " AND pay_method = '"+PayMethodBalance+"'", since, until)
+}
+
+func (r *PaymentOrderRepo) paidTotals(ctx context.Context, product, where string, since, until time.Time) (PaidOrderTotals, error) {
 	args := []any{product, string(PaymentCompleted), string(PaymentManual), formatTime(since)}
 	if !until.IsZero() {
-		where = " AND COALESCE(NULLIF(paid_at, ''), created_at) < ?"
+		where += " AND COALESCE(NULLIF(paid_at, ''), created_at) < ?"
 		args = append(args, formatTime(until))
 	}
 	q := r.db.rebind(`SELECT COUNT(*), COALESCE(SUM(amount_idr), 0), COALESCE(SUM(credit_micros), 0)
@@ -305,4 +355,49 @@ func (r *PaymentOrderRepo) PaidTotalsByKeySince(ctx context.Context, since time.
 func (r *PaymentOrderRepo) ListTokenOrdersBySub(ctx context.Context, googleSub string) ([]PaymentOrder, error) {
 	q := r.db.rebind(`SELECT ` + paymentOrderCols + ` FROM payment_orders WHERE product = ? AND google_sub = ? ORDER BY created_at DESC, id DESC`)
 	return r.queryList(ctx, q, ProductToken, googleSub)
+}
+
+// PageCursor is a position in a newest-first list: the stored created_at
+// and the id of the last row of the previous page. The zero value starts at
+// the newest row.
+type PageCursor struct {
+	CreatedAt string
+	ID        string
+}
+
+// PageTokenOrdersBySub returns up to limit of a portal user's token package
+// orders, newest first, starting after the position after. next is the
+// position of the last order returned when more follow, else nil.
+func (r *PaymentOrderRepo) PageTokenOrdersBySub(ctx context.Context, googleSub string, after PageCursor, limit int) (orders []PaymentOrder, next *PageCursor, err error) {
+	where := `product = ? AND google_sub = ?`
+	args := []any{ProductToken, googleSub}
+	if after.ID != "" {
+		where += ` AND (created_at < ? OR (created_at = ? AND id < ?))`
+		args = append(args, after.CreatedAt, after.CreatedAt, after.ID)
+	}
+	q := r.db.rebind(`SELECT ` + paymentOrderCols + `, created_at FROM payment_orders WHERE ` + where +
+		` ORDER BY created_at DESC, id DESC LIMIT ?`)
+	rows, err := r.db.sql.QueryContext(ctx, q, append(args, limit+1)...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: page token orders: %w", err)
+	}
+	defer rows.Close()
+	var raw []string
+	for rows.Next() {
+		var createdRaw string
+		o, err := scanPaymentOrder(func(dest ...any) error { return rows.Scan(append(dest, &createdRaw)...) })
+		if err != nil {
+			return nil, nil, err
+		}
+		orders = append(orders, o)
+		raw = append(raw, createdRaw)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(orders) > limit {
+		orders = orders[:limit]
+		next = &PageCursor{CreatedAt: raw[limit-1], ID: orders[limit-1].ID}
+	}
+	return orders, next, nil
 }

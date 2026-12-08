@@ -13,7 +13,7 @@ import (
 func tokenKeyPlaintext(t *testing.T, s *Server, paygKey string) string {
 	t.Helper()
 	require.True(t, payTokenOrder(t, s, paygKey, "tx1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	plain, err := s.vault.Sealer().OpenString(sub.SealedKey)
 	require.NoError(t, err)
@@ -72,7 +72,7 @@ func TestExpiryAppliesDespiteAuthCache(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	setTokenExpiry(t, s, time.Now().Add(-time.Minute))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	s.invalidateTokenSub(sub.KeyID)
 

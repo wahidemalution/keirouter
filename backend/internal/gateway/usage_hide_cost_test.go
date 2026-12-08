@@ -56,7 +56,7 @@ func paidTokenKey(t *testing.T, s *Server, tok string) store.APIKey {
 	require.NoError(t, err)
 	_, err = s.markTokenOrderPaid(ctx, o, store.PaymentCompleted, "webhook", "")
 	require.NoError(t, err)
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, "gsub")
+	sub, err := tokenKeyBySub(ctx, s.db, "gsub")
 	require.NoError(t, err)
 	recordTokens(t, s, "tok-req", sub.KeyID, 4_000_000, 500)
 	key, err := s.identity.Get(ctx, sub.KeyID)

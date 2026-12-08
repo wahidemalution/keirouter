@@ -51,20 +51,22 @@ func (s *Server) financeLoader() *finance.Loader {
 
 func overviewView(o finance.Overview) map[string]any {
 	return map[string]any{
-		"billed_usd":             o.BilledUSD,
-		"revenue_usd":            o.RevenueUSD,
-		"cost_exact_usd":         o.CostExactUSD,
-		"cost_estimated_usd":     o.CostEstimatedUSD,
-		"profit_usd":             o.ProfitUSD,
-		"margin_pct":             o.MarginPct,
-		"requests":               o.Requests,
-		"credit_in_idr":          o.CreditInIDR,
-		"credit_in_usd":          o.CreditInUSD,
-		"paid_orders":            o.PaidOrders,
-		"token_in_idr":           o.TokenInIDR,
-		"token_orders":           o.TokenOrders,
-		"outstanding_credit_usd": o.OutstandingCreditUSD,
-		"in_flight":              o.InFlight,
+		"billed_usd":                o.BilledUSD,
+		"revenue_usd":               o.RevenueUSD,
+		"cost_exact_usd":            o.CostExactUSD,
+		"cost_estimated_usd":        o.CostEstimatedUSD,
+		"profit_usd":                o.ProfitUSD,
+		"margin_pct":                o.MarginPct,
+		"requests":                  o.Requests,
+		"credit_in_idr":             o.CreditInIDR,
+		"credit_in_usd":             o.CreditInUSD,
+		"paid_orders":               o.PaidOrders,
+		"token_in_idr":              o.TokenInIDR,
+		"token_orders":              o.TokenOrders,
+		"token_from_balance_idr":    o.TokenFromBalanceIDR,
+		"token_from_balance_orders": o.TokenFromBalanceOrders,
+		"outstanding_credit_usd":    o.OutstandingCreditUSD,
+		"in_flight":                 o.InFlight,
 	}
 }
 

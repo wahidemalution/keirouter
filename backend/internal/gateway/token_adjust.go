@@ -26,27 +26,22 @@ type adjustTokensRequest struct {
 	Reason         string `json:"reason"`
 	IdempotencyKey string `json:"idempotency_key"`
 	// FamilyID names the family balance to adjust. It may be left out when
-	// the user holds exactly one.
+	// the key holds exactly one.
 	FamilyID string `json:"family_id"`
 }
 
-// adminAdjustTokenKey sets how many tokens a subscriber's token key has left,
-// or adds or removes tokens. The server turns the request into a limit from
-// usage read under the same per-user lock as package fulfilment, so a
-// purchase landing at the same time cannot be lost. Every change is recorded
-// in key_token_adjustments.
+// adminAdjustTokenKey sets how many tokens a token key has left in one
+// family, or adds or removes tokens. The server turns the request into a
+// limit from usage read under the same per-user lock as package
+// fulfilment, so a purchase landing at the same time cannot be lost. Every
+// change is recorded in key_token_adjustments.
 func (s *Server) adminAdjustTokenKey(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	googleSub := chi.URLParam(r, "sub")
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, googleSub)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "token subscription not found")
+	sub, ok := s.adminTokenKeyParam(w, r)
+	if !ok {
 		return
 	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-		return
-	}
+	googleSub := sub.GoogleSub
 
 	var body adjustTokensRequest
 	if !decodeJSON(w, r, &body) {
@@ -101,9 +96,16 @@ func (s *Server) adminAdjustTokenKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
+	if _, err := s.db.TokenKeys().GetOnTx(ctx, tx, sub.KeyID); errors.Is(err, store.ErrNotFound) {
+		writeAPIErr(w, errKeyNotFound)
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	}
 
 	now := time.Now()
-	balances, err := s.db.TokenFamilyBalances().ListBySubOnTx(ctx, tx, googleSub)
+	balances, err := s.db.TokenFamilyBalances().ListByKeyOnTx(ctx, tx, sub.KeyID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
@@ -236,15 +238,31 @@ func tokenAdjustmentView(a store.KeyTokenAdjustment) map[string]any {
 	}
 }
 
-func (s *Server) adminListTokenAdjustments(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, chi.URLParam(r, "sub"))
+// adminTokenKeyParam returns the token key the route's {keyID} names, or
+// writes 404 key_not_found when it names no token key.
+func (s *Server) adminTokenKeyParam(w http.ResponseWriter, r *http.Request) (store.TokenKey, bool) {
+	keyID := chi.URLParam(r, "keyID")
+	if !validClientID(keyID) {
+		writeAPIErr(w, errKeyNotFound)
+		return store.TokenKey{}, false
+	}
+	tk, err := s.db.TokenKeys().Get(r.Context(), keyID)
 	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "token subscription not found")
-		return
+		writeAPIErr(w, errKeyNotFound)
+		return store.TokenKey{}, false
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		writeAPIErr(w, s.internalAPIErr(err))
+		return store.TokenKey{}, false
+	}
+	return tk, true
+}
+
+// adminListTokenAdjustments lists the manual balance changes of a token key.
+func (s *Server) adminListTokenAdjustments(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	sub, ok := s.adminTokenKeyParam(w, r)
+	if !ok {
 		return
 	}
 	list, err := s.db.TokenAdjustments().ListByKey(ctx, sub.KeyID)

@@ -53,7 +53,7 @@ func TestGenericBudgetAPIRefusesTokenFamilyBudgets(t *testing.T) {
 	} {
 		rec := adminTokenCall(s, http.MethodPatch, "/budgets/"+budgetID, body, map[string]string{"id": budgetID}, s.adminUpdateBudget)
 		require.Equal(t, http.StatusConflict, rec.Code, name+": "+rec.Body.String())
-		require.Contains(t, rec.Body.String(), "/token-packages/subscriptions/{sub}/tokens")
+		require.Contains(t, rec.Body.String(), "/token-packages/keys/{keyID}/tokens")
 	}
 	rec := adminTokenCall(s, http.MethodDelete, "/budgets/"+budgetID, "", map[string]string{"id": budgetID}, s.adminDeleteBudget)
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())

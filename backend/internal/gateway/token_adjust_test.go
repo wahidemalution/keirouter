@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,8 +15,14 @@ import (
 	"github.com/mydisha/keirouter/backend/internal/store"
 )
 
+// adjustTokens adjusts the oldest token key of the portal user sub, or an
+// unknown key when sub holds none.
 func adjustTokens(s *Server, sub, body string) (int, map[string]any) {
-	rec := adminTokenCall(s, http.MethodPost, "/x", body, map[string]string{"sub": sub}, s.adminAdjustTokenKey)
+	keyID := "none"
+	if tk, err := s.oldestTokenKey(context.Background(), sub); err == nil {
+		keyID = tk.KeyID
+	}
+	rec := adminTokenCall(s, http.MethodPost, "/x", body, map[string]string{"keyID": keyID}, s.adminAdjustTokenKey)
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out
@@ -24,7 +31,7 @@ func adjustTokens(s *Server, sub, body string) (int, map[string]any) {
 func TestAdminAdjustTokenKey(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "adj1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	recordTokens(t, s, "adj-u1", sub.KeyID, 0, 1000)
 
@@ -53,7 +60,7 @@ func TestAdminAdjustTokenKey(t *testing.T) {
 	require.Equal(t, http.StatusCreated, code, out)
 	require.EqualValues(t, 1000, tokenBudget(t, s, sub.KeyID).LimitTokens)
 
-	rec := adminTokenCall(s, http.MethodGet, "/x", "", map[string]string{"sub": tokenTestSub}, s.adminListTokenAdjustments)
+	rec := adminTokenCall(s, http.MethodGet, "/x", "", map[string]string{"keyID": sub.KeyID}, s.adminListTokenAdjustments)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var list struct {
 		Adjustments []map[string]any `json:"adjustments"`
@@ -65,7 +72,7 @@ func TestAdminAdjustTokenKey(t *testing.T) {
 func TestAdminAdjustTokenKeyRejects(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "adj2", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 
 	for name, body := range map[string]string{
@@ -94,7 +101,7 @@ func TestAdminAdjustTokenKeyRejects(t *testing.T) {
 func TestAdminAdjustTokenKeyThenPurchase(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "adj3", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	code, out := adjustTokens(s, tokenTestSub, `{"tokens_left":10,"reason":"x"}`)
 	require.Equal(t, http.StatusCreated, code, out)
@@ -106,7 +113,7 @@ func TestAdminAdjustTokenKeyThenPurchase(t *testing.T) {
 func TestAdminAdjustTokenKeyDelta(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "adjd1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	recordTokens(t, s, "adjd-u1", sub.KeyID, 0, 1000)
 
@@ -139,9 +146,14 @@ func TestTokenAdminRoutesNeedDashboardSession(t *testing.T) {
 	s.cfg.Security.BindLoopbackOnly = false
 	router := s.routes()
 	for _, c := range []struct{ method, path, body string }{
-		{http.MethodPost, "/api/token-packages/subscriptions/x/tokens", `{"delta_tokens":1000,"reason":"x"}`},
-		{http.MethodGet, "/api/token-packages/subscriptions/x/token-adjustments", ""},
-		{http.MethodGet, "/api/token-packages/subscriptions/x/orders", ""},
+		{http.MethodPost, "/api/token-packages/keys/x/tokens", `{"delta_tokens":1000,"reason":"x"}`},
+		{http.MethodGet, "/api/token-packages/keys/x/token-adjustments", ""},
+		{http.MethodPost, "/api/token-packages/keys/x/toggle", ""},
+		{http.MethodPost, "/api/token-packages/management-keys/x/toggle", ""},
+		{http.MethodGet, "/api/token-packages/users", ""},
+		{http.MethodGet, "/api/token-packages/users/x", ""},
+		{http.MethodPut, "/api/token-packages/users/x/discount", `{"discount_pct":10,"reason":"x"}`},
+		{http.MethodPut, "/api/token-packages/users/x/key-limit", `{"token_key_limit":10,"reason":"x"}`},
 		{http.MethodGet, "/api/token-packages/overview", ""},
 	} {
 		req := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
@@ -152,42 +164,10 @@ func TestTokenAdminRoutesNeedDashboardSession(t *testing.T) {
 	}
 }
 
-func TestAdminTokenSubscriberOrders(t *testing.T) {
-	s, paygKey := newTokenTestServer(t)
-	require.True(t, payTokenOrder(t, s, paygKey, "ho1", "tp-100m"))
-	makeTokenOrder(t, s, paygKey, "ho2", "tp-100m") // still pending
-
-	rec := adminTokenCall(s, http.MethodGet, "/x", "", map[string]string{"sub": tokenTestSub}, s.adminListTokenSubscriberOrders)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var body struct {
-		Orders []struct {
-			OrderID   string `json:"order_id"`
-			Status    string `json:"status"`
-			TokenKind string `json:"token_kind"`
-			Tokens    int64  `json:"tokens"`
-			Days      int    `json:"days"`
-		} `json:"orders"`
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	require.Len(t, body.Orders, 2)
-	byID := map[string]string{}
-	for _, o := range body.Orders {
-		byID[o.OrderID] = o.Status
-		require.Equal(t, "tokens", o.TokenKind)
-		require.EqualValues(t, 100_000_000, o.Tokens)
-		require.Equal(t, 15, o.Days)
-	}
-	require.Equal(t, "completed", byID["ho1"])
-	require.Equal(t, "pending", byID["ho2"])
-
-	rec = adminTokenCall(s, http.MethodGet, "/x", "", map[string]string{"sub": "nobody"}, s.adminListTokenSubscriberOrders)
-	require.Equal(t, http.StatusNotFound, rec.Code)
-}
-
 func TestAdminTokenOverviewUpstreamCost(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "uc1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	now := time.Now().UTC()
 	rec := func(id, key string, upstream int64, status string, at time.Time) {
