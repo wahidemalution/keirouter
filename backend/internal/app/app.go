@@ -419,8 +419,6 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, version str
 		cfg.ProviderHealth.LatencyThresholds, cfg.ProviderHealth.ProbeTimeout)
 	probeRunner.SetCredentialPreparer(disp)
 
-	// The market cache also carries the live surplus-fast provider tracker,
-	// which the pipeline feeds and the gateway reads when resolving chains.
 	marketCache := market.NewSnapshotCache()
 
 	// One tracker shared by the pipeline (writer) and the gateway (reader).
@@ -442,7 +440,6 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, version str
 		TimeoutReader:      timeoutNotifier,
 		Telemetry:          healthSvc,
 		Inflight:           inflightTracker,
-		FastHealth:         marketCache.FastHealth(),
 		SlugSkips:          marketCache.Skips(),
 	})
 

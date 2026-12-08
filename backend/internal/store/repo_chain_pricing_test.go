@@ -109,7 +109,7 @@ func TestChainRepoPersistsStepStaticPrice(t *testing.T) {
 		ID: "c-static", TenantID: DefaultTenantID, Name: "static", Strategy: "priority",
 		CreatedAt: now, UpdatedAt: now,
 		Steps: []ChainStep{
-			{ID: "s0", ChainID: "c-static", Position: 0, Provider: "openai", Model: "glm-5", MarketSlug: "surplus-fast:glm-5", CreatedAt: now},
+			{ID: "s0", ChainID: "c-static", Position: 0, Provider: "openai", Model: "glm-5", MarketSlug: "surplus-untrusted:glm-5", CreatedAt: now},
 			{ID: "s1", ChainID: "c-static", Position: 1, Provider: "openai", Model: "glm-5", CreatedAt: now,
 				StaticInputPerM: 0.5, StaticOutputPerM: 2, StaticCacheReadPerM: f(0.04), MarkupPercent: f(0)},
 		},
@@ -157,7 +157,7 @@ func TestChainRepoPersistsStepDiscount(t *testing.T) {
 		Steps: []ChainStep{
 			{ID: "s0", ChainID: "c-disc", Position: 0, Provider: "openai", Model: "glm-5", CreatedAt: now,
 				StaticInputPerM: 1, StaticOutputPerM: 4, DiscountPercent: f(90), CostMultiplier: f(0.01)},
-			{ID: "s1", ChainID: "c-disc", Position: 1, Provider: "openai", Model: "glm-5", MarketSlug: "surplus-fast:glm-5", CreatedAt: now},
+			{ID: "s1", ChainID: "c-disc", Position: 1, Provider: "openai", Model: "glm-5", MarketSlug: "surplus-untrusted:glm-5", CreatedAt: now},
 		},
 	}
 	require.NoError(t, db.Chains().Create(ctx, c))

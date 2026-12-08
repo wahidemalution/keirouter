@@ -54,7 +54,4 @@ func TestTrustedQuoteGolden(t *testing.T) {
 	if want := []string{"alpha", "beta", "iota", "theta"}; !reflect.DeepEqual(q.Providers, want) {
 		t.Fatalf("providers = %v, want %v", q.Providers, want)
 	}
-	if len(q.ProviderOrder) != 0 {
-		t.Fatalf("provider order = %v, want empty", q.ProviderOrder)
-	}
 }

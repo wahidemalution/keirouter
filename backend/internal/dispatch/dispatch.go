@@ -151,13 +151,6 @@ type Target struct {
 	// sent upstream as the body field `provider`, so a surplus-trusted step is
 	// served by trusted sellers only. A string keeps Target comparable.
 	UpstreamProviders string
-	// UpstreamProviderOrder, when set, is a comma-separated preferred attempt
-	// order sent upstream as `provider_order` (surplus-fast: fastest first).
-	UpstreamProviderOrder string
-	// FirstOutputTimeout, when > 0, caps how long a streaming attempt may go
-	// without model output before the chain moves to the next step. It
-	// replaces the global stall timeout during admission only.
-	FirstOutputTimeout time.Duration
 
 	// StaticPrice marks a step billed at its own fixed price: the gateway has
 	// stamped the Market* (billable) and Upstream* (cost) rates from the
@@ -373,7 +366,8 @@ type PlanOptions struct {
 	// round-robin advances. Zero defaults to DefaultStickyLimit.
 	StickyLimit int
 	// FixedOrder marks a target order that carries meaning (cheapest-first,
-	// fastest-first), so a global round-robin default must not rotate it.
+	// fastest-first by measured latency), so a global round-robin default
+	// must not rotate it.
 	FixedOrder bool
 	// PinnedTail is the number of trailing targets excluded from rotation,
 	// e.g. a chain's explicit last-resort fallback model, which must stay last.
@@ -411,7 +405,7 @@ type PlanOptions struct {
 
 // AttemptKey uniquely identifies one routed provider/model/account candidate.
 // MarketSlug is part of it because two chain steps on the same model can route
-// differently upstream (surplus-fast then surplus-trusted): the second must
+// differently upstream (surplus-untrusted then surplus-trusted): the second must
 // still be tried after the first fails.
 type AttemptKey struct {
 	Provider   string

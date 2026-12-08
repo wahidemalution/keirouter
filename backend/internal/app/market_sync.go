@@ -38,7 +38,7 @@ func (a *App) fetchMergedModels(ctx context.Context) ([]market.Model, error) {
 	var (
 		wg                 sync.WaitGroup
 		inferhub, surplus  []market.Model
-		trusted, fast      []market.Model
+		trusted            []market.Model
 		inferErr, surplErr error
 	)
 	wg.Add(3)
@@ -54,9 +54,8 @@ func (a *App) fetchMergedModels(ctx context.Context) ([]market.Model, error) {
 		defer wg.Done()
 		trustedBound := a.boundTrustedSurplusModels(ctx, market.SurplusTrustedPrefix)
 		untrustedBound := a.boundTrustedSurplusModels(ctx, market.SurplusUntrustedPrefix)
-		fastBound := a.boundTrustedSurplusModels(ctx, market.SurplusFastPrefix)
-		names := make([]string, 0, len(trustedBound)+len(untrustedBound)+len(fastBound))
-		for _, bound := range [][]trustedBinding{trustedBound, untrustedBound, fastBound} {
+		names := make([]string, 0, len(trustedBound)+len(untrustedBound))
+		for _, bound := range [][]trustedBinding{trustedBound, untrustedBound} {
 			for _, b := range bound {
 				names = append(names, b.name)
 			}
@@ -64,18 +63,16 @@ func (a *App) fetchMergedModels(ctx context.Context) ([]market.Model, error) {
 		books := a.fetchSurplusBooks(ctx, names)
 		trusted = a.fetchSurplusTrusted(ctx, trustedBound, books, false)
 		trusted = append(trusted, a.fetchSurplusTrusted(ctx, untrustedBound, books, true)...)
-		fast = a.fetchSurplusFast(ctx, fastBound, books)
 	}()
 	wg.Wait()
 
 	if surplErr != nil {
 		a.log.Debug("surplus fetch failed", "err", surplErr)
 	}
-	out := make([]market.Model, 0, len(inferhub)+len(surplus)+len(trusted)+len(fast))
+	out := make([]market.Model, 0, len(inferhub)+len(surplus)+len(trusted))
 	out = append(out, inferhub...)
 	out = append(out, surplus...)
 	out = append(out, trusted...)
-	out = append(out, fast...)
 	if len(out) == 0 {
 		if inferErr != nil {
 			return nil, inferErr
@@ -85,9 +82,8 @@ func (a *App) fetchMergedModels(ctx context.Context) ([]market.Model, error) {
 	return out, nil
 }
 
-// trustedBinding is one surplus-trusted, surplus-untrusted or surplus-fast
-// model referenced by
-// the chains, with the /min{N} floor of the provider base URL serving it.
+// trustedBinding is one surplus-trusted or surplus-untrusted model referenced
+// by the chains, with the /min{N} floor of the provider base URL serving it.
 // provider is the pinned Surplus provider of a surplus-trusted@ step, "" for
 // the plain forms.
 type trustedBinding struct {
@@ -113,11 +109,49 @@ func (a *App) boundTrustedSurplusModels(ctx context.Context, prefix string) []tr
 	} else {
 		a.log.Debug("surplus trusted: list custom providers failed", "err", err)
 	}
+	if prefix == market.SurplusTrustedPrefix {
+		a.warnRetiredSurplusSlugs(chains)
+	}
 	var out []trustedBinding
 	for _, b := range market.BindTrustedSurplus(chainRoutes(chains), prefix, floors) {
 		out = append(out, trustedBinding{name: b.Name, provider: b.Provider, kind: b.Kind, floorPct: b.FloorPct})
 	}
 	return out
+}
+
+// retiredSlugWarn limits the retired-slug warning to once per process.
+var retiredSlugWarn sync.Once
+
+// warnRetiredSurplusSlugs logs, once per process, the chains that still carry
+// a removed surplus-fast slug. Routing drops those steps, so the warning tells
+// the admin why a chain may answer sold out.
+func (a *App) warnRetiredSurplusSlugs(chains []store.Chain) {
+	var names []string
+	for _, c := range chains {
+		if chainUsesRetiredSlug(c) {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	retiredSlugWarn.Do(func() {
+		a.log.Warn("chains still use the removed surplus-fast slug; those steps are skipped, switch them to surplus-trusted or surplus-untrusted", "chains", names)
+	})
+}
+
+func chainUsesRetiredSlug(c store.Chain) bool {
+	for _, slug := range c.MarketSlugs {
+		if market.IsRetiredSurplusSlug(slug) {
+			return true
+		}
+	}
+	for _, st := range c.Steps {
+		if market.IsRetiredSurplusSlug(st.MarketSlug) {
+			return true
+		}
+	}
+	return false
 }
 
 // chainRoutes keeps only the chain fields Surplus binding reads. Its twin is
@@ -241,56 +275,6 @@ func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, b
 			models = append(models, q.PinnedModel(b.kind, b.provider, b.name))
 		default:
 			models = append(models, q.Model(b.name))
-		}
-	}
-	return models
-}
-
-// fetchSurplusFast quotes every bound surplus-fast model: available and
-// healthy offers of any trust within the configured price tolerance, with
-// providers ranked by published TTFT. Performance is fetched per model (a
-// failed fetch ranks by price); the book comes from books. As with trusted
-// quotes, a missing or empty book drops the slug so routing never uses stale
-// offers.
-func (a *App) fetchSurplusFast(ctx context.Context, bound []trustedBinding, books map[string][]byte) []market.Model {
-	if len(bound) == 0 {
-		return nil
-	}
-	settings := market.LoadSettings(ctx, a.db.Settings().Get)
-	tolerance, depth, blocked := settings.SurplusFastTolerancePct, settings.SurplusFallbackDepth, settings.SurplusBlockedProviders
-	out := make([]market.Model, len(bound))
-	ok := make([]bool, len(bound))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, market.SurplusBookFetchConcurrency)
-	for i, b := range bound {
-		book, found := books[b.name]
-		if !found {
-			continue
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			perf, err := market.FetchSurplusPerformance(ctx, a.surplusURL, b.name)
-			if err != nil {
-				perf = nil
-			}
-			q, err := market.ParseSurplusFastBook(bytes.NewReader(book), perf, tolerance, depth, b.floorPct, blocked)
-			if err != nil || !q.Found {
-				if err != nil {
-					a.log.Debug("surplus fast book parse failed", "model", b.name, "err", err)
-				}
-				return
-			}
-			out[i], ok[i] = q.FastModel(b.name), true
-		}()
-	}
-	wg.Wait()
-	models := out[:0]
-	for i := range out {
-		if ok[i] {
-			models = append(models, out[i])
 		}
 	}
 	return models

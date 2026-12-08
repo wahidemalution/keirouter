@@ -104,7 +104,7 @@ func TestUntrustedSlugIsUpstreamCost(t *testing.T) {
 	// Regression: the other families keep their meaning.
 	for slug, want := range map[string]bool{
 		"surplus-trusted:m": true, "surplus-trusted@x:m": true, "surplus-any@x:m": true,
-		"surplus-fast:m": true, "surplus:m": false,
+		"surplus-fast:m": false, "surplus:m": false,
 	} {
 		if IsUpstreamCostSlug(slug) != want {
 			t.Errorf("IsUpstreamCostSlug(%q) != %v", slug, want)
@@ -175,7 +175,7 @@ func TestValidateChainSlugsRejectsTwoCostFamiliesForOneModel(t *testing.T) {
 		t.Fatalf("err = %v, want both slugs named", err)
 	}
 	if err := ValidateChainSlugs([]string{"surplus-fast:glm", "surplus-trusted:glm"}); err == nil {
-		t.Fatal("fast and trusted for one model accepted")
+		t.Fatal("removed surplus-fast slug accepted at chain level")
 	}
 	for _, ok := range [][]string{
 		{"surplus-trusted:glm", "surplus-untrusted:kimi", "surplus:glm", "cbcn/glm"},

@@ -108,22 +108,14 @@ func TestOpenAIRequestSendsProviderAllowListOnlyWhenSet(t *testing.T) {
 	}
 }
 
-func TestOpenAIRequestSendsProviderOrderOnlyWhenSet(t *testing.T) {
-	base := core.ChatRequest{Model: "m", Messages: []core.Message{{Role: core.RoleUser, Content: []core.ContentPart{{Type: core.PartText, Text: "hi"}}}}}
-	plain, err := renderOAIRequest(&base, reasoningNone)
+func TestOpenAIRequestNeverSendsProviderOrder(t *testing.T) {
+	req := core.ChatRequest{Model: "m", Messages: []core.Message{{Role: core.RoleUser, Content: []core.ContentPart{{Type: core.PartText, Text: "hi"}}}}}
+	req.UpstreamProviders = []string{"bedrock", "google"}
+	body, err := renderOAIRequest(&req, reasoningNone)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(plain), `"provider_order"`) {
-		t.Fatalf("a request without an order must not send provider_order: %s", plain)
-	}
-	fast := base
-	fast.UpstreamProviderOrder = []string{"google", "bedrock"}
-	body, err := renderOAIRequest(&fast, reasoningNone)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(body), `"provider_order":["google","bedrock"]`) {
-		t.Fatalf("fast request must carry the order: %s", body)
+	if strings.Contains(string(body), `"provider_order"`) {
+		t.Fatalf("provider_order belonged to the removed surplus-fast family: %s", body)
 	}
 }

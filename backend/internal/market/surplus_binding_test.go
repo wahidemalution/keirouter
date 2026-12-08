@@ -72,10 +72,6 @@ func TestBindTrustedSurplusProviderSlugs(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("bindings after mixed-case step = %+v, want %+v", got, want)
 	}
-	// surplus-fast has no per-provider form, so these steps bind no fast model.
-	if fast := BindTrustedSurplus(chains, SurplusFastPrefix, floors); len(fast) != 0 {
-		t.Fatalf("fast bindings = %+v, want none", fast)
-	}
 }
 
 func TestBindBothKindsSameProvider(t *testing.T) {

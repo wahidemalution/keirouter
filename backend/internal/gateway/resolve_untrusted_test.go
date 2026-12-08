@@ -66,7 +66,6 @@ func TestResolveSurplusUntrustedStepCarriesUntrustedAllowList(t *testing.T) {
 	require.InDelta(t, 2.08, s.UpstreamRateOut, 1e-9)
 	require.InDelta(t, 0.52*1.1, s.MarketRateIn, 1e-9)
 	require.Zero(t, s.MinChargeMicro, "no inferhub minimum charge on a Surplus step")
-	require.Zero(t, s.FirstOutputTimeout)
 }
 
 func TestStampSurplusUntrustedAdoptsChainSlugByModel(t *testing.T) {

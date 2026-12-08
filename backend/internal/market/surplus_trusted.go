@@ -71,10 +71,7 @@ type TrustedQuote struct {
 	// offers. It is sent upstream as the body field `provider`, so Surplus
 	// cannot route the request outside the offers the quote was built from.
 	Providers []string
-	// ProviderOrder, when set, is the preferred attempt order sent upstream
-	// as `provider_order` (surplus-fast: fastest first).
-	ProviderOrder []string
-	Eligible      int
+	Eligible  int
 	// BestDiscountPct is the deepest discount below list of any eligible
 	// offer, each taken on its better-discounted rate and floored to whole
 	// percent (0..100). Offers without a list price count for nothing; zero
@@ -113,11 +110,6 @@ func (q TrustedQuote) PinnedModel(kind PinKind, provider, name string) Model {
 	return q.model(PinnedSlug(kind, strings.ToLower(provider), name))
 }
 
-// FastModel converts the quote into a snapshot model keyed surplus-fast:<name>.
-func (q TrustedQuote) FastModel(name string) Model {
-	return q.model(SurplusFastPrefix + name)
-}
-
 func (q TrustedQuote) model(slug string) Model {
 	return Model{
 		Slug:            slug,
@@ -127,7 +119,6 @@ func (q TrustedQuote) model(slug string) Model {
 		FailoverOut:     q.CapOut,
 		MinDiscountPct:  q.MinDiscountPct,
 		Providers:       q.Providers,
-		ProviderOrder:   q.ProviderOrder,
 		BestDiscountPct: q.BestDiscountPct,
 		Offers:          q.Offers,
 	}

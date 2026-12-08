@@ -11,7 +11,6 @@ type SnapshotCache struct {
 	mu      sync.RWMutex
 	bySlug  map[string]Model
 	fetched time.Time
-	fast    *FastHealth
 	skips   *SlugSkips
 	// labels maps a Surplus provider id to its display label.
 	labels map[string]string
@@ -23,15 +22,7 @@ type SnapshotCache struct {
 }
 
 func NewSnapshotCache() *SnapshotCache {
-	return &SnapshotCache{bySlug: map[string]Model{}, fast: NewFastHealth(), skips: &SlugSkips{}}
-}
-
-// FastHealth returns the live surplus-fast provider tracker, or nil.
-func (c *SnapshotCache) FastHealth() *FastHealth {
-	if c == nil {
-		return nil
-	}
-	return c.fast
+	return &SnapshotCache{bySlug: map[string]Model{}, skips: &SlugSkips{}}
 }
 
 // Skips returns the out-of-stock slug list, or nil. Replace clears it.
@@ -132,14 +123,11 @@ func (c *SnapshotCache) UntrustedStale() bool {
 const (
 	// MaxSurplusBooksPerSync bounds the distinct order books one sync fetches.
 	MaxSurplusBooksPerSync = 50
-	// SurplusBookFetchConcurrency is how many order books, surplus-fast speed
-	// lookups or safety-margin books a sync fetches at once.
+	// SurplusBookFetchConcurrency is how many order books or safety-margin
+	// books a sync fetches at once.
 	SurplusBookFetchConcurrency = 8
-	// SurplusPerformanceTimeout is the client timeout of one speed lookup.
-	SurplusPerformanceTimeout = 15 * time.Second
 	// syncWaves is how many rounds of fetches each phase takes at most: the
-	// books, the speed lookups (fast bindings are deduplicated per model, so
-	// one per book) and the safety-margin books (also capped at
+	// books and the safety-margin books (also capped at
 	// MaxSurplusBooksPerSync).
 	syncWaves = (MaxSurplusBooksPerSync + SurplusBookFetchConcurrency - 1) / SurplusBookFetchConcurrency
 	// syncSlack covers the database reads and parsing around the fetches.
@@ -147,11 +135,11 @@ const (
 	// SyncDeadline bounds every network fetch of one market sync, from its
 	// first fetch through the safety-margin enrichment (local chain-price
 	// writes after it are not cut). It is at least the worst successful sync:
-	// every wave of books, then of speed lookups, then of safety-margin books
+	// every wave of books, then of safety-margin books
 	// hitting its timeout (the feeds run alongside, under 15 s). A sync whose
 	// fetch phase overruns it fails and the previous snapshot stays until it
 	// goes stale; a chain whose margin it cut keeps its stored price.
-	SyncDeadline = 2*syncWaves*detailFetchTimeout + syncWaves*SurplusPerformanceTimeout + syncSlack
+	SyncDeadline = 2*syncWaves*detailFetchTimeout + syncSlack
 	// staleIntervalFloor keeps a short refresh interval from shrinking the
 	// threshold below the scheduler's own jitter.
 	staleIntervalFloor = 30 * time.Second

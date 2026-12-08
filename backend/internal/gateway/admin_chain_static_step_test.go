@@ -10,7 +10,7 @@ import (
 func TestAdminChainStaticStepRoundTrip(t *testing.T) {
 	s := newChainPricingTestServer(t)
 	code, out, body := postChain(t, s, `{"name":"mixed","steps":[
-		{"provider":"openai","model":"gpt-4o","market_slug":"surplus-fast:gpt-4o"},
+		{"provider":"openai","model":"gpt-4o","market_slug":"surplus-trusted:gpt-4o"},
 		{"provider":"openai","model":"gpt-4o","static_input_per_m":0.5,"static_output_per_m":2,"markup_percent":25}]}`)
 	require.Equal(t, http.StatusCreated, code, body)
 
@@ -35,7 +35,7 @@ func TestAdminChainStaticStepRoundTrip(t *testing.T) {
 
 func TestAdminChainStaticStepRejects(t *testing.T) {
 	cases := []struct{ name, step, want string }{
-		{"slug and static", `"market_slug":"surplus-fast:gpt-4o","static_input_per_m":1,"static_output_per_m":2`, "market slug or a static price, not both"},
+		{"slug and static", `"market_slug":"surplus-trusted:gpt-4o","static_input_per_m":1,"static_output_per_m":2`, "market slug or a static price, not both"},
 		{"input only", `"static_input_per_m":1`, "static input and output price must be greater than 0"},
 		{"negative", `"static_input_per_m":-1,"static_output_per_m":2`, "rates must be finite and non-negative"},
 		{"markup without price", `"markup_percent":25`, "only apply to a static-price step"},

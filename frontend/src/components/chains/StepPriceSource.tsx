@@ -111,7 +111,7 @@ export function StepPriceSource({
 
       {step.priceSource === "market" ? (
         <div>
-          <Field label="Market slug" hint={<>Market slug for this step (optional): an inferhub slug, surplus:, surplus-trusted:, surplus-untrusted: or surplus-fast:. Per provider: <span className="font-mono text-fg">surplus-trusted@&lt;provider&gt;:&lt;model&gt;</span>, for example <span className="font-mono text-fg">surplus-trusted@openrouter:deepseek-v4.1-flash</span>. For a provider's untrusted offers too, use <span className="font-mono text-fg">surplus-any@&lt;provider&gt;:&lt;model&gt;</span>.</>}>
+          <Field label="Market slug" hint={<>Market slug for this step (optional): an inferhub slug, surplus:, surplus-trusted: or surplus-untrusted:. Per provider: <span className="font-mono text-fg">surplus-trusted@&lt;provider&gt;:&lt;model&gt;</span>, for example <span className="font-mono text-fg">surplus-trusted@openrouter:deepseek-v4.1-flash</span>. For a provider's untrusted offers too, use <span className="font-mono text-fg">surplus-any@&lt;provider&gt;:&lt;model&gt;</span>.</>}>
             <Input value={step.marketSlug} onChange={(event) => onChange({ marketSlug: event.target.value })} placeholder="e.g. cbcn/deepseek-v4.1-flash" className="font-mono" />
           </Field>
           {suggestedSlug && step.marketSlug.trim() !== suggestedSlug && !isAnyFormOf(step.marketSlug, suggestedSlug) && (

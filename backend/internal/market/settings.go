@@ -24,13 +24,9 @@ type Settings struct {
 	// X-Min-Discount). Zero disables the ceiling: Surplus may then fail over to
 	// any offer on the slug's allow-list.
 	SurplusFallbackDepth int `json:"surplus_fallback_depth"`
-	// SurplusFastTolerancePct is how far above the cheapest available offer a
-	// surplus-fast offer may ask and still be routed to (0 = cheapest only).
-	SurplusFastTolerancePct float64 `json:"surplus_fast_tolerance_pct"`
 	// SurplusBlockedProviders are Surplus provider ids (order-book
-	// provider_id) left out of surplus-trusted, surplus-untrusted and
-	// surplus-fast quotes. Block
-	// them on the Surplus account too: this only keeps them out of the shown
+	// provider_id) left out of surplus-trusted and surplus-untrusted
+	// quotes. Block them on the Surplus account too: this only keeps them out of the shown
 	// price, the allow-list and the ceiling.
 	SurplusBlockedProviders []string `json:"surplus_blocked_providers"`
 	LastFetchedAt           string   `json:"last_fetched_at"`
@@ -39,7 +35,7 @@ type Settings struct {
 }
 
 func DefaultSettings() Settings {
-	return Settings{AutoRefresh: false, RefreshIntervalSeconds: 30, MarkupPercent: 10, SafetyMarginEnabled: false, SafetyMarginPercent: 10, SurplusFallbackDepth: DefaultSurplusFallbackDepth, SurplusFastTolerancePct: DefaultSurplusFastTolerancePct, SurplusBlockedProviders: []string{}}
+	return Settings{AutoRefresh: false, RefreshIntervalSeconds: 30, MarkupPercent: 10, SafetyMarginEnabled: false, SafetyMarginPercent: 10, SurplusFallbackDepth: DefaultSurplusFallbackDepth, SurplusBlockedProviders: []string{}}
 }
 
 func LoadSettings(ctx context.Context, get func(context.Context, string) (string, error)) Settings {
@@ -60,9 +56,6 @@ func LoadSettings(ctx context.Context, get func(context.Context, string) (string
 	}
 	if s.SurplusFallbackDepth < 0 {
 		s.SurplusFallbackDepth = def.SurplusFallbackDepth
-	}
-	if s.SurplusFastTolerancePct < 0 || math.IsNaN(s.SurplusFastTolerancePct) || math.IsInf(s.SurplusFastTolerancePct, 0) {
-		s.SurplusFastTolerancePct = def.SurplusFastTolerancePct
 	}
 	if s.SafetyMarginPercent < 0 {
 		s.SafetyMarginPercent = def.SafetyMarginPercent

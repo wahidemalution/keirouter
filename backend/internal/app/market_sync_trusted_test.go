@@ -288,8 +288,9 @@ func TestMarketSyncFetchesEachBookOnce(t *testing.T) {
 			t.Fatalf("%s best input = %v, want %v", slug, m.MinAskIn, wantIn)
 		}
 	}
-	if _, ok := bySlug["surplus-fast:m"]; !ok {
-		t.Fatal("snapshot missing surplus-fast:m")
+	// surplus-fast was removed: a step still carrying the slug is not quoted.
+	if _, ok := bySlug["surplus-fast:m"]; ok {
+		t.Fatal("snapshot quotes the removed surplus-fast:m")
 	}
 	trusted := 0
 	for slug := range bySlug {

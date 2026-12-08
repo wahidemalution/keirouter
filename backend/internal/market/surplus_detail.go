@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -157,6 +158,16 @@ func FetchSurplusDetailUntrusted(ctx context.Context, marketsURL, model string, 
 func FetchSurplusBookRaw(ctx context.Context, marketsURL, model string) ([]byte, error) {
 	data, _, err := getCapped(ctx, SurplusBookURL(marketsURL, model), false)
 	return data, err
+}
+
+// SurplusPerformanceURL returns the performance URL for model, next to the
+// markets feed (…/api/markets → …/api/analytics/performance/<model>).
+func SurplusPerformanceURL(marketsURL, model string) string {
+	if marketsURL == "" {
+		marketsURL = SurplusAPIURL
+	}
+	base := strings.TrimSuffix(strings.TrimSuffix(marketsURL, "/"), "/markets")
+	return base + "/analytics/performance/" + url.PathEscape(model)
 }
 
 // FetchSurplusPerformanceRoutes downloads one model's per-route performance.

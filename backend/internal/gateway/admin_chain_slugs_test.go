@@ -66,7 +66,15 @@ func TestAdminChainRejectsProviderSlugForms(t *testing.T) {
 
 	rec := post("bad-step", "surplus-fast@openrouter:m", "[]")
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), "surplus-fast has no per-provider form")
+	require.Contains(t, rec.Body.String(), "surplus-fast was removed")
+
+	// The removed surplus-fast:<model> form is refused on a step and at chain level.
+	rec = post("fast-step", "surplus-fast:m", "[]")
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "surplus-fast was removed")
+	rec = post("fast-chain", "", `["surplus-fast:m"]`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "surplus-fast was removed")
 
 	rec = post("bad-chain", "", `["surplus-trusted@openrouter:m"]`)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())

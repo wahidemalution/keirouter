@@ -200,14 +200,12 @@ type stepQuote struct {
 
 // stepCustomerQuote prices one chain step the way routing bills it: the same
 // pricing passes as chainResultWith run on the step alone, so a step routing
-// would drop (no live quote, slug out of stock) is reported unavailable. The
-// FastHealth is only peeked at, never advanced: a page load must not shift
-// the recovery-trial cadence live routing relies on.
+// would drop (no live quote, slug out of stock) is reported unavailable.
 func (s *Server) stepCustomerQuote(c store.Chain, t dispatch.Target, markup float64) stepQuote {
 	steps := []dispatch.Target{t}
 	steps = priceMarketSteps(steps, s.marketCache, markup)
 	steps = priceStaticSteps(steps, markup)
-	steps = stampSurplusTrustedWith(steps, c.MarketSlugs, s.marketCache, markup, peekFastProviders)
+	steps = stampSurplusTrusted(steps, c.MarketSlugs, s.marketCache, markup)
 	steps = dropUnpricedChainSteps(steps, c, s.marketCache, s.catalogPriced)
 	if len(steps) == 0 {
 		return stepQuote{}
