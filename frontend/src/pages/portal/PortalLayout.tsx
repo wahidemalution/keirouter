@@ -7,7 +7,7 @@ import {
 import {
   fetchPortalStatus, fetchPortalTopups, getPortalTokenStatus, PORTAL_DEV_EMAIL, portalLogout,
 } from "../../lib/api";
-import { formatCostUSD, formatTokens } from "../../lib/format";
+import { formatCostUSD } from "../../lib/format";
 import { takePortalReturn } from "../../lib/portalReturn";
 import { useBranding } from "../../contexts/BrandingContext";
 import { useTheme, type Theme } from "../../components/ThemeProvider";
@@ -49,9 +49,11 @@ const NAV_GROUPS: NavGroup[] = [
     heading: "Token Package",
     product: true,
     items: [
-      { to: portal("/token"), label: "Overview", end: true },
-      { to: portal("/token/usage"), label: "Usage" },
+      { to: portal("/token"), label: "Token keys", end: true },
       { to: portal("/token/buy"), label: "Buy Package" },
+      { to: portal("/token/orders"), label: "Orders" },
+      { to: portal("/token/usage"), label: "Usage" },
+      { to: portal("/token/management-keys"), label: "Management keys" },
     ],
   },
   {
@@ -81,9 +83,11 @@ const TITLES: Record<string, string> = {
   "/portal/models": "Models",
   "/portal/models/settings": "Model Settings",
   "/portal/topup": "Topup",
-  "/portal/token": "Overview",
+  "/portal/token": "Token keys",
   "/portal/token/buy": "Buy Package",
+  "/portal/token/orders": "Orders",
   "/portal/token/usage": "Usage",
+  "/portal/token/management-keys": "Management keys",
   "/portal/hosting": "Hosting 9router",
   "/portal/docs": "Docs",
 };
@@ -203,7 +207,7 @@ function BalanceRow({ to, label, amount, problem, onNavigate }: {
  * the Dashboard, Topup and Token Package pages, so opening one of them or a
  * payment updates it too. It does not poll: the token status is costly to
  * compute. A key with no USD limit has no PAYG row, and a user without an
- * active package has no token row.
+ * token key has no token row.
  */
 function Balances({ hasKey, onNavigate }: { hasKey: boolean; onNavigate?: () => void }) {
   const options = { retry: false, enabled: hasKey };
@@ -213,10 +217,10 @@ function Balances({ hasKey, onNavigate }: { hasKey: boolean; onNavigate?: () => 
   const balance = payg.data?.balance;
   const showPayg = hasKey && (payg.data ? !!balance && balance.limit_usd > 0 : true);
   const left = balance?.usd_remaining ?? 0;
-  const pack = token.data?.active ? token.data : null;
-  // Families never share tokens; the menu shows what the running ones hold together.
-  const tokensLeft = (pack?.families ?? []).reduce((n, f) => n + (f.active ? f.tokens_remaining : 0), 0);
-  if (!showPayg && !pack) return null;
+  const tokenKeys = token.data?.token_keys ?? 0;
+  const activeKeys = token.data?.active_keys ?? 0;
+  const showToken = tokenKeys > 0;
+  if (!showPayg && !showToken) return null;
 
   return (
     <section aria-label="Balance" className="shrink-0">
@@ -229,12 +233,12 @@ function Balances({ hasKey, onNavigate }: { hasKey: boolean; onNavigate?: () => 
           onNavigate={onNavigate}
         />
       )}
-      {pack && (
+      {showToken && (
         <BalanceRow
           to={portal("/token")}
-          label="Tokens left"
-          amount={formatTokens(tokensLeft)}
-          problem={pack.disabled ? "Disabled" : tokensLeft === 0 ? "Used up" : undefined}
+          label="Token keys"
+          amount={`${activeKeys.toLocaleString("en-US")} active`}
+          problem={activeKeys === 0 ? "None active" : undefined}
           onNavigate={onNavigate}
         />
       )}

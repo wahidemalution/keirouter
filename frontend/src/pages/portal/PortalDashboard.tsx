@@ -4,13 +4,13 @@ import { Link } from "react-router-dom";
 import {
   fetchPortalStatus, fetchPortalTopups, fetchPortalUsage, createPortalKey, getPortalTokenStatus,
 } from "../../lib/api";
-import { formatCostUSD, formatTokens } from "../../lib/format";
+import { formatCostUSD } from "../../lib/format";
 import { portal } from "../../lib/portalRoutes";
 import { Badge } from "../../components/ui";
 import {
   BudgetProgress, DateFilter, LoadError, OverviewSection, PageHeader, PanelCard, RevealPanel, SetupCard, Spinner, TEXT_LINK,
 } from "./components";
-import { TOKEN_STATUS_QK, formatDate } from "./tokenPackage";
+import { TOKEN_STATUS_QK } from "./tokenPackage";
 
 /** A link at the foot of a product panel. */
 function FootLink({ to, children }: { to: string; children: ReactNode }) {
@@ -75,64 +75,35 @@ function PaygPanel() {
 function TokenPanel() {
   const token = useQuery({ queryKey: TOKEN_STATUS_QK, queryFn: getPortalTokenStatus, retry: false });
   const st = token.data;
-  const families = st?.families ?? [];
+  const total = st?.token_keys ?? 0;
+  const active = st?.active_keys ?? 0;
 
   return (
-    <PanelCard
-      title="Token Package"
-      action={
-        st?.exists ? (
-          st.disabled ? <Badge tone="danger">Disabled</Badge> : st.active ? <Badge tone="success">Active</Badge> : <Badge tone="danger">Expired</Badge>
-        ) : undefined
-      }
-    >
+    <PanelCard title="Token Package">
       <div className="space-y-4 px-4 pb-2 lg:px-6">
         {token.isLoading ? (
-          <Spinner label="Loading package" />
+          <Spinner label="Loading token keys" />
         ) : token.isError || !st ? (
-          <p className="text-[13px] text-bad">Package not available right now.</p>
-        ) : !st.exists ? (
+          <p className="text-[13px] text-bad">Token keys not available right now.</p>
+        ) : total === 0 ? (
           <p className="text-[13px] text-fg-muted">
-            No package yet. A package is a separate key with a token balance per model family.
+            No token key yet. A token key has its own token balance per model family, apart from your PAYG credit.
           </p>
-        ) : families.length === 0 ? (
-          <p className="text-[13px] text-fg-muted">No family balance yet.</p>
         ) : (
-          <ul className="space-y-4">
-            {families.map((f) => (
-              <li key={f.id}>
-                <p className="flex flex-wrap items-baseline justify-between gap-x-3 text-[13px]">
-                  <span className="font-medium text-fg">{f.name}</span>
-                  <span className="tabular-nums text-fg-muted">
-                    {f.active ? `until ${formatDate(f.expires_at)}` : `expired ${formatDate(f.expires_at)}`}
-                  </span>
-                </p>
-                {f.active ? (
-                  <>
-                    <p className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{formatTokens(f.tokens_remaining)}</p>
-                    {/* The bar measures this period's grant; without one the all-time limit would mislead. */}
-                    {f.period_tokens > 0 && (
-                      <BudgetProgress
-                        label={`${f.name} tokens`}
-                        used={Math.max(0, f.period_tokens - f.tokens_remaining)}
-                        limit={f.period_tokens}
-                        pct={Math.min(100, Math.max(0, ((f.period_tokens - f.tokens_remaining) / f.period_tokens) * 100))}
-                        alert={f.tokens_remaining <= 0}
-                        remaining={f.tokens_remaining}
-                        format={formatTokens}
-                      />
-                    )}
-                  </>
-                ) : (
-                  <p className="mt-0.5 text-[13px] text-fg-muted">Tokens left at expiry are forfeited.</p>
-                )}
-              </li>
-            ))}
-          </ul>
+          <dl className="grid grid-cols-2 gap-4">
+            <div>
+              <dt className="text-[12.5px] text-fg-muted">Token keys</dt>
+              <dd className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{total.toLocaleString("en-US")}</dd>
+            </div>
+            <div>
+              <dt className="text-[12.5px] text-fg-muted">Active</dt>
+              <dd className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{active.toLocaleString("en-US")}</dd>
+            </div>
+          </dl>
         )}
         <div className="flex flex-wrap gap-x-6">
-          {st?.exists && <FootLink to={portal("/token")}>Overview</FootLink>}
-          {!st?.disabled && <FootLink to={portal("/token/buy")}>{st?.exists ? "Buy package" : "Buy a package"}</FootLink>}
+          {total > 0 && <FootLink to={portal("/token")}>Token keys</FootLink>}
+          <FootLink to={portal("/token/buy")}>{total > 0 ? "Buy package" : "Buy a package"}</FootLink>
         </div>
       </div>
     </PanelCard>

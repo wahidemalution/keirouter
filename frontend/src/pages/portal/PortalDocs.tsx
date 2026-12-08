@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { SegmentedControl } from "../../components/ui";
 import { portal } from "../../lib/portalRoutes";
-import { BODY, CopyButton, IdField, PageHeader, PanelCard, TEXT_LINK } from "./components";
+import { MANAGEMENT_KEY_WARNING } from "../../lib/tokenKeys";
+import { BODY, CopyButton, IdField, PageHeader, PanelCard, TD, TEXT_LINK, TH, THEAD } from "./components";
 
 type Tool = "opencode" | "claude" | "codex" | "hermes";
 
@@ -279,12 +280,156 @@ function buildApis(baseURL: string): ApiDoc[] {
         ["models", "Every model a Token Package key can call."],
       ],
       notes: [
-        "Packages are bought on the Token Packages page of the portal. There is no API to buy one.",
+        "Buy packages on the portal's Buy Package page, or from your server with a management key (below).",
         "No API key is needed, so a site or app can show the list before anyone signs up.",
         "Limit: 60 requests per minute per IP address.",
       ],
     },
   ];
+}
+
+interface MgmtRoute {
+  method: "GET" | "POST" | "PATCH" | "DELETE";
+  path: string;
+  purpose: string;
+}
+
+// Routes follow the management API of the gateway (token_mgmt_api.go). Every
+// one but the public list takes a management key.
+const MGMT_ROUTES: MgmtRoute[] = [
+  { method: "GET", path: "/token-packages", purpose: "Packages on sale, at normal prices. No key needed." },
+  { method: "GET", path: "/token-orders/quote?package_id=", purpose: "Your price for one package: normal price, your discount, rupiah to pay, USD taken from your balance at today's rate, and your balance after." },
+  { method: "POST", path: "/token-orders", purpose: "Buy a package from your balance. Send key_id to top up a key, or leave it out to create a new key. Needs an Idempotency-Key header." },
+  { method: "GET", path: "/token-orders?cursor=&limit=", purpose: "Your orders, newest first." },
+  { method: "GET", path: "/token-keys?q=&cursor=&limit=", purpose: "Your token keys. q searches by name." },
+  { method: "GET", path: "/token-keys/{id}", purpose: "One key: tokens left and expiry per family, limits and status." },
+  { method: "PATCH", path: "/token-keys/{id}", purpose: "Rename a key. Body {\"name\": \"...\"}, 1 to 80 characters." },
+  { method: "POST", path: "/token-keys/{id}/enable", purpose: "Let the key call models again." },
+  { method: "POST", path: "/token-keys/{id}/disable", purpose: "Refuse every request with the key until it is enabled." },
+  { method: "POST", path: "/token-keys/{id}/rotate", purpose: "Replace the key. Returns the new key once; the old one stops at once." },
+  { method: "DELETE", path: "/token-keys/{id}", purpose: "Delete the key. Its remaining tokens are forfeited, not refunded." },
+  { method: "GET", path: "/balance", purpose: "Your balance in USD, and in rupiah at today's rate." },
+];
+
+const MGMT_ERRORS: [string, string][] = [
+  ["insufficient_balance (402)", "Your balance is lower than the price. Nothing was charged."],
+  ["token_key_limit (409)", "You hold the most token keys allowed. Top up a key, or ask the admin to raise the limit."],
+  ["key_not_found (404)", "No key with that id belongs to you."],
+  ["token_key_disabled (409)", "The key to top up is disabled."],
+  ["payg_key_disabled (409)", "Your AI PAYG key is disabled, so the balance cannot pay."],
+  ["package_not_found (404)", "No package with that id is on sale."],
+  ["terms_not_accepted (400)", "terms_version is not the current one from /v1/token-packages."],
+  ["idempotency_key_required (400)", "The Idempotency-Key header is missing."],
+  ["idempotency_conflict (409)", "That Idempotency-Key was already used with a different body."],
+  ["not_on_sale, rate_unavailable (503)", "Packages are not sold right now, or there is no exchange rate. Try again later."],
+  ["management_key_required (403)", "The request used a PAYG or token key. Use a management key."],
+];
+
+function buildBuyExample(baseURL: string): { curl: string; response: string } {
+  return {
+    curl: `curl ${baseURL}/token-orders \\
+  -H "Authorization: Bearer <MANAGEMENT_KEY>" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: order-2026-12-08-0001" \\
+  -d '{"package_id": "pkg_…", "name": "customer-a", "terms_version": "…"}'`,
+    response: `{
+  "order": {
+    "id": "ord_…",
+    "package_id": "pkg_…",
+    "package_name": "100M tokens",
+    "source": "api",
+    "pay_method": "balance",
+    "normal_idr": 150000,
+    "discount_pct": 10,
+    "amount_idr": 135000,
+    "balance_usd": 8.4375,
+    "status": "completed",
+    "token_key_id": "key_…",
+    "created_at": "2026-12-08T03:12:45Z",
+    "paid_at": "2026-12-08T03:12:45Z"
+  },
+  "key": "sk-…"
+}`,
+  };
+}
+
+const METHOD_TONE: Record<MgmtRoute["method"], string> = {
+  GET: "text-link",
+  POST: "text-ok",
+  PATCH: "text-warn",
+  DELETE: "text-bad",
+};
+
+/** The management API: buying and managing token keys from your own server. */
+function ManagementApiPanel({ baseURL }: { baseURL: string }) {
+  const buy = useMemo(() => buildBuyExample(baseURL), [baseURL]);
+  return (
+    <PanelCard
+      title="Token Package API"
+      subtitle="Buy packages from your balance and manage your token keys from your own server."
+    >
+      <p role="note" className="border-t border-line bg-warn/10 px-4 py-4 text-[14px] leading-relaxed text-fg lg:px-6">
+        {MANAGEMENT_KEY_WARNING}
+      </p>
+      <div className="space-y-2 border-t border-line px-4 py-4 text-[13px] leading-relaxed text-fg-muted lg:px-6">
+        <p>
+          Send a management key as the bearer token. Create one on the{" "}
+          <Link to={portal("/token/management-keys")} className={TEXT_LINK}>Management keys</Link> page. It works only on
+          the routes below: model requests refuse it, and these routes refuse PAYG and token keys.
+        </p>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[640px] text-[13px]">
+          <thead className={THEAD}>
+            <tr>
+              <th scope="col" className={`${TH} text-left`}>Route</th>
+              <th scope="col" className={`${TH} text-left`}>What it does</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {MGMT_ROUTES.map((r) => (
+              <tr key={`${r.method} ${r.path}`}>
+                <td className={`${TD} whitespace-nowrap align-top font-mono text-[12.5px]`}>
+                  <span className={`inline-block w-14 font-semibold ${METHOD_TONE[r.method]}`}>{r.method}</span>
+                  <span className="text-fg">/v1{r.path}</span>
+                </td>
+                <td className={`${TD} align-top leading-relaxed text-fg-muted`}>{r.purpose}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex min-h-11 flex-wrap items-center gap-x-3 border-t border-line px-4 py-2.5 text-[13px] lg:px-6">
+        <span className="text-fg-muted">Example: buy a package for a new key</span>
+      </div>
+      <CodeBlock code={buy.curl} copyLabel="Copy request" />
+      <CodeBlock code={buy.response} copyLabel="Copy example" />
+      <dl className="divide-y divide-line border-t border-line">
+        {MGMT_ERRORS.map(([name, text]) => (
+          <div key={name} className="grid gap-1 px-4 py-3 sm:grid-cols-[minmax(0,240px)_1fr] sm:gap-6 lg:px-6">
+            <dt className="font-mono text-[12.5px] text-fg [overflow-wrap:anywhere]">{name}</dt>
+            <dd className="text-[13px] leading-relaxed text-fg-muted">{text}</dd>
+          </div>
+        ))}
+      </dl>
+      <ul className="space-y-1.5 border-t border-line px-4 py-4 text-[13px] leading-relaxed text-fg-muted lg:px-6">
+        {[
+          "key in the response is the new key's plaintext. It is sent only when a purchase creates a key, and on rotate. Store it then; the portal can show it again.",
+          "Send the same Idempotency-Key to retry a purchase safely: you get the first order back and pay once. Use a new one for every new purchase.",
+          "Payment comes from your balance only. If it is too low the purchase is refused; there is no partial payment.",
+          "Your discount, if the admin gave you one, is already in the quote and the order. Public prices stay normal.",
+          "Lists return up to 50 items (limit up to 100) and next_cursor. Pass it as cursor for the next page; it is empty on the last one.",
+          "Errors use the usual shape {\"error\": {\"code\", \"message\"}}. Read code, not message.",
+          "Limit: 60 requests per minute per management key.",
+        ].map((n) => (
+          <li key={n} className="flex gap-2">
+            <span aria-hidden="true" className="font-mono text-fg-muted">-</span>
+            <span>{n}</span>
+          </li>
+        ))}
+      </ul>
+    </PanelCard>
+  );
 }
 
 /** A code block with its copy button. */
@@ -359,7 +504,7 @@ export function PortalDocsPage() {
     <div className="tk-page">
       <PageHeader
         title="Docs"
-        subtitle="Connect your coding agents and CLI tools, and read your balance, live prices and Token Packages from the API."
+        subtitle="Connect your coding agents and CLI tools, and read your balance, live prices and Token Packages from the API, and buy packages from your own server."
       />
 
       <PanelCard title="Endpoint">
@@ -394,6 +539,8 @@ export function PortalDocsPage() {
       </PanelCard>
 
       <ApiPanel baseURL={baseURL} />
+
+      <ManagementApiPanel baseURL={baseURL} />
     </div>
   );
 }

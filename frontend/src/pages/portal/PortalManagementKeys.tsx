@@ -1,0 +1,264 @@
+import { useId, useState, type FormEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { AlertTriangle, Plus } from "lucide-react";
+import {
+  createManagementKey, deleteManagementKey, listManagementKeys, rotateManagementKey, type ManagementKeyView,
+} from "../../lib/api";
+import { Badge, Button, Field, Input, Modal, ModalFooter } from "../../components/ui";
+import { useConfirm } from "../../components/ui/confirm-dialog";
+import { useToast } from "../../components/Toast";
+import { KEY_NAME_MAX, MANAGEMENT_KEY_MAX, MANAGEMENT_KEY_WARNING, keyLabel, keyNameError } from "../../lib/tokenKeys";
+import { portal } from "../../lib/portalRoutes";
+import {
+  CTA, Empty, IdField, LoadError, PageHeader, PanelCard, Spinner, TD, TEXT_LINK, TH, THEAD, formatDateTime, relTime,
+} from "./components";
+import { MANAGEMENT_KEYS_QK, RequireCreditKey, errorInfo } from "./tokenPackage";
+
+const TITLE = "Management keys";
+
+const SMALL_BUTTON = "min-h-9 px-3 text-[13px]";
+
+export function PortalManagementKeysPage() {
+  return (
+    <RequireCreditKey title={TITLE}>
+      <ManagementKeys />
+    </RequireCreditKey>
+  );
+}
+
+function ManagementKeys() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const keys = useQuery({ queryKey: MANAGEMENT_KEYS_QK, queryFn: listManagementKeys, retry: false });
+  const [creating, setCreating] = useState(false);
+  const [shown, setShown] = useState<{ title: string; value: string } | null>(null);
+
+  const rotate = useMutation({
+    mutationFn: (id: string) => rotateManagementKey(id),
+    onSuccess: (plain, id) => {
+      qc.invalidateQueries({ queryKey: MANAGEMENT_KEYS_QK });
+      const k = (keys.data ?? []).find((x) => x.id === id);
+      setShown({ title: `New key for ${k ? keyLabel(k) : "management key"}`, value: plain });
+    },
+    onError: (e) => toast.error("Couldn't rotate the key", errorInfo(e).message),
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => deleteManagementKey(id),
+    onSuccess: () => {
+      toast.success("Management key deleted");
+      qc.invalidateQueries({ queryKey: MANAGEMENT_KEYS_QK });
+    },
+    onError: (e) => toast.error("Couldn't delete the key", errorInfo(e).message),
+  });
+
+  const onRotate = async (k: ManagementKeyView) => {
+    const ok = await confirm({
+      title: `Rotate ${keyLabel(k)}?`,
+      description: "You get a new key, shown once. The old key stops working at once, so your server's calls fail until you store the new one.",
+      confirmLabel: "Rotate key",
+      tone: "danger",
+    });
+    if (ok) rotate.mutate(k.id);
+  };
+  const onDelete = async (k: ManagementKeyView) => {
+    const ok = await confirm({
+      title: `Delete ${keyLabel(k)}?`,
+      description: "The key stops working at once. Token keys it bought keep working and stay on your Token keys page.",
+      confirmLabel: "Delete key",
+      tone: "danger",
+    });
+    if (ok) remove.mutate(k.id);
+  };
+
+  const list = keys.data ?? [];
+  const full = list.length >= MANAGEMENT_KEY_MAX;
+  const busy = rotate.isPending || remove.isPending;
+
+  return (
+    <div className="tk-page">
+      <PageHeader
+        title={TITLE}
+        subtitle={
+          <>
+            A management key lets your own server buy Token Packages from your balance and manage your token keys through the API.
+            It cannot call models. See the{" "}
+            <Link to={portal("/docs")} className={TEXT_LINK}>Docs</Link> for the API.
+          </>
+        }
+        action={
+          <Button className={CTA} onClick={() => setCreating(true)} disabled={full || keys.isLoading}>
+            <Plus aria-hidden="true" />
+            Create key
+          </Button>
+        }
+      />
+
+      <div role="note" className="flex items-start gap-3 bg-warn/10 px-4 py-4 lg:px-6">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warn" strokeWidth={1.75} aria-hidden="true" />
+        <p className="text-[14px] leading-relaxed text-fg">{MANAGEMENT_KEY_WARNING}</p>
+      </div>
+
+      <PanelCard
+        title="Your management keys"
+        count={keys.data ? list.length : undefined}
+        subtitle={full ? `You have ${MANAGEMENT_KEY_MAX} keys, the most allowed. Delete one to create another.` : `Up to ${MANAGEMENT_KEY_MAX} keys, for example one per server.`}
+      >
+        {keys.isLoading ? (
+          <Spinner label="Loading keys" />
+        ) : keys.isError ? (
+          <LoadError message={errorInfo(keys.error).message} />
+        ) : list.length === 0 ? (
+          <Empty
+            title="No management keys"
+            hint="You only need one if your own code buys packages or manages token keys. Buying in the portal works without it."
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[680px] text-[13px]">
+              <thead className={THEAD}>
+                <tr>
+                  <th scope="col" className={`${TH} text-left`}>Name</th>
+                  <th scope="col" className={`${TH} text-left`}>Last used</th>
+                  <th scope="col" className={`${TH} text-left`}>Created</th>
+                  <th scope="col" className={`${TH} text-left`}>Status</th>
+                  <th scope="col" className={`${TH} text-right`}><span className="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {list.map((k) => (
+                  <tr key={k.id} className="transition-colors hover:bg-hover">
+                    <td className={TD}>
+                      <p className="max-w-56 truncate font-medium text-fg">{k.name.trim() || "Unnamed key"}</p>
+                      <p className="font-mono text-[12px] text-fg-muted">{k.display}</p>
+                    </td>
+                    <td className={`${TD} whitespace-nowrap tabular-nums text-fg-muted`}>
+                      {k.last_used_at && new Date(k.last_used_at).getFullYear() > 2000 ? `${relTime(k.last_used_at)} ago` : "Never"}
+                    </td>
+                    <td className={`${TD} whitespace-nowrap tabular-nums text-fg-muted`}>{formatDateTime(k.created_at)}</td>
+                    <td className={TD}>
+                      {k.disabled ? (
+                        <Badge tone="danger" title="An admin disabled this key. Ask the admin to enable it.">Disabled by admin</Badge>
+                      ) : (
+                        <Badge tone="success">Active</Badge>
+                      )}
+                    </td>
+                    <td className={TD}>
+                      <div className="flex justify-end gap-2">
+                        <Button variant="secondary" className={SMALL_BUTTON} onClick={() => onRotate(k)} disabled={busy} aria-label={`Rotate ${keyLabel(k)}`}>
+                          Rotate
+                        </Button>
+                        <Button variant="danger" className={SMALL_BUTTON} onClick={() => onDelete(k)} disabled={busy} aria-label={`Delete ${keyLabel(k)}`}>
+                          Delete
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </PanelCard>
+
+      {creating && <CreateModal onClose={() => setCreating(false)} />}
+      {shown && <OnceModal title={shown.title} value={shown.value} onClose={() => setShown(null)} />}
+    </div>
+  );
+}
+
+/** The plaintext of a management key, the only time it is shown. */
+function OnceModal({ title, value, onClose }: { title: string; value: string; onClose: () => void }) {
+  return (
+    <Modal open onClose={onClose} title={title}>
+      <OnceBody value={value} />
+      <ModalFooter>
+        <Button type="button" onClick={onClose} data-modal-autofocus>I have stored it</Button>
+      </ModalFooter>
+    </Modal>
+  );
+}
+
+function OnceBody({ value }: { value: string }) {
+  return (
+    <div className="space-y-3 px-5 py-4">
+      <IdField value={value} />
+      <p className="text-[13px] leading-relaxed text-fg">
+        Copy it into your server's secret store now. It is not shown again and cannot be revealed later. If you lose it, rotate it.
+      </p>
+    </div>
+  );
+}
+
+/** Name, the warning, a required tick, then the key once. */
+function CreateModal({ onClose }: { onClose: () => void }) {
+  const qc = useQueryClient();
+  const ackId = useId();
+  const [name, setName] = useState("");
+  const [ack, setAck] = useState(false);
+  const [touched, setTouched] = useState(false);
+  const nameError = keyNameError(name, true);
+  const create = useMutation({
+    mutationFn: () => createManagementKey(name.trim()),
+    onSuccess: () => qc.invalidateQueries({ queryKey: MANAGEMENT_KEYS_QK }),
+  });
+
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setTouched(true);
+    if (nameError || !ack || create.isPending) return;
+    create.mutate();
+  };
+
+  if (create.data?.key) {
+    return (
+      <Modal open onClose={onClose} title="Your management key">
+        <OnceBody value={create.data.key} />
+        <ModalFooter>
+          <Button type="button" onClick={onClose} data-modal-autofocus>I have stored it</Button>
+        </ModalFooter>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal open onClose={create.isPending ? () => {} : onClose} title="Create management key">
+      <form onSubmit={onSubmit} noValidate>
+        <div className="space-y-4 px-5 py-4">
+          <Field label="Name" error={touched ? nameError : null} hint="Such as the server that will use it." required>
+            <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={KEY_NAME_MAX} autoComplete="off" autoFocus />
+          </Field>
+          <div className="rounded-lg border border-warn/30 bg-warn/10 px-3 py-3 text-[13px] leading-relaxed text-fg">
+            <p className="font-medium">This key is highly sensitive.</p>
+            <ul className="mt-1.5 space-y-1">
+              <li className="flex gap-2"><span aria-hidden="true" className="font-mono text-fg-muted">-</span><span>It spends your balance on Token Packages and creates, rotates and deletes token keys.</span></li>
+              <li className="flex gap-2"><span aria-hidden="true" className="font-mono text-fg-muted">-</span><span>Store it like a password, in a server-side secret. Never put it in an agent config, a repo or browser code.</span></li>
+              <li className="flex gap-2"><span aria-hidden="true" className="font-mono text-fg-muted">-</span><span>It is shown once and cannot be revealed again.</span></li>
+              <li className="flex gap-2"><span aria-hidden="true" className="font-mono text-fg-muted">-</span><span>If it is lost or leaked, rotate it. Rotating stops the old key at once.</span></li>
+            </ul>
+          </div>
+          <div>
+            <label htmlFor={ackId} className="flex cursor-pointer items-start gap-2.5 text-[13px] text-fg">
+              <input
+                id={ackId}
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-input accent-accent-500"
+                checked={ack}
+                onChange={(e) => setAck(e.target.checked)}
+                aria-invalid={touched && !ack}
+              />
+              <span>I understand. I will store this key on my server only and rotate it if it leaks.</span>
+            </label>
+            {touched && !ack && <p className="mt-1.5 pl-[26px] text-[12px] text-bad">Tick the box to create the key.</p>}
+          </div>
+          {create.isError && <p role="alert" className="text-[13px] text-bad">{errorInfo(create.error).message}</p>}
+        </div>
+        <ModalFooter>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={create.isPending}>Cancel</Button>
+          <Button type="submit" disabled={create.isPending || !ack}>{create.isPending ? "Creating…" : "Create key"}</Button>
+        </ModalFooter>
+      </form>
+    </Modal>
+  );
+}
