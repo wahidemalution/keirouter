@@ -20,7 +20,8 @@ const paymentOrderCols = `id, tenant_id, key_id, google_sub, amount_idr, credit_
 	idempotency_key, actor, reason, created_at, updated_at, paid_at, expires_at,
 	product, hosting_instance_id, terms_version, terms_accepted_at,
 	coupon_id, coupon_code, base_amount_idr, bonus_days, token_package_id,
-	token_kind, token_amount, token_days, token_rpm_limit, token_concurrency_limit, token_family_id`
+	token_kind, token_amount, token_days, token_rpm_limit, token_concurrency_limit, token_family_id,
+	source, pay_method, discount_pct, balance_micros, token_key_id, token_key_name`
 
 // Create inserts a payment order.
 func (r *PaymentOrderRepo) Create(ctx context.Context, o PaymentOrder) error {
@@ -37,8 +38,17 @@ func (r *PaymentOrderRepo) insert(ctx context.Context, ex sqlExec, o PaymentOrde
 	if product == "" {
 		product = ProductCredit
 	}
+	source := o.Source
+	if source == "" {
+		source = OrderSourcePortal
+	}
+	payMethod := o.PayMethod
+	if payMethod == "" {
+		payMethod = PayMethodGateway
+	}
 	q := r.db.rebind(`INSERT INTO payment_orders (` + paymentOrderCols + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?)`)
 	_, err := ex.ExecContext(ctx, q,
 		o.ID, o.TenantID, o.KeyID, o.GoogleSub, o.AmountIDR, o.CreditMicros,
 		o.FxRateMicros, string(o.Status), o.Provider, o.ProviderPaymentID,
@@ -46,7 +56,8 @@ func (r *PaymentOrderRepo) insert(ctx context.Context, ex sqlExec, o PaymentOrde
 		formatTime(o.CreatedAt), formatTime(o.UpdatedAt), o.PaidAt, o.ExpiresAt,
 		product, o.HostingInstanceID, o.TermsVersion, o.TermsAcceptedAt,
 		o.CouponID, o.CouponCode, o.BaseAmountIDR, o.BonusDays, o.TokenPackageID,
-		o.TokenKind, o.TokenAmount, o.TokenDays, nullInt64Ptr(o.TokenRPMLimit), nullInt64Ptr(o.TokenConcurrencyLimit), nullString(o.TokenFamilyID))
+		o.TokenKind, o.TokenAmount, o.TokenDays, nullInt64Ptr(o.TokenRPMLimit), nullInt64Ptr(o.TokenConcurrencyLimit), nullString(o.TokenFamilyID),
+		source, payMethod, o.DiscountPct, o.BalanceMicros, o.TokenKeyID, o.TokenKeyName)
 	if err != nil {
 		return fmt.Errorf("store: create payment order: %w", err)
 	}
@@ -220,7 +231,8 @@ func scanPaymentOrder(scan func(dest ...any) error) (PaymentOrder, error) {
 		&o.IdempotencyKey, &o.Actor, &o.Reason, &created, &updated, &o.PaidAt, &o.ExpiresAt,
 		&o.Product, &o.HostingInstanceID, &o.TermsVersion, &o.TermsAcceptedAt,
 		&o.CouponID, &o.CouponCode, &o.BaseAmountIDR, &o.BonusDays, &o.TokenPackageID,
-		&o.TokenKind, &o.TokenAmount, &o.TokenDays, &tokenRPM, &tokenConc, &tokenFamily)
+		&o.TokenKind, &o.TokenAmount, &o.TokenDays, &tokenRPM, &tokenConc, &tokenFamily,
+		&o.Source, &o.PayMethod, &o.DiscountPct, &o.BalanceMicros, &o.TokenKeyID, &o.TokenKeyName)
 	if err != nil {
 		return PaymentOrder{}, err
 	}

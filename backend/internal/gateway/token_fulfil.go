@@ -267,7 +267,7 @@ func (s *Server) ensureFamilyBalanceOnTx(ctx context.Context, tx *sql.Tx, google
 		return store.TokenFamilyBalance{}, store.Budget{}, err
 	}
 	bal = store.TokenFamilyBalance{
-		ID: uuid.NewString(), GoogleSub: googleSub, FamilyID: familyID,
+		ID: uuid.NewString(), GoogleSub: googleSub, KeyID: keyID, FamilyID: familyID,
 		ExpiresAt: now, CreatedAt: now, UpdatedAt: now,
 	}
 	bud := newFamilyBudget(bal.ID, now)

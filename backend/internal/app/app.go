@@ -561,6 +561,9 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, version str
 
 	// After migrations and the rollup, before any request is served.
 	gw.MigrateTokenFamilies(ctx)
+	if err := gw.MigrateTokenKeys(ctx); err != nil {
+		log.Error("token keys: startup migration failed; retrying on next start", "err", err)
+	}
 
 	srv := &http.Server{
 		Addr:              cfg.Addr(),

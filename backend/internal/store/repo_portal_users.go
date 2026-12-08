@@ -10,6 +10,19 @@ import (
 	"github.com/mydisha/keirouter/backend/internal/crypto"
 )
 
+// ErrInvalidDiscount is returned for a token discount outside 0..90.
+var ErrInvalidDiscount = errors.New("store: token discount must be 0..90 percent")
+
+// ErrInvalidKeyLimit is returned for a token key limit outside 1..10000
+// (0 resets it to the default).
+var ErrInvalidKeyLimit = errors.New("store: token key limit must be 0 or 1..10000")
+
+// Bounds of the per-user token settings.
+const (
+	MaxTokenDiscountPct = 90
+	MaxTokenKeyLimit    = 10000
+)
+
 // PortalUserRepo persists portal_users bindings.
 type PortalUserRepo struct{ db *DB }
 
@@ -17,7 +30,7 @@ type PortalUserRepo struct{ db *DB }
 func (db *DB) PortalUsers() *PortalUserRepo { return &PortalUserRepo{db: db} }
 
 // portalUserCols is the shared projection for portal user scans.
-const portalUserCols = `google_sub, email, key_id, COALESCE(plan_id, ''), COALESCE(sealed_wrapped_dek, ''), COALESCE(sealed_ciphertext, ''), created_at, updated_at`
+const portalUserCols = `google_sub, email, key_id, COALESCE(plan_id, ''), COALESCE(sealed_wrapped_dek, ''), COALESCE(sealed_ciphertext, ''), created_at, updated_at, token_discount_pct, token_key_limit`
 
 // sealedArgs returns the two sealed-column bind values, using NULL when the
 // binding has no stored plaintext (manual claims).
@@ -160,6 +173,39 @@ func (r *PortalUserRepo) SetSealedKey(ctx context.Context, sub string, sealed cr
 	return nil
 }
 
+// SetTokenDiscountPct sets the percent taken off the user's token package
+// prices. It rejects values outside 0..90 with ErrInvalidDiscount.
+func (r *PortalUserRepo) SetTokenDiscountPct(ctx context.Context, sub string, pct int) error {
+	if pct < 0 || pct > MaxTokenDiscountPct {
+		return ErrInvalidDiscount
+	}
+	return r.setInt(ctx, "token_discount_pct", sub, pct)
+}
+
+// SetTokenKeyLimit sets how many token keys the user may hold. Zero resets
+// it to DefaultTokenKeyLimit; other values outside 1..10000 are rejected
+// with ErrInvalidKeyLimit.
+func (r *PortalUserRepo) SetTokenKeyLimit(ctx context.Context, sub string, limit int) error {
+	if limit < 0 || limit > MaxTokenKeyLimit {
+		return ErrInvalidKeyLimit
+	}
+	return r.setInt(ctx, "token_key_limit", sub, limit)
+}
+
+// setInt writes one integer column of a binding. col is a fixed column name
+// from this file, never caller input.
+func (r *PortalUserRepo) setInt(ctx context.Context, col, sub string, v int) error {
+	q := r.db.rebind(`UPDATE portal_users SET ` + col + ` = ?, updated_at = ? WHERE google_sub = ?`)
+	res, err := r.db.sql.ExecContext(ctx, q, v, formatTime(time.Now()), sub)
+	if err != nil {
+		return fmt.Errorf("store: set portal user %s: %w", col, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // Delete removes a binding (revocation).
 func (r *PortalUserRepo) Delete(ctx context.Context, sub string) error {
 	q := r.db.rebind(`DELETE FROM portal_users WHERE google_sub = ?`)
@@ -188,7 +234,8 @@ func scanPortalUser(scan func(...any) error) (PortalUser, error) {
 		wrapped, cipher  string
 		created, updated string
 	)
-	if err := scan(&u.GoogleSub, &u.Email, &u.KeyID, &u.PlanID, &wrapped, &cipher, &created, &updated); err != nil {
+	if err := scan(&u.GoogleSub, &u.Email, &u.KeyID, &u.PlanID, &wrapped, &cipher, &created, &updated,
+		&u.TokenDiscountPct, &u.TokenKeyLimit); err != nil {
 		return PortalUser{}, err
 	}
 	u.SealedKey = crypto.Sealed{WrappedDEK: wrapped, Ciphertext: cipher}
