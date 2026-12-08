@@ -9,6 +9,7 @@ import {
   revealPortalTokenKey,
   rotatePortalTokenKey,
   setPortalTokenKeyDisabled,
+  PortalAPIError,
   type TokenKeyView,
 } from "../../lib/api";
 import { Badge, Button, Field, Input, Modal, ModalFooter } from "../../components/ui";
@@ -295,7 +296,10 @@ function KeyDetail({ k, onRename, onShow }: {
       toast.success(k.disabled ? "Key enabled" : "Key disabled");
       refresh();
     },
-    onError: (e) => toast.error("Couldn't change the key", errorInfo(e).message),
+    onError: (e) => {
+      toast.error("Couldn't change the key", errorInfo(e).message);
+      if (e instanceof PortalAPIError && e.code === "disabled_by_admin") refresh();
+    },
   });
   const rotate = useMutation({
     mutationFn: () => rotatePortalTokenKey(k.id),
@@ -402,15 +406,21 @@ function KeyDetail({ k, onRename, onShow }: {
         </div>
       )}
 
-      {k.disabled && (
+      {k.admin_disabled ? (
+        <p className="text-[13px] text-fg">
+          An admin disabled this key. Requests with it are refused and it cannot be topped up. Only the admin can enable it again.
+        </p>
+      ) : k.disabled ? (
         <p className="text-[13px] text-fg">This key is disabled. Requests with it are refused and it cannot be topped up until you enable it.</p>
-      )}
+      ) : null}
 
       <div className="flex flex-wrap gap-2">
         <Button variant="secondary" className={SMALL_BUTTON} onClick={onRename} disabled={busy}>Rename</Button>
-        <Button variant="secondary" className={SMALL_BUTTON} onClick={onToggle} disabled={busy}>
-          {toggle.isPending ? "Saving…" : k.disabled ? "Enable" : "Disable"}
-        </Button>
+        {!k.admin_disabled && (
+          <Button variant="secondary" className={SMALL_BUTTON} onClick={onToggle} disabled={busy}>
+            {toggle.isPending ? "Saving…" : k.disabled ? "Enable" : "Disable"}
+          </Button>
+        )}
         <Button variant="secondary" className={SMALL_BUTTON} onClick={onRotate} disabled={busy}>
           {rotate.isPending ? "Rotating…" : "Rotate"}
         </Button>

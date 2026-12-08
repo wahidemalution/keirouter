@@ -292,37 +292,110 @@ interface MgmtRoute {
   method: "GET" | "POST" | "PATCH" | "DELETE";
   path: string;
   purpose: string;
+  /** What a successful call answers. */
+  returns: string;
 }
 
-// Routes follow the management API of the gateway (token_mgmt_api.go). Every
-// one but the public list takes a management key.
+// Routes, bodies and answers follow the gateway's management API
+// (token_mgmt_api.go). Every route but the public list takes a management key.
 const MGMT_ROUTES: MgmtRoute[] = [
-  { method: "GET", path: "/token-packages", purpose: "Packages on sale, at normal prices. No key needed." },
-  { method: "GET", path: "/token-orders/quote?package_id=", purpose: "Your price for one package: normal price, your discount, rupiah to pay, USD taken from your balance at today's rate, and your balance after." },
-  { method: "POST", path: "/token-orders", purpose: "Buy a package from your balance. Send key_id to top up a key, or leave it out to create a new key. Needs an Idempotency-Key header." },
-  { method: "GET", path: "/token-orders?cursor=&limit=", purpose: "Your orders, newest first." },
-  { method: "GET", path: "/token-keys?q=&cursor=&limit=", purpose: "Your token keys. q searches by name." },
-  { method: "GET", path: "/token-keys/{id}", purpose: "One key: tokens left and expiry per family, limits and status." },
-  { method: "PATCH", path: "/token-keys/{id}", purpose: "Rename a key. Body {\"name\": \"...\"}, 1 to 80 characters." },
-  { method: "POST", path: "/token-keys/{id}/enable", purpose: "Let the key call models again." },
-  { method: "POST", path: "/token-keys/{id}/disable", purpose: "Refuse every request with the key until it is enabled." },
-  { method: "POST", path: "/token-keys/{id}/rotate", purpose: "Replace the key. Returns the new key once; the old one stops at once." },
-  { method: "DELETE", path: "/token-keys/{id}", purpose: "Delete the key. Its remaining tokens are forfeited, not refunded." },
-  { method: "GET", path: "/balance", purpose: "Your balance in USD, and in rupiah at today's rate." },
+  {
+    method: "GET",
+    path: "/token-packages",
+    purpose: "Packages on sale, at normal prices, with the current terms_version. No key needed.",
+    returns: "the public package list",
+  },
+  {
+    method: "GET",
+    path: "/token-orders/quote?package_id=",
+    purpose: "Your price for one package at today's rate: normal price, your discount, rupiah to pay, USD taken from your balance, and your balance after.",
+    returns: "{package_id, normal_idr, pay_idr, discount_pct, pay_micros, rate_micros, balance_micros, balance_after_micros, gateway_allowed}",
+  },
+  {
+    method: "POST",
+    path: "/token-orders",
+    purpose: "Buy a package from your balance. Body {package_id, terms_version, key_id?, name?}: send key_id to top up that key, or leave it out to create a new key named name (optional, up to 80 characters). Needs an Idempotency-Key header.",
+    returns: "201 {order, key_id, key}; a replay of the same Idempotency-Key answers 200 {order, key_id} without key",
+  },
+  {
+    method: "GET",
+    path: "/token-orders?cursor=&limit=",
+    purpose: "Your token package orders, newest first.",
+    returns: "{orders, next_cursor}",
+  },
+  {
+    method: "GET",
+    path: "/token-keys?q=&cursor=&limit=",
+    purpose: "Your token keys, newest first. q matches the name or the masked key, or an exact key id.",
+    returns: "{keys, next_cursor}",
+  },
+  {
+    method: "GET",
+    path: "/token-keys/{id}",
+    purpose: "One key: tokens left and expiry per family, limits and status.",
+    returns: "{id, name, display, disabled, admin_disabled, created_at, expires_at, active, families, rpm_limit, concurrency_limit}",
+  },
+  {
+    method: "PATCH",
+    path: "/token-keys/{id}",
+    purpose: "Rename a key. Body {\"name\": \"...\"}, 1 to 80 characters.",
+    returns: "the key",
+  },
+  {
+    method: "POST",
+    path: "/token-keys/{id}/enable",
+    purpose: "Let the key call models again. A key an admin disabled stays disabled: 403 disabled_by_admin.",
+    returns: "the key",
+  },
+  {
+    method: "POST",
+    path: "/token-keys/{id}/disable",
+    purpose: "Refuse every request with the key until it is enabled. Tokens and expiry stay.",
+    returns: "the key",
+  },
+  {
+    method: "POST",
+    path: "/token-keys/{id}/rotate",
+    purpose: "Replace the key. The old one stops working at once; tokens and expiry stay.",
+    returns: "{key}",
+  },
+  {
+    method: "DELETE",
+    path: "/token-keys/{id}",
+    purpose: "Delete the key. Its remaining tokens are forfeited, not refunded.",
+    returns: "{id, deleted}",
+  },
+  {
+    method: "GET",
+    path: "/balance",
+    purpose: "Your PAYG balance, its rupiah value at today's rate (null without a rate), your discount, and how many token keys you hold out of your limit.",
+    returns: "{balance_micros, balance_usd, balance_idr, rate_idr, discount_pct, token_keys, token_key_limit}",
+  },
 ];
 
+/** The error codes the management routes answer with, by HTTP status. */
 const MGMT_ERRORS: [string, string][] = [
-  ["insufficient_balance (402)", "Your balance is lower than the price. Nothing was charged."],
-  ["token_key_limit (409)", "You hold the most token keys allowed. Top up a key, or ask the admin to raise the limit."],
-  ["key_not_found (404)", "No key with that id belongs to you."],
-  ["token_key_disabled (409)", "The key to top up is disabled."],
-  ["payg_key_disabled (409)", "Your AI PAYG key is disabled, so the balance cannot pay."],
-  ["package_not_found (404)", "No package with that id is on sale."],
-  ["terms_not_accepted (400)", "terms_version is not the current one from /v1/token-packages."],
-  ["idempotency_key_required (400)", "The Idempotency-Key header is missing."],
-  ["idempotency_conflict (409)", "That Idempotency-Key was already used with a different body."],
-  ["not_on_sale, rate_unavailable (503)", "Packages are not sold right now, or there is no exchange rate. Try again later."],
+  ["unauthorized (401)", "The Authorization header is missing, or the key is wrong or disabled."],
   ["management_key_required (403)", "The request used a PAYG or token key. Use a management key."],
+  ["disabled_by_admin (403)", "An admin disabled this management key, or the token key you tried to enable. Only the admin can enable it."],
+  ["rate_limited (429)", "More than 60 requests in a minute with this management key. Wait for the Retry-After header's seconds."],
+  ["invalid_json (400)", "The body is not valid JSON, or it has a field this route does not take."],
+  ["invalid_name (400)", "The name is empty where one is needed, longer than 80 characters, or holds control characters."],
+  ["invalid_cursor, invalid_limit (400)", "cursor is not one a list returned, or limit is not a whole number of 1 or more."],
+  ["idempotency_key_required (400)", "The Idempotency-Key header is missing or blank."],
+  ["invalid_idempotency_key (400)", "The Idempotency-Key is longer than 128 characters or holds control characters."],
+  ["terms_not_accepted (400)", "terms_version is not the current one from /v1/token-packages."],
+  ["insufficient_balance (402)", "Your balance is lower than the price. Nothing was charged."],
+  ["key_not_found (404)", "No token key with that id belongs to you. Ids longer than 64 characters always get this."],
+  ["package_not_found (404)", "No package with that id is on sale. Ids longer than 64 characters always get this."],
+  ["idempotency_conflict (409)", "That Idempotency-Key was already used for a different package or target key."],
+  ["balance_changed (409)", "Your balance changed during the purchase. Nothing was charged; retry with the same Idempotency-Key."],
+  ["token_key_limit (409)", "You hold the most token keys allowed. Top up a key, or ask the admin to raise the limit."],
+  ["token_key_disabled (409)", "The key to top up is disabled."],
+  ["payg_key_disabled (409)", "Your AI PAYG key is disabled or missing, so the balance cannot pay."],
+  ["family_not_on_sale, no_active_package (409)", "The package's family is closed, or an extra-days package needs a running balance of its family on the key."],
+  ["internal_error (500)", "The server failed. Retry with the same Idempotency-Key; you pay at most once."],
+  ["not_on_sale, rate_unavailable (503)", "Packages are not sold right now, or there is no exchange rate. Try again later."],
 ];
 
 function buildBuyExample(baseURL: string): { curl: string; response: string } {
@@ -330,13 +403,15 @@ function buildBuyExample(baseURL: string): { curl: string; response: string } {
     curl: `curl ${baseURL}/token-orders \\
   -H "Authorization: Bearer <MANAGEMENT_KEY>" \\
   -H "Content-Type: application/json" \\
-  -H "Idempotency-Key: order-2026-12-08-0001" \\
-  -d '{"package_id": "pkg_…", "name": "customer-a", "terms_version": "…"}'`,
-    response: `{
+  -H "Idempotency-Key: <a new unique value per purchase>" \\
+  -d '{"package_id": "<package id>", "name": "customer-a", "terms_version": "<terms_version>"}'`,
+    response: `HTTP/1.1 201 Created
+
+{
   "order": {
-    "id": "ord_…",
-    "package_id": "pkg_…",
-    "package_name": "100M tokens",
+    "id": "<order id>",
+    "package_id": "<package id>",
+    "package_name": "<package name>",
     "source": "api",
     "pay_method": "balance",
     "normal_idr": 150000,
@@ -344,11 +419,12 @@ function buildBuyExample(baseURL: string): { curl: string; response: string } {
     "amount_idr": 135000,
     "balance_usd": 8.4375,
     "status": "completed",
-    "token_key_id": "key_…",
-    "created_at": "2026-12-08T03:12:45Z",
-    "paid_at": "2026-12-08T03:12:45Z"
+    "token_key_id": "<key id>",
+    "created_at": "<RFC 3339 time>",
+    "paid_at": "<RFC 3339 time>"
   },
-  "key": "sk-…"
+  "key_id": "<key id>",
+  "key": "<the new key, sent once>"
 }`,
   };
 }
@@ -375,7 +451,8 @@ function ManagementApiPanel({ baseURL }: { baseURL: string }) {
         <p>
           Send a management key as the bearer token. Create one on the{" "}
           <Link to={portal("/token/management-keys")} className={TEXT_LINK}>Management keys</Link> page. It works only on
-          the routes below: model requests refuse it, and these routes refuse PAYG and token keys.
+          the routes below. A management key cannot call models: chat, images, /v1/models and every other model route
+          answer 403 management_key_not_allowed. These routes in turn refuse PAYG and token keys.
         </p>
       </div>
       <div className="overflow-x-auto">
@@ -393,7 +470,13 @@ function ManagementApiPanel({ baseURL }: { baseURL: string }) {
                   <span className={`inline-block w-14 font-semibold ${METHOD_TONE[r.method]}`}>{r.method}</span>
                   <span className="text-fg">/v1{r.path}</span>
                 </td>
-                <td className={`${TD} align-top leading-relaxed text-fg-muted`}>{r.purpose}</td>
+                <td className={`${TD} align-top leading-relaxed text-fg-muted`}>
+                  <p>{r.purpose}</p>
+                  <p className="mt-1 font-mono text-[12px] text-fg [overflow-wrap:anywhere]">
+                    <span className="text-fg-muted">Returns </span>
+                    {r.returns}
+                  </p>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -404,6 +487,31 @@ function ManagementApiPanel({ baseURL }: { baseURL: string }) {
       </div>
       <CodeBlock code={buy.curl} copyLabel="Copy request" />
       <CodeBlock code={buy.response} copyLabel="Copy example" />
+      <ul className="space-y-1.5 border-t border-line px-4 py-4 text-[13px] leading-relaxed text-fg-muted lg:px-6">
+        {[
+          "key in the purchase answer is the new key's plaintext. It is sent only by the request that created the key, never on a replay; rotate also answers {key}. Store it then. The portal's Token keys page can show it again.",
+          "Send the same Idempotency-Key to retry a purchase safely: you get the first order back and pay once. Use a new one for every new purchase.",
+          "Payment comes from your balance only. If it is too low the purchase is refused; there is no partial payment.",
+          "Your discount, if the admin gave you one, is already in the quote and the order. Public prices stay normal.",
+          "A family in a key holds tokens_left of tokens_total until expires_at; active is true while it has not expired. A key's own active is true while any family is running.",
+          "Lists return 50 items unless you pass limit (at most 100) and a next_cursor. Pass it as cursor for the next page; it is empty on the last one.",
+          "Ids in the path or the body longer than 64 characters are refused with 404.",
+          "Limit: 60 requests per minute per management key, then 429 rate_limited.",
+        ].map((n) => (
+          <li key={n} className="flex gap-2">
+            <span aria-hidden="true" className="font-mono text-fg-muted">-</span>
+            <span>{n}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="space-y-2 border-t border-line px-4 py-4 text-[13px] leading-relaxed text-fg-muted lg:px-6">
+        <p className="font-medium text-fg">Errors</p>
+        <p>
+          Every refusal has the shape{" "}
+          <code className="font-mono text-[12.5px] text-fg">{`{"error": {"code": "...", "message": "...", "type": "..."}}`}</code>.
+          Read code, not message; the message may change.
+        </p>
+      </div>
       <dl className="divide-y divide-line border-t border-line">
         {MGMT_ERRORS.map(([name, text]) => (
           <div key={name} className="grid gap-1 px-4 py-3 sm:grid-cols-[minmax(0,240px)_1fr] sm:gap-6 lg:px-6">
@@ -412,22 +520,6 @@ function ManagementApiPanel({ baseURL }: { baseURL: string }) {
           </div>
         ))}
       </dl>
-      <ul className="space-y-1.5 border-t border-line px-4 py-4 text-[13px] leading-relaxed text-fg-muted lg:px-6">
-        {[
-          "key in the response is the new key's plaintext. It is sent only when a purchase creates a key, and on rotate. Store it then; the portal can show it again.",
-          "Send the same Idempotency-Key to retry a purchase safely: you get the first order back and pay once. Use a new one for every new purchase.",
-          "Payment comes from your balance only. If it is too low the purchase is refused; there is no partial payment.",
-          "Your discount, if the admin gave you one, is already in the quote and the order. Public prices stay normal.",
-          "Lists return up to 50 items (limit up to 100) and next_cursor. Pass it as cursor for the next page; it is empty on the last one.",
-          "Errors use the usual shape {\"error\": {\"code\", \"message\"}}. Read code, not message.",
-          "Limit: 60 requests per minute per management key.",
-        ].map((n) => (
-          <li key={n} className="flex gap-2">
-            <span aria-hidden="true" className="font-mono text-fg-muted">-</span>
-            <span>{n}</span>
-          </li>
-        ))}
-      </ul>
     </PanelCard>
   );
 }

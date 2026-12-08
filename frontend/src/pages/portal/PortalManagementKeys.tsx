@@ -138,7 +138,7 @@ function ManagementKeys() {
                     </td>
                     <td className={`${TD} whitespace-nowrap tabular-nums text-fg-muted`}>{formatDateTime(k.created_at)}</td>
                     <td className={TD}>
-                      {k.disabled ? (
+                      {k.admin_disabled || k.disabled ? (
                         <Badge tone="danger" title="An admin disabled this key. Ask the admin to enable it.">Disabled by admin</Badge>
                       ) : (
                         <Badge tone="success">Active</Badge>
@@ -200,7 +200,7 @@ function CreateModal({ onClose }: { onClose: () => void }) {
   const [touched, setTouched] = useState(false);
   const nameError = keyNameError(name, true);
   const create = useMutation({
-    mutationFn: () => createManagementKey(name.trim()),
+    mutationFn: () => createManagementKey(name.trim(), ack),
     onSuccess: () => qc.invalidateQueries({ queryKey: MANAGEMENT_KEYS_QK }),
   });
 

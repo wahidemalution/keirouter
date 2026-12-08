@@ -13,6 +13,7 @@ import {
   nextCursors,
   payMethodLabel,
   prevCursors,
+  purchaseAttempt,
   readPage,
   reasonError,
   sortFamilies,
@@ -42,6 +43,7 @@ test("disabled wins over expiry, and a key without balance is empty", () => {
   assert.equal(keyStatus({ name: "", display: "", disabled: false, active: false, families: [fam("GPT", false)] }), "expired");
   assert.equal(keyStatus({ name: "", display: "", disabled: false, active: true, families: [fam("GPT", true)] }), "active");
   assert.equal(keyStatus({ name: "", display: "", disabled: false, active: false, families: null }), "empty");
+  assert.equal(keyStatus({ name: "", display: "", disabled: true, admin_disabled: true, active: true, families: [fam("GPT", true)] }), "admin_disabled");
 });
 
 test("running families sort first, then by name", () => {
@@ -93,6 +95,10 @@ test("every contract error code gets plain words and an action", () => {
     "insufficient_balance", "token_key_limit", "management_key_limit", "package_not_found", "key_not_found",
     "token_key_disabled", "payg_key_disabled", "terms_not_accepted", "not_on_sale", "idempotency_conflict",
     "idempotency_key_required", "rate_unavailable", "below_gateway_minimum", "acknowledgement_required",
+    "balance_changed", "disabled_by_admin", "invalid_pay_method", "key_not_revealable", "payment_unavailable",
+    "invalid_name", "invalid_cursor", "invalid_limit", "rate_limited", "json_required", "bad_origin",
+    "invalid_idempotency_key", "invalid_json", "unauthorized", "family_not_on_sale", "no_active_package",
+    "order_not_applicable", "internal_error",
   ];
   for (const c of codes) {
     const info = tokenErrorInfo(c, "server says");
@@ -132,4 +138,15 @@ test("a reason is required and capped at 500 characters", () => {
   assert.notEqual(reasonError("  "), null);
   assert.equal(reasonError("abuse report"), null);
   assert.notEqual(reasonError("x".repeat(501)), null);
+});
+
+test("a purchase keeps its idempotency key across retries and gets a new one when the request changes", () => {
+  let n = 0;
+  const gen = () => `k${++n}`;
+  const a = purchaseAttempt(null, "pkg1|balance|new|", gen);
+  assert.equal(a.key, "k1");
+  assert.equal(purchaseAttempt(a, "pkg1|balance|new|", gen).key, "k1");
+  const b = purchaseAttempt(a, "pkg2|balance|new|", gen);
+  assert.equal(b.key, "k2");
+  assert.equal(purchaseAttempt(null, "pkg2|balance|new|", gen).key, "k3");
 });

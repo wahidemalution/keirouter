@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AlertTriangle, CreditCard, Wallet } from "lucide-react";
@@ -20,7 +20,9 @@ import { useToast } from "../../components/Toast";
 import { formatTokens } from "../../lib/format";
 import { groupOffersByFamily } from "../../lib/publicApi";
 import { safeHttpUrl } from "../../lib/safeUrl";
-import { KEY_NAME_MAX, discountedIDR, formatMicrosUSD, keyLabel, keyNameError, type TokenErrorInfo } from "../../lib/tokenKeys";
+import {
+  KEY_NAME_MAX, discountedIDR, formatMicrosUSD, keyLabel, keyNameError, purchaseAttempt, type PurchaseAttempt, type TokenErrorInfo,
+} from "../../lib/tokenKeys";
 import { portal } from "../../lib/portalRoutes";
 import { CTA, ChoiceCell, Empty, LoadError, ORDER, PageHeader, PanelCard, SUMMARY, TEXT_LINK, Spinner } from "./components";
 import {
@@ -272,17 +274,26 @@ function TokenBuy() {
   const nameError = target === "new" ? keyNameError(keyName, false) : null;
   const targetMissing = target === "existing" && !targetKey;
 
+  // One idempotency key per purchase attempt: a retry of the same choice
+  // reuses it, so a purchase whose answer was lost is not paid twice.
+  const attempt = useRef<PurchaseAttempt | null>(null);
   const buy = useMutation({
-    mutationFn: (pkg: TokenPackageOffer) =>
-      createPortalTokenOrder({
+    mutationFn: (pkg: TokenPackageOffer) => {
+      const topUp = target === "existing" ? keyId : undefined;
+      const newName = target === "existing" ? undefined : keyName.trim() || undefined;
+      const sig = JSON.stringify([pkg.id, method, topUp ?? "", newName ?? ""]);
+      attempt.current = purchaseAttempt(attempt.current, sig, () => crypto.randomUUID());
+      return createPortalTokenOrder({
         package_id: pkg.id,
         terms_version: offers.data?.terms_version ?? "",
-        idempotency_key: crypto.randomUUID(),
+        idempotency_key: attempt.current.key,
         turnstile_token: turnstileToken || undefined,
         pay_method: method,
-        ...(target === "existing" ? { key_id: keyId } : { key_name: keyName.trim() || undefined }),
-      }),
+        ...(target === "existing" ? { key_id: keyId } : { key_name: newName }),
+      });
+    },
     onSuccess: (res) => {
+      attempt.current = null;
       setTurnstileToken("");
       setResetSignal((n) => n + 1);
       qc.invalidateQueries({ queryKey: TOKEN_STATUS_QK });
@@ -304,7 +315,7 @@ function TokenBuy() {
         setNewKey(res.key);
         return;
       }
-      toast.success("Package bought", target === "existing" && targetKey ? `Tokens added to ${keyLabel(targetKey)}.` : "Your new key is ready.");
+      toast.success("Package bought", target === "existing" && targetKey ? `Tokens added to ${keyLabel(targetKey)}.` : "Your new key is ready. Open it in the list to show it.");
       navigate(portal("/token"));
     },
     onError: (e: Error) => {
@@ -317,6 +328,7 @@ function TokenBuy() {
         qc.invalidateQueries({ queryKey: TOKEN_PACKAGES_QK });
         return;
       }
+      if (code === "idempotency_conflict") attempt.current = null;
       setRefusal(errorInfo(e, minGateway));
       if (code === "no_active_package" || code === "family_not_on_sale" || code === "package_not_found") {
         setPickedId(null);
@@ -324,7 +336,7 @@ function TokenBuy() {
       }
       if (code === "token_key_disabled" || code === "key_not_found") qc.invalidateQueries({ queryKey: TOKEN_KEYS_QK });
       if (code === "below_gateway_minimum") setPayMethod("balance");
-      if (code === "insufficient_balance") qc.invalidateQueries({ queryKey: [QUOTE_QK] });
+      if (code === "insufficient_balance" || code === "balance_changed") qc.invalidateQueries({ queryKey: [QUOTE_QK] });
     },
   });
 

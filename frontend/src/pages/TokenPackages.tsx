@@ -1166,14 +1166,14 @@ function OverviewBody({ o, stale }: { o: TokenOverview; stale: string | null }) 
           icon={Coins}
           label="Unused tokens"
           value={exactTokens(o.unused_tokens)}
-          hint={`Still spendable on ${count(o.subscribers_active)} active ${o.subscribers_active === 1 ? "subscription" : "subscriptions"}`}
+          hint="Left on family balances that have not expired"
         />
         <Kpi
           icon={Users}
-          label="Subscribers"
+          label="Users with token keys"
           value={count(o.subscribers_total)}
-          hint={`${count(o.subscribers_active)} active · ${count(o.subscribers_total - o.subscribers_active)} expired${
-            o.subscribers_disabled > 0 ? ` · ${count(o.subscribers_disabled)} key disabled` : ""
+          hint={`${count(o.subscribers_active)} with an active key · ${count(o.token_keys_total)} ${o.token_keys_total === 1 ? "key" : "keys"} in all${
+            o.subscribers_disabled > 0 ? ` · ${count(o.subscribers_disabled)} with every key disabled` : ""
           }`}
         />
         <Kpi
@@ -1295,7 +1295,7 @@ function UsersPanel() {
     <Panel
       icon={Users}
       title="Token package users"
-      subtitle="Everyone who holds token keys. Open a user to see their keys, management keys and orders, to disable a key or to correct a balance."
+      subtitle="Everyone who holds a token key or a management key. Open a user to see their keys, management keys and orders, to disable a key or to correct a balance."
     >
       <div className="border-b border-line px-4 py-3" role="search" aria-label="Filter users">
         <label className="relative block min-w-0 sm:w-80">
@@ -1318,7 +1318,7 @@ function UsersPanel() {
         q ? (
           <EmptyState icon={Search} size="sm" title="No user matches" hint={`Nothing matches "${q}". Search by email or key, or clear the search.`} />
         ) : (
-          <EmptyState icon={Users} size="sm" title="No token package users yet" hint="Users show up here once they hold a token key." />
+          <EmptyState icon={Users} size="sm" title="No token package users yet" hint="Users show up here once they hold a token key or a management key." />
         )
       ) : (
         <>
@@ -1502,7 +1502,7 @@ function UserDetail({ sub, owner }: { sub: string; owner: string }) {
                         <KeyBalanceLines families={families} />
                       </td>
                       <td className="px-3 py-2">
-                        <Badge tone={KEY_STATUS_TONE[st]}>{KEY_STATUS_LABEL[st]}</Badge>
+                        <Badge tone={KEY_STATUS_TONE[st]}>{st === "disabled" ? "Disabled by owner" : KEY_STATUS_LABEL[st]}</Badge>
                       </td>
                       <td className="px-3 py-2">
                         <div className="flex justify-end gap-2">
@@ -1550,7 +1550,13 @@ function UserDetail({ sub, owner }: { sub: string; owner: string }) {
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  {k.disabled ? <Badge tone="danger">Disabled</Badge> : <Badge tone="success">Active</Badge>}
+                  {k.admin_disabled ? (
+                    <Badge tone="danger">Disabled by admin</Badge>
+                  ) : k.disabled ? (
+                    <Badge tone="danger">Disabled</Badge>
+                  ) : (
+                    <Badge tone="success">Active</Badge>
+                  )}
                   <Button variant={k.disabled ? "ghost" : "danger"} onClick={() => onToggleMgmt(k)} disabled={busy} aria-label={`${k.disabled ? "Enable" : "Disable"} management key ${k.display}`}>
                     <Power aria-hidden="true" />
                     {k.disabled ? "Enable" : "Disable"}
@@ -1632,8 +1638,8 @@ function DiscountModal({ user, onClose }: { user: TokenUserRow; onClose: () => v
   const owner = user.email || user.google_sub;
   const save = useMutation({
     mutationFn: () => api.setTokenUserDiscount(user.google_sub, { discount_pct: Number(value.trim()), reason: reason.trim() }),
-    onSuccess: () => {
-      toast.success("Discount saved", `${owner} gets ${Number(value.trim())}% off from the next order.`);
+    onSuccess: (res) => {
+      toast.success("Discount saved", `${owner} gets ${res.discount_pct}% off from the next order.`);
       qc.invalidateQueries({ queryKey: QK_USERS });
       qc.invalidateQueries({ queryKey: tokenUserKey(user.google_sub) });
       onClose();
@@ -1687,8 +1693,8 @@ function KeyLimitModal({ user, onClose }: { user: TokenUserRow; onClose: () => v
   const next = valueErr ? null : Number(value.trim());
   const save = useMutation({
     mutationFn: () => api.setTokenUserKeyLimit(user.google_sub, { token_key_limit: Number(value.trim()), reason: reason.trim() }),
-    onSuccess: () => {
-      toast.success("Key limit saved", `${owner} may hold ${effectiveKeyLimit(Number(value.trim())).toLocaleString("en-US")} token keys.`);
+    onSuccess: (res) => {
+      toast.success("Key limit saved", `${owner} may hold ${effectiveKeyLimit(res.token_key_limit).toLocaleString("en-US")} token keys.`);
       qc.invalidateQueries({ queryKey: QK_USERS });
       onClose();
     },

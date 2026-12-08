@@ -2385,10 +2385,15 @@ export interface TokenPackageInput {
 }
 
 export interface TokenOverview {
+  /** Users holding at least one token key. */
   subscribers_total: number;
+  /** Users with at least one active token key. */
   subscribers_active: number;
+  /** Users whose token keys are all disabled. */
   subscribers_disabled: number;
-  /** Tokens still spendable on active subscriptions. */
+  /** Token keys over all users. */
+  token_keys_total: number;
+  /** Tokens left on every family balance that has not expired, over all token keys. */
   unused_tokens: number;
   used_tokens_total: number;
   used_tokens_range: number;
@@ -2424,7 +2429,7 @@ export interface TokenUserRow {
 }
 
 export interface TokenUserDetail {
-  user: Partial<TokenUserRow> & { google_sub: string; email: string };
+  user: TokenUserRow;
   token_keys: TokenKeyView[];
   management_keys: ManagementKeyView[];
   orders: TokenOrderView[];
@@ -3286,9 +3291,9 @@ export const api = {
   adjustTokenKey: (keyID: string, input: ({ tokens_left: number } | { delta_tokens: number }) & { family_id: string; reason: string; idempotency_key: string }) =>
     request<{ adjustment: TokenAdjustment }>("POST", `/token-packages/keys/${encodeURIComponent(keyID)}/tokens`, input),
   setTokenUserDiscount: (sub: string, input: { discount_pct: number; reason: string }) =>
-    request<unknown>("PUT", `/token-packages/users/${encodeURIComponent(sub)}/discount`, input),
+    request<{ google_sub: string; discount_pct: number }>("PUT", `/token-packages/users/${encodeURIComponent(sub)}/discount`, input),
   setTokenUserKeyLimit: (sub: string, input: { token_key_limit: number; reason: string }) =>
-    request<unknown>("PUT", `/token-packages/users/${encodeURIComponent(sub)}/key-limit`, input),
+    request<{ google_sub: string; token_key_limit: number }>("PUT", `/token-packages/users/${encodeURIComponent(sub)}/key-limit`, input),
   paymentSummary: () => request<PaymentSummary>("GET", "/payments/summary"),
   paymentEconomics: () => request<UsageEconomics>("GET", "/payments/economics"),
   approvePaymentOrder: (id: string, reason: string) =>
@@ -4282,7 +4287,10 @@ export interface TokenKeyView {
   name: string;
   /** Masked key, such as sk-…abcd. */
   display: string;
+  /** Refused by the gateway: disabled by the owner or by an admin. */
   disabled: boolean;
+  /** Disabled by an admin; the owner cannot enable it (403 disabled_by_admin). */
+  admin_disabled: boolean;
   created_at: string;
   /** Latest expiry over the key's families; empty without a balance. */
   expires_at: string;
@@ -4334,7 +4342,9 @@ export interface ManagementKeyView {
   name: string;
   display: string;
   disabled: boolean;
-  last_used_at?: string | null;
+  /** Disabled by an admin; the API answers 403 disabled_by_admin. */
+  admin_disabled: boolean;
+  last_used_at: string | null;
   created_at: string;
 }
 
@@ -4468,10 +4478,10 @@ export async function listManagementKeys(): Promise<ManagementKeyView[]> {
 }
 
 /** Creates a management key; the plaintext in key is shown once and never again. */
-export function createManagementKey(name: string): Promise<{ key: string } & Partial<ManagementKeyView>> {
+export function createManagementKey(name: string, acknowledged: boolean): Promise<{ key: string } & ManagementKeyView> {
   return portalTokenJSON(
     "/portal/api/management-keys",
-    { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ name, acknowledged: true }) },
+    { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ name, acknowledged }) },
     "Failed to create management key",
   );
 }

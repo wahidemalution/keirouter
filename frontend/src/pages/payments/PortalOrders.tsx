@@ -63,7 +63,11 @@ export function PortalOrders({ product, searchable = false }: { product?: "token
         "Payment approved",
         hosting ? "The instance can now be created on the Hosting page." : token ? "The token package was applied to the user's key." : "Credit added to the user's key.",
       );
-      if (token) qc.invalidateQueries({ queryKey: ["token-subscriptions"] });
+      if (token) {
+        qc.invalidateQueries({ queryKey: ["token-users"] });
+        qc.invalidateQueries({ queryKey: ["token-user"] });
+        qc.invalidateQueries({ queryKey: ["token-overview"] });
+      }
       if (hosting) qc.invalidateQueries({ queryKey: ["hosting-instances"] });
       qc.invalidateQueries({ queryKey: ["payment-orders"] });
       qc.invalidateQueries({ queryKey: ["payment-summary"] });

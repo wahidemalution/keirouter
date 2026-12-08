@@ -16,6 +16,8 @@ export interface KeyLike {
   name: string;
   display: string;
   disabled: boolean;
+  /** An admin disabled the key; only an admin can enable it again. */
+  admin_disabled?: boolean;
   active: boolean;
   families: KeyFamilyLike[] | null;
 }
@@ -43,10 +45,14 @@ export function keyLabel(k: Pick<KeyLike, "name" | "display">): string {
   return k.name.trim() || k.display || "Unnamed key";
 }
 
-export type KeyStatus = "active" | "disabled" | "expired" | "empty";
+export type KeyStatus = "active" | "admin_disabled" | "disabled" | "expired" | "empty";
 
-/** Disabled wins over expiry; a key that never held a balance is "empty". */
+/**
+ * An admin disable wins over the owner's, and both win over expiry; a key
+ * that never held a balance is "empty".
+ */
 export function keyStatus(k: KeyLike): KeyStatus {
+  if (k.admin_disabled) return "admin_disabled";
   if (k.disabled) return "disabled";
   if ((k.families ?? []).length === 0) return "empty";
   return k.active ? "active" : "expired";
@@ -54,6 +60,7 @@ export function keyStatus(k: KeyLike): KeyStatus {
 
 export const KEY_STATUS_LABEL: Record<KeyStatus, string> = {
   active: "Active",
+  admin_disabled: "Disabled by admin",
   disabled: "Disabled",
   expired: "Expired",
   empty: "No balance",
@@ -61,6 +68,7 @@ export const KEY_STATUS_LABEL: Record<KeyStatus, string> = {
 
 export const KEY_STATUS_TONE: Record<KeyStatus, "success" | "danger" | "neutral" | "warning"> = {
   active: "success",
+  admin_disabled: "danger",
   disabled: "danger",
   expired: "neutral",
   empty: "warning",
@@ -157,9 +165,39 @@ export function tokenErrorInfo(code: string | undefined, serverMessage = "", min
     case "not_on_sale":
       return { message: "Token packages are not on sale right now. Try again later.", action: "none" };
     case "idempotency_conflict":
-      return { message: "This purchase clashed with an earlier attempt. Reload the page and try again.", action: "retry" };
+      return { message: "This purchase clashed with an earlier attempt that asked for something else. Check your choice and try again.", action: "retry" };
     case "idempotency_key_required":
+    case "invalid_idempotency_key":
       return { message: "The purchase request was incomplete. Reload the page and try again.", action: "retry" };
+    case "balance_changed":
+      return { message: "Your balance changed while this purchase was running, so nothing was charged. Check the new price and balance, then try again.", action: "retry" };
+    case "disabled_by_admin":
+      return { message: "An admin disabled this key. Only the admin can enable it again.", action: "none" };
+    case "invalid_pay_method":
+      return { message: "Choose to pay from your balance or through the payment gateway.", action: "none" };
+    case "key_not_revealable":
+      return { message: "This key cannot be shown again. Rotate it to get a new key that can be shown.", action: "none" };
+    case "payment_unavailable":
+      return { message: "The payment gateway is not responding right now. Try again in a few minutes, or pay from your balance.", action: "retry" };
+    case "invalid_name":
+      return { message: "Use a name of 1 to 80 characters, without line breaks or control characters.", action: "none" };
+    case "invalid_cursor":
+      return { message: "This page of the list is no longer valid. Go back to the first page.", action: "retry" };
+    case "invalid_limit":
+      return { message: "The page size must be a whole number from 1 to 100.", action: "none" };
+    case "rate_limited":
+      return { message: "Too many requests. Wait a minute, then try again.", action: "retry" };
+    case "json_required":
+    case "invalid_json":
+      return { message: "The request was not sent in the expected format. Reload the page and try again.", action: "retry" };
+    case "bad_origin":
+      return { message: "This request did not come from the portal page, so it was refused. Open the portal directly and try again.", action: "retry" };
+    case "unauthorized":
+      return { message: "Your session has ended. Sign in again.", action: "none" };
+    case "order_not_applicable":
+      return { message: "This package can no longer be applied to that key. Nothing was charged. Pick the package again.", action: "buy" };
+    case "internal_error":
+      return { message: "Something went wrong on the server. Try again in a moment.", action: "retry" };
     case "rate_unavailable":
       return { message: "The exchange rate is not available right now, so the balance cannot pay. Try again in a few minutes, or use the payment gateway.", action: "retry" };
     case "below_gateway_minimum":
@@ -176,6 +214,22 @@ export function tokenErrorInfo(code: string | undefined, serverMessage = "", min
     default:
       return { message: serverMessage || "Something went wrong. Try again.", action: "none" };
   }
+}
+
+/** One purchase attempt: what was asked for, and its idempotency key. */
+export interface PurchaseAttempt {
+  sig: string;
+  key: string;
+}
+
+/**
+ * The idempotency key for a purchase. A retry of the same request keeps the
+ * key, so a purchase whose answer was lost is never paid twice; a changed
+ * request gets a new one. The caller drops the attempt after a success and
+ * after idempotency_conflict.
+ */
+export function purchaseAttempt(prev: PurchaseAttempt | null, sig: string, newKey: () => string): PurchaseAttempt {
+  return prev && prev.sig === sig ? prev : { sig, key: newKey() };
 }
 
 /** Admin discount: whole percent 0..90 and a reason. */
