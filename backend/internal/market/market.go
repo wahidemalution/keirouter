@@ -36,11 +36,12 @@ type Model struct {
 	// margin then cannot floor against them.
 	FailoverIn  float64 `json:"-"`
 	FailoverOut float64 `json:"-"`
-	// MinDiscountPct is the X-Min-Discount ceiling for surplus-trusted slugs
+	// MinDiscountPct is the X-Min-Discount ceiling for upstream-cost slugs
 	// (zero = no ceiling).
 	MinDiscountPct int `json:"-"`
-	// Providers is the surplus-trusted provider allow-list sent upstream so
-	// routing cannot leave the trusted offers this rate was quoted from.
+	// Providers is the provider allow-list sent upstream so routing cannot
+	// leave the offers this rate was quoted from (trusted ones for
+	// surplus-trusted, untrusted ones for surplus-untrusted).
 	Providers []string `json:"-"`
 	// ProviderOrder is the surplus-fast preferred attempt order (fastest
 	// first), sent upstream as `provider_order`.

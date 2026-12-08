@@ -2098,7 +2098,7 @@ func resolveRejectCopy(model string, bad badModelError) (title, hint string) {
 			"Every provider of this chain is off for the key, or outside its allowed providers, and the final fallback is off. Check the key's Routing tab."
 	case bad.HTTPStatus() == http.StatusUnprocessableEntity:
 		return fmt.Sprintf("Rejected · model %q cannot meet the key's discount floor", model),
-			"The key has a minimum discount set in the portal, and no step of this chain can guarantee it (only surplus-trusted steps can)."
+			"The key has a minimum discount set in the portal, and no step of this chain can guarantee it (only surplus-trusted, surplus-untrusted, surplus-any and surplus-fast steps can)."
 	}
 	return fmt.Sprintf("Rejected · unknown model %q", model),
 		"No provider model, alias or chain has this name. Check the client's model setting against the Models page."

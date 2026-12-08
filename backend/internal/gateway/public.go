@@ -102,7 +102,8 @@ type publicModelRow struct {
 	// Context is the model's context window in tokens from models.dev (0 = unknown).
 	Context int
 	// HasDetail is true when GET /v1/public/model-detail can price this
-	// chain: live, market-led and bound to a surplus-trusted slug.
+	// chain: live, market-led and bound to a surplus-trusted or
+	// surplus-untrusted slug.
 	HasDetail bool
 	Requests  int64
 	Tokens    int64
@@ -338,7 +339,7 @@ func (s *Server) publicModelRows(ctx context.Context) ([]publicModelRow, error) 
 			}
 		}
 		_, detailPrefix, _, detailOK := detailSurplusModel(c)
-		hasDetail := !soldOut && (channels || (!leadStatic && detailOK && detailPrefix == market.SurplusTrustedPrefix))
+		hasDetail := !soldOut && (channels || (!leadStatic && detailOK && (detailPrefix == market.SurplusTrustedPrefix || detailPrefix == market.SurplusUntrustedPrefix)))
 		u := usage[c.ID]
 		rows = append(rows, publicModelRow{
 			Name:         c.Name,

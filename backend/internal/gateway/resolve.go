@@ -77,7 +77,7 @@ func (s *Server) resolveTargets(ctx context.Context, tenantID, model string) (re
 	if s.settings != nil {
 		markup = market.LoadSettings(ctx, s.settings.Get).MarkupPercent
 	}
-	res, err := resolveTargetsWith(ctx, s.chains, s.aliases, s.latencyReader(), s.marketCache, markup, tenantID, model)
+	res, err := resolveTargetsWith(withCatalogPriced(ctx, s.unpricedGuard(ctx)), s.chains, s.aliases, s.latencyReader(), s.marketCache, markup, tenantID, model)
 	if err != nil {
 		return res, err
 	}
@@ -205,6 +205,7 @@ func chainResultWith(ctx context.Context, chains ChainSource, latency LatencyRea
 			steps = priceStaticSteps(steps, markupPercent)
 			steps = priceImageSteps(steps, markupPercent)
 			steps = stampSurplusTrusted(steps, c.MarketSlugs, cache, markupPercent)
+			steps = dropUnpricedChainSteps(steps, c, cache, catalogPricedFrom(ctx))
 			if len(steps) == 0 && !useFallback {
 				if hasFallback {
 					return resolveResult{}, errSoldOutFallbackOff(name)
@@ -348,8 +349,8 @@ func orderStepsByMarket(steps []dispatch.Target, chainSlugs []string, cache *mar
 // step that actually served the request rather than the chain's cheapest
 // aggregate. A step whose slug has no live quote is dropped: it cannot be
 // priced, and billing it at the chain aggregate could undercut what the
-// upstream charges. Slugless steps keep the chain price. surplus-trusted steps
-// are left to stampSurplusTrusted. A nil cache means no market data is wired,
+// upstream charges. Slugless steps keep the chain price. Steps on an upstream
+// cost slug (market.IsUpstreamCostSlug) are left to stampSurplusTrusted. A nil cache means no market data is wired,
 // and the steps are returned unchanged.
 //
 // An inferhub slug's minAsk is only the cheapest posted ask; those sellers are
@@ -430,14 +431,16 @@ func stampMarketRate(t *dispatch.Target, r market.Rate, mult float64) {
 	t.UpstreamReasoningRate = r.ReasoningPerM
 }
 
-// stampSurplusTrusted marks every surplus-trusted and surplus-fast step for
+// stampSurplusTrusted marks every surplus-trusted, surplus-untrusted,
+// surplus-any and surplus-fast step for
 // upstream-cost billing. A step without its own slug adopts a chain-level
 // slug of either kind naming the same model. The Market*/Upstream* rates carry the X-Min-Discount
 // ceiling price (the most Surplus can charge), used only when a response
 // reports no cost, so the fallback bill can never undercut a Surplus failover.
-// Each step also carries the trusted provider allow-list; a step with no live
-// trusted quote is dropped, since without that list Surplus could route the
-// request to an untrusted seller. surplus-fast steps also carry the provider
+// Each step also carries its quote's provider allow-list (trusted sellers for
+// surplus-trusted, untrusted ones for surplus-untrusted); a step with no live
+// quote is dropped, since without that list Surplus could route the request
+// to any seller. surplus-fast steps also carry the provider
 // order, fastest first, minus providers FastHealth has set aside (a step
 // left with none is dropped), and a short first-output timeout so a stuck
 // seller hands over to the next step quickly.
@@ -484,6 +487,11 @@ func stampSurplusTrustedWith(steps []dispatch.Target, chainSlugs []string, cache
 		if cache.Skips().Has(slug) {
 			continue
 		}
+		// An old untrusted allow-list may name a seller that has since turned
+		// trusted; skip the step until the market sync catches up.
+		if strings.HasPrefix(slug, market.SurplusUntrustedPrefix) && cache.UntrustedStale() {
+			continue
+		}
 		var m market.Model
 		ok := false
 		if cache != nil {
@@ -525,6 +533,61 @@ func stampSurplusTrustedWith(steps []dispatch.Target, chainSlugs []string, cache
 	}
 	if !copied {
 		return steps
+	}
+	return out
+}
+
+// catalogPricedKey carries, on a resolution context, the check that the
+// meter's catalog can price a provider/model (see Server.unpricedGuard).
+type catalogPricedKey struct{}
+
+// withCatalogPriced returns ctx carrying fn for dropUnpricedChainSteps; a nil
+// fn leaves ctx unchanged, so nothing is dropped.
+func withCatalogPriced(ctx context.Context, fn func(provider, model string) bool) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, catalogPricedKey{}, fn)
+}
+
+func catalogPricedFrom(ctx context.Context) func(provider, model string) bool {
+	fn, _ := ctx.Value(catalogPricedKey{}).(func(provider, model string) bool)
+	return fn
+}
+
+// unpricedGuard returns the catalog check routing applies to the request in
+// ctx, or nil to drop nothing. Token-package keys debit token usage rather
+// than the chain price, so a missing price never makes their route
+// unbillable; if their state cannot be read the guard stays on.
+func (s *Server) unpricedGuard(ctx context.Context) func(provider, model string) bool {
+	if s.catalogPriced == nil {
+		return nil
+	}
+	if key, ok := authedKey(ctx); ok && s.db != nil {
+		if st, err := s.tokenKeyState(ctx, key); err == nil && st.isToken {
+			return nil
+		}
+	}
+	return s.catalogPriced
+}
+
+// dropUnpricedChainSteps drops the steps of a market-priced chain that would
+// bill nothing: slugless, non-static, non-image steps of a chain whose row
+// the market sync never priced (0/0, e.g. its first sync failed), for a
+// model the meter's catalog cannot price either (catalogPriced false). The
+// meter would bill such a step from the catalog and, with no entry, charge
+// nothing. A nil catalogPriced, a nil cache (no market wired) or a chain
+// without market slugs leaves the steps unchanged.
+func dropUnpricedChainSteps(steps []dispatch.Target, c store.Chain, cache *market.SnapshotCache, catalogPriced func(provider, model string) bool) []dispatch.Target {
+	if catalogPriced == nil || cache == nil || len(c.MarketSlugs) == 0 || c.InputPerM > 0 || c.OutputPerM > 0 {
+		return steps
+	}
+	out := steps[:0:0]
+	for _, t := range steps {
+		if t.MarketSlug == "" && !isStaticStep(t) && !isImageStep(t) && !catalogPriced(t.Provider, t.Model) {
+			continue
+		}
+		out = append(out, t)
 	}
 	return out
 }

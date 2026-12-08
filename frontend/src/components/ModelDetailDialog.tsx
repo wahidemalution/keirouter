@@ -9,7 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import { TkLoader } from "./tk/TkSpinner";
 import { AsciiBar } from "./tk/AsciiCharts";
 import { fetchPublicModelDetail, type PublicModelDetail } from "../lib/publicApi";
-import { agoLabel, detailState, fmtLatency, fmtPct, fmtPricePair, fmtTps } from "../lib/modelDetail";
+import { agoLabel, detailState, noOffersText, fmtLatency, fmtPct, fmtPricePair, fmtTps } from "../lib/modelDetail";
 import { fmtCount, fmtRate } from "../lib/format";
 
 const FOCUS = "focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--green)]";
@@ -213,7 +213,7 @@ function DetailBody({ data }: { data: PublicModelDetail }) {
       {state === "unavailable" || best == null ? (
         <Notice>Data pasar sedang tidak tersedia</Notice>
       ) : state === "no-offers" ? (
-        <Notice>Belum ada penawaran trusted saat ini</Notice>
+        <Notice>{noOffersText(data)}</Notice>
       ) : (
         <div className="grid grid-cols-1 border-b border-[var(--line)] sm:grid-cols-2">
           <div className="px-4 py-5 sm:px-6">

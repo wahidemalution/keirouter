@@ -147,8 +147,8 @@ export function MarketPricingSection() {
                   className="w-24"
                 />
                 <p className="mt-1 text-xs text-[var(--text-muted)]">
-                  For <code>surplus-trusted:</code> slugs: Surplus may fail over across this many trusted
-                  price levels (sent as X-Min-Discount). For <code>surplus-fast:</code> slugs: this many more
+                  For <code>surplus-trusted:</code> and <code>surplus-untrusted:</code> slugs: Surplus may fail
+                  over across this many price levels of the slug's offers (sent as X-Min-Discount). For <code>surplus-fast:</code> slugs: this many more
                   providers above the tolerance band stay as backup, cheapest first, for when every offer in
                   the band is refused. Users are billed Surplus's reported cost plus markup. 0 = no ceiling.
                 </p>
@@ -179,7 +179,7 @@ export function MarketPricingSection() {
                   />
                   <p className="mt-1 text-xs text-[var(--text-muted)]">
                     Provider ids, comma separated. Their offers are skipped when pricing and routing{" "}
-                    <code>surplus-trusted:</code> and <code>surplus-fast:</code> slugs. Block them on your Surplus
+                    <code>surplus-trusted:</code>, <code>surplus-untrusted:</code> and <code>surplus-fast:</code> slugs. Block them on your Surplus
                     account as well. Plain <code>surplus:</code> slugs use the aggregate market price and are not
                     affected.
                   </p>

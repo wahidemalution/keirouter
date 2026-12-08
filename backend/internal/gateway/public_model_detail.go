@@ -41,6 +41,9 @@ type modelDetail struct {
 	OfferCount         *int        `json:"offer_count"`
 	Requests24h        int64       `json:"requests_24h"`
 	Performance        *detailPerf `json:"performance"`
+	// OfferTrust is "untrusted" when the offers come from a surplus-untrusted
+	// slug; empty (omitted) for the trusted book.
+	OfferTrust string `json:"offer_trust,omitempty"`
 }
 
 type detailBest struct {
@@ -102,12 +105,17 @@ type detailInputs struct {
 	// Extra holds the chain's non-Surplus steps (static price, inferhub),
 	// already priced, one row per provider.
 	Extra []detailRoute
+	// Untrusted marks a popup priced from a surplus-untrusted book.
+	Untrusted bool
 }
 
 // buildModelDetail prices each eligible offer with the same rate function the
 // market sync uses, then shapes the public payload.
 func buildModelDetail(in detailInputs) modelDetail {
 	d := modelDetail{Model: in.Chain.Name, Requests24h: in.Requests}
+	if in.Untrusted {
+		d.OfferTrust = "untrusted"
+	}
 	if in.Official != nil {
 		d.OfficialInputPerM, d.OfficialOutputPerM = price(in.Official.InputPerM), price(in.Official.OutputPerM)
 	}
@@ -529,27 +537,35 @@ func (s *Server) publicModelDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	in := detailInputs{Chain: c, Settings: settings, Requests: reqs[c.ID]}
+	in := detailInputs{Chain: c, Settings: settings, Requests: reqs[c.ID], Untrusted: prefix == market.SurplusUntrustedPrefix}
 	if ref, ok := s.chainOfficialPrice(c); ok {
 		in.Official = &ref
 	}
 	// Trusted offers are shown, plus every offer of a provider a step pins
-	// with surplus-any. A chain without a surplus-trusted or surplus-any
-	// slug does not route through them and gets no price.
+	// with surplus-any. A surplus-untrusted chain shows the untrusted offers
+	// it routes to instead. A chain without one of these slugs does not
+	// route through the book and gets no price.
 	trusted := prefix == market.SurplusTrustedPrefix
+	untrusted := prefix == market.SurplusUntrustedPrefix
 	anyProviders := detailAnyProviders(c, name)
-	if snap, ok := s.detailSnapshot(c, slug); trusted && ok {
+	if snap, ok := s.detailSnapshot(c, slug); (trusted || untrusted) && ok {
 		blocked := slices.Clone(settings.SurplusBlockedProviders)
 		slices.Sort(blocked)
 		// Chains sharing a Surplus model with different floors get their own
 		// slot; the blocked list only invalidates it.
 		// The any-pinned providers shape the book, so they are part of the slot.
 		slot := name + "|" + strconv.Itoa(floor)
-		if len(anyProviders) > 0 {
+		switch {
+		case untrusted:
+			slot += "|untrusted"
+		case len(anyProviders) > 0:
 			slot += "|any:" + strings.Join(anyProviders, ",")
 		}
 		key := slot + "|" + strings.Join(blocked, ",")
 		book, ok, err := s.detail.book(slot, key, func() ([]market.TrustedOffer, error) {
+			if untrusted {
+				return market.FetchSurplusDetailUntrusted(fetchCtx, s.surplusURL, name, floor, blocked)
+			}
 			return market.FetchSurplusDetailAny(fetchCtx, s.surplusURL, name, floor, blocked, anyProviders)
 		})
 		if err != nil {
@@ -595,7 +611,8 @@ func (s *Server) writeChannelDetail(ctx context.Context, w http.ResponseWriter, 
 
 // detailSurplusModel picks the Surplus model the popup reads: the chain's
 // first surplus-trusted: slug, else its first surplus-trusted@<p>:<m> slug,
-// else its first surplus: slug. Both trusted forms report the
+// else its first surplus-untrusted: slug, else its first surplus: slug. Both
+// pinned forms report the
 // surplus-trusted: prefix. slug is the snapshot key the popup prices from:
 // the canonical per-provider slug for the @ form, prefix+name otherwise.
 func detailSurplusModel(c store.Chain) (name, prefix, slug string, ok bool) {
@@ -608,6 +625,11 @@ func detailSurplusModel(c store.Chain) (name, prefix, slug string, ok bool) {
 	for _, s := range slugs {
 		if kind, provider, n, found := market.ParsePinnedSlug(s); found {
 			return n, market.SurplusTrustedPrefix, market.PinnedSlug(kind, provider, n), true
+		}
+	}
+	for _, s := range slugs {
+		if n, found := strings.CutPrefix(s, market.SurplusUntrustedPrefix); found && n != "" {
+			return n, market.SurplusUntrustedPrefix, s, true
 		}
 	}
 	for _, s := range slugs {

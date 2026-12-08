@@ -120,7 +120,7 @@ func FetchSurplusDetailAny(ctx context.Context, marketsURL, model string, floorP
 	if err != nil {
 		return nil, err
 	}
-	offers, err := eligibleTrustedOffers(bytes.NewReader(data), floorPct, blocked, "", true)
+	offers, err := eligibleTrustedOffers(bytes.NewReader(data), floorPct, blocked, "", TrustedOnly)
 	if err != nil || len(anyProviders) == 0 {
 		return offers, err
 	}
@@ -132,13 +132,23 @@ func FetchSurplusDetailAny(ctx context.Context, marketsURL, model string, floorP
 		}
 	}
 	for _, p := range anyProviders {
-		more, err := eligibleTrustedOffers(bytes.NewReader(data), floorPct, blocked, p, false)
+		more, err := eligibleTrustedOffers(bytes.NewReader(data), floorPct, blocked, p, AnyTrust)
 		if err != nil {
 			return nil, err
 		}
 		kept = append(kept, more...)
 	}
 	return kept, nil
+}
+
+// FetchSurplusDetailUntrusted downloads one model's order book and returns the
+// offers a surplus-untrusted quote routes to.
+func FetchSurplusDetailUntrusted(ctx context.Context, marketsURL, model string, floorPct int, blocked []string) ([]TrustedOffer, error) {
+	data, _, err := getCapped(ctx, SurplusBookURL(marketsURL, model), false)
+	if err != nil {
+		return nil, err
+	}
+	return eligibleTrustedOffers(bytes.NewReader(data), floorPct, blocked, "", UntrustedOnly)
 }
 
 // FetchSurplusBookRaw downloads one model's order book as raw JSON, so a caller

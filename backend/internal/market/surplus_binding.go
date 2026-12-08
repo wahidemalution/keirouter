@@ -15,7 +15,7 @@ type StepRoute struct {
 	MarketSlug, Model, Provider string
 }
 
-// TrustedBinding is one surplus-trusted or surplus-fast model referenced by
+// TrustedBinding is one surplus-trusted, surplus-untrusted or surplus-fast model referenced by
 // the chains, with the /min{N} floor of the provider base URL serving it.
 // Provider is the Surplus provider a surplus-trusted@ or surplus-any@
 // <provider>:<model> step pins, lowercased; "" for the plain forms. Kind says
@@ -29,7 +29,7 @@ type TrustedBinding struct {
 
 // BindTrustedSurplus returns the Surplus model names referenced by any chain
 // (chain-level or per-step) through a slug with the given prefix
-// (surplus-trusted: or surplus-fast:). floors maps provider id to its /min{N}
+// (surplus-trusted:, surplus-untrusted: or surplus-fast:). floors maps provider id to its /min{N}
 // floor. Each binding carries the lowest floor among the step providers
 // serving it, so a quote is never stricter than the most permissive route
 // that can reach Surplus.

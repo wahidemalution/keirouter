@@ -3,7 +3,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,8 +19,12 @@ const (
 	marketCacheWriteMult = market.CacheWriteMult
 	// maxSurplusBooksPerSync bounds the distinct order books one sync fetches,
 	// so a large slug set cannot fan out unboundedly.
-	maxSurplusBooksPerSync = 50
+	maxSurplusBooksPerSync = market.MaxSurplusBooksPerSync
 )
+
+// marketSyncDeadline bounds one market sync (see market.SyncDeadline); tests
+// shorten it.
+var marketSyncDeadline = market.SyncDeadline
 
 // MarketCache exposes the live market snapshot for routing decisions.
 func (a *App) MarketCache() *market.SnapshotCache { return a.marketCache }
@@ -47,16 +53,17 @@ func (a *App) fetchMergedModels(ctx context.Context) ([]market.Model, error) {
 	go func() {
 		defer wg.Done()
 		trustedBound := a.boundTrustedSurplusModels(ctx, market.SurplusTrustedPrefix)
+		untrustedBound := a.boundTrustedSurplusModels(ctx, market.SurplusUntrustedPrefix)
 		fastBound := a.boundTrustedSurplusModels(ctx, market.SurplusFastPrefix)
-		names := make([]string, 0, len(trustedBound)+len(fastBound))
-		for _, b := range trustedBound {
-			names = append(names, b.name)
-		}
-		for _, b := range fastBound {
-			names = append(names, b.name)
+		names := make([]string, 0, len(trustedBound)+len(untrustedBound)+len(fastBound))
+		for _, bound := range [][]trustedBinding{trustedBound, untrustedBound, fastBound} {
+			for _, b := range bound {
+				names = append(names, b.name)
+			}
 		}
 		books := a.fetchSurplusBooks(ctx, names)
-		trusted = a.fetchSurplusTrusted(ctx, trustedBound, books)
+		trusted = a.fetchSurplusTrusted(ctx, trustedBound, books, false)
+		trusted = append(trusted, a.fetchSurplusTrusted(ctx, untrustedBound, books, true)...)
 		fast = a.fetchSurplusFast(ctx, fastBound, books)
 	}()
 	wg.Wait()
@@ -78,7 +85,8 @@ func (a *App) fetchMergedModels(ctx context.Context) ([]market.Model, error) {
 	return out, nil
 }
 
-// trustedBinding is one surplus-trusted or surplus-fast model referenced by
+// trustedBinding is one surplus-trusted, surplus-untrusted or surplus-fast
+// model referenced by
 // the chains, with the /min{N} floor of the provider base URL serving it.
 // provider is the pinned Surplus provider of a surplus-trusted@ step, "" for
 // the plain forms.
@@ -145,7 +153,7 @@ func (a *App) fetchSurplusBooks(ctx context.Context, models []string) map[string
 	}
 	bodies := make([][]byte, len(distinct))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
+	sem := make(chan struct{}, market.SurplusBookFetchConcurrency)
 	for i, name := range distinct {
 		wg.Add(1)
 		go func() {
@@ -183,7 +191,9 @@ func (a *App) fetchSurplusBooks(ctx context.Context, models []string) map[string
 // provider's /min{N} floor. A provider binding quotes only that Surplus
 // provider's offers. A missing or empty book drops that slug from the
 // snapshot so routing never prices against stale trusted offers.
-func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, books map[string][]byte) []market.Model {
+// untrusted quotes the plain bindings of surplus-untrusted: instead, from
+// untrusted offers only, keyed surplus-untrusted:<model>.
+func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, books map[string][]byte, untrusted bool) []market.Model {
 	if len(bound) == 0 {
 		return nil
 	}
@@ -195,11 +205,21 @@ func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, b
 	}
 	var models []market.Model
 	for _, b := range bound {
+		// surplus-untrusted has no provider-pinned form and BindTrustedSurplus
+		// never pins under its prefix; skip a pinned binding rather than quote
+		// it under the plain untrusted key.
+		if untrusted && b.provider != "" {
+			continue
+		}
 		book, ok := books[b.name]
 		if !ok {
 			continue
 		}
-		q, err := market.ParseSurplusTrustedBookFor(bytes.NewReader(book), depth, b.floorPct, blocked, b.provider, b.kind == market.PinTrusted)
+		mode := b.kind.Trust()
+		if untrusted {
+			mode = market.UntrustedOnly
+		}
+		q, err := market.ParseSurplusTrustedBookFor(bytes.NewReader(book), depth, b.floorPct, blocked, b.provider, mode)
 		if err != nil || !q.Found {
 			if err != nil {
 				a.log.Debug("surplus trusted book parse failed", "model", b.name, "provider", b.provider, "err", err)
@@ -214,9 +234,12 @@ func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, b
 				q.CapIn, q.CapOut = q.FloorCapIn, q.FloorCapOut
 			}
 		}
-		if b.provider != "" {
+		switch {
+		case untrusted:
+			models = append(models, q.UntrustedModel(b.name))
+		case b.provider != "":
 			models = append(models, q.PinnedModel(b.kind, b.provider, b.name))
-		} else {
+		default:
 			models = append(models, q.Model(b.name))
 		}
 	}
@@ -238,7 +261,7 @@ func (a *App) fetchSurplusFast(ctx context.Context, bound []trustedBinding, book
 	out := make([]market.Model, len(bound))
 	ok := make([]bool, len(bound))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
+	sem := make(chan struct{}, market.SurplusBookFetchConcurrency)
 	for i, b := range bound {
 		book, found := books[b.name]
 		if !found {
@@ -276,9 +299,10 @@ func (a *App) fetchSurplusFast(ctx context.Context, bound []trustedBinding, book
 // enrichSurplusFailover stamps the next-best ask of each Surplus model actually
 // bound by a chain onto the snapshot model, so the safety margin can floor
 // against the fallback cost. It reads the books this sync already fetched and
-// downloads only the missing ones, at most maxSurplusBooksPerSync. It is only
-// called when the safety margin is enabled, and best-effort: a failed book
-// leaves the model's failover unknown (the floor then stays inert for it).
+// downloads only the missing ones, at most maxSurplusBooksPerSync,
+// market.SurplusBookFetchConcurrency at a time. It is only called when the
+// safety margin is enabled, and best-effort: a failed book leaves the model's
+// failover unknown (the floor then stays inert for it).
 func (a *App) enrichSurplusFailover(ctx context.Context, models []market.Model, slugs map[string]bool) []market.Model {
 	if len(slugs) == 0 {
 		return models
@@ -290,6 +314,12 @@ func (a *App) enrichSurplusFailover(ctx context.Context, models []market.Model, 
 	a.surplusBooksMu.Lock()
 	shared := a.surplusBooks
 	a.surplusBooksMu.Unlock()
+	type target struct {
+		idx  int
+		name string
+		book []byte
+	}
+	var targets []target
 	fetched, capped := 0, false
 	for slug := range slugs {
 		idx, ok := bySlug[slug]
@@ -307,21 +337,42 @@ func (a *App) enrichSurplusFailover(ctx context.Context, models []market.Model, 
 				continue
 			}
 			fetched++
-			var err error
-			if book, err = market.FetchSurplusBookRaw(ctx, a.surplusURL, name); err != nil {
-				a.log.Debug("surplus book fetch failed", "model", name, "err", err)
-				continue
-			}
 		}
-		_, _, nextIn, nextOut, found, err := market.ParseSurplusBook(bytes.NewReader(book))
+		targets = append(targets, target{idx: idx, name: name, book: book})
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, market.SurplusBookFetchConcurrency)
+	for i := range targets {
+		if targets[i].book != nil {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			book, err := market.FetchSurplusBookRaw(ctx, a.surplusURL, targets[i].name)
+			if err != nil {
+				a.log.Debug("surplus book fetch failed", "model", targets[i].name, "err", err)
+				return
+			}
+			targets[i].book = book
+		}()
+	}
+	wg.Wait()
+	for _, t := range targets {
+		if t.book == nil {
+			continue
+		}
+		_, _, nextIn, nextOut, found, err := market.ParseSurplusBook(bytes.NewReader(t.book))
 		if err != nil || !found {
 			if err != nil {
-				a.log.Debug("surplus book parse failed", "model", name, "err", err)
+				a.log.Debug("surplus book parse failed", "model", t.name, "err", err)
 			}
 			continue
 		}
-		models[idx].FailoverIn = nextIn
-		models[idx].FailoverOut = nextOut
+		models[t.idx].FailoverIn = nextIn
+		models[t.idx].FailoverOut = nextOut
 	}
 	return models
 }
@@ -331,23 +382,53 @@ func (a *App) enrichSurplusFailover(ctx context.Context, models []market.Model, 
 // absent from the snapshot keep their existing price. Returns the number of
 // chains whose price changed and a non-nil error when any write failed.
 func (a *App) syncChainMarketPrices(ctx context.Context) (int, error) {
-	models, err := a.fetchMergedModels(ctx)
+	start := time.Now()
+	sctx, cancel := context.WithDeadline(ctx, start.Add(marketSyncDeadline))
+	defer cancel()
+	models, err := a.syncSnapshot(sctx, start)
 	if err != nil {
 		return 0, err
 	}
-	a.marketCache.Replace(models)
 	settings := market.LoadSettings(ctx, a.db.Settings().Get)
-	return a.syncChainMarketPricesWithModels(ctx, models, settings)
+	return a.syncChainMarketPricesWithModels(sctx, models, settings)
+}
+
+// syncSnapshot fetches the market under ctx, which carries the sync deadline,
+// and installs the result stamped with start. A sync that overran the
+// deadline fails, even with partial results, so the previous snapshot stays
+// and ages out (market.SnapshotCache.Stale) instead of being refreshed from
+// an incomplete fetch.
+func (a *App) syncSnapshot(ctx context.Context, start time.Time) ([]market.Model, error) {
+	models, err := a.fetchMergedModels(ctx)
+	if err == nil && ctx.Err() != nil {
+		err = fmt.Errorf("market sync overran its %v deadline: %w", marketSyncDeadline, ctx.Err())
+	}
+	if err != nil {
+		return nil, err
+	}
+	a.marketCache.ReplaceAt(models, start)
+	return models, nil
 }
 
 // syncChainMarketPricesWithModels applies an already-fetched snapshot to the
 // stored chains, writing derived rates for any chain whose price changed.
+// ctx's deadline bounds the failover book fetches only; the local reads and
+// writes run to completion.
 func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []market.Model, settings market.Settings) (int, error) {
+	fetchCtx := ctx
+	ctx = context.WithoutCancel(ctx)
 	chains, err := a.db.Chains().ListByTenant(ctx, store.DefaultTenantID)
 	if err != nil {
 		return 0, err
 	}
 
+	// A bound surplus: model left without its failover ask (its book failed,
+	// was capped, or the sync deadline or shutdown cut it) is floored from a
+	// stand-in: its own live ask, so the floor is ask × (1 + safety%). That
+	// never goes below the fresh price without the margin, follows the market
+	// both ways and needs no stored state. It may sit below the real failover
+	// ask, so the sync reports it as a warning.
+	var standIn []string
 	if settings.SafetyMarginEnabled {
 		bound := make(map[string]bool)
 		for _, c := range chains {
@@ -355,7 +436,23 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 				bound[slug] = true
 			}
 		}
-		models = a.enrichSurplusFailover(ctx, models, bound)
+		models = a.enrichSurplusFailover(fetchCtx, models, bound)
+		for i, m := range models {
+			if !bound[m.Slug] || !strings.HasPrefix(m.Slug, market.SurplusPrefix) || (m.FailoverIn > 0 && m.FailoverOut > 0) {
+				continue
+			}
+			standIn = append(standIn, m.Slug)
+			if m.FailoverIn <= 0 {
+				models[i].FailoverIn = m.MinAskIn
+			}
+			if m.FailoverOut <= 0 {
+				models[i].FailoverOut = m.MinAskOut
+			}
+		}
+	}
+	if len(standIn) > 0 {
+		slices.Sort(standIn)
+		a.log.Warn("safety margin priced from a stand-in: failover ask missing", "slugs", standIn, "deadline_cut", fetchCtx.Err() != nil)
 	}
 
 	changed := 0
@@ -382,7 +479,32 @@ func (a *App) syncChainMarketPricesWithModels(ctx context.Context, models []mark
 	if failed > 0 {
 		return changed, fmt.Errorf("%d chain price writes failed", failed)
 	}
+	if len(standIn) > 0 {
+		cause := "order book failed or capped"
+		if fetchCtx.Err() != nil {
+			cause = "the sync deadline cut the order books"
+		}
+		return changed, &market.SyncWarning{Msg: fmt.Sprintf("safety margin priced from the live ask (%s): %s", cause, strings.Join(standIn, ", "))}
+	}
 	return changed, nil
+}
+
+// recordSyncResult stores a scheduled sync's outcome in s. A
+// market.SyncWarning counts as a completed sync whose message stays visible
+// in LastFetchError; any other error leaves LastFetchedAt and the count as
+// they were.
+func recordSyncResult(s *market.Settings, n int, err error) {
+	var warn *market.SyncWarning
+	if err != nil && !errors.As(err, &warn) {
+		s.LastFetchError = err.Error()
+		return
+	}
+	s.LastFetchedAt = time.Now().UTC().Format(time.RFC3339)
+	s.LastFetchError = ""
+	if warn != nil {
+		s.LastFetchError = warn.Error()
+	}
+	s.LastSyncedCount = n
 }
 
 // runMarketSync polls the market feed on the configured interval. The live
@@ -400,29 +522,29 @@ func (a *App) runMarketSync(ctx context.Context) {
 		case <-ticker.C:
 			settings := market.LoadSettings(ctx, a.db.Settings().Get)
 			interval := time.Duration(settings.RefreshIntervalSeconds) * time.Second
+			a.marketCache.SetRefreshInterval(interval)
 			if time.Since(lastRun) < interval {
 				continue
 			}
 			lastRun = time.Now()
-			models, err := a.fetchMergedModels(ctx)
+			sctx, cancel := context.WithDeadline(ctx, lastRun.Add(marketSyncDeadline))
+			models, err := a.syncSnapshot(sctx, lastRun)
 			if err != nil {
+				cancel()
 				a.log.Debug("market fetch failed", "err", err)
 				continue
 			}
-			a.marketCache.Replace(models)
 			if !settings.AutoRefresh {
+				cancel()
 				continue
 			}
-			if n, err := a.syncChainMarketPricesWithModels(ctx, models, settings); err != nil {
-				settings.LastFetchError = err.Error()
-				_ = market.SaveSettings(ctx, a.db.Settings().Set, settings)
-				a.log.Debug("market sync failed", "err", err)
-			} else {
-				settings.LastFetchedAt = time.Now().UTC().Format(time.RFC3339)
-				settings.LastFetchError = ""
-				settings.LastSyncedCount = n
-				_ = market.SaveSettings(ctx, a.db.Settings().Set, settings)
+			n, err := a.syncChainMarketPricesWithModels(sctx, models, settings)
+			cancel()
+			if err != nil {
+				a.log.Debug("market sync", "err", err)
 			}
+			recordSyncResult(&settings, n, err)
+			_ = market.SaveSettings(ctx, a.db.Settings().Set, settings)
 		}
 	}
 }

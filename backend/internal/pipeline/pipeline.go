@@ -475,6 +475,7 @@ func (p *Pipeline) chat(ctx context.Context, req *core.ChatRequest, opts Options
 		// HTTP client uses the right proxy/relay for this account.
 		callCtx, cancelTimeout := withRequestDeadline(core.WithProxy(attemptCtx, attempt.Creds))
 		callCtx, reportFast := p.watchFastAttempt(callCtx, attempt.Target)
+		callCtx = p.watchUntrustedAttempt(callCtx, attempt.Target, req.Metadata.RequestID)
 		resp, callErr := attempt.Conn.Chat(callCtx, attemptReq, attempt.Creds)
 		cancelTimeout() // cancel immediately to avoid timer goroutine leak
 		deadlineHit := callCtx.Err() == context.DeadlineExceeded
@@ -941,6 +942,7 @@ func (p *Pipeline) streamExec(ctx context.Context, req *core.ChatRequest, opts O
 		// policy block, or stall so connector goroutines cannot leak.
 		callCtx, cancelUpstream := p.trackedStreamCallContext(attemptCtx, attempt.Creds, attempt.Target.Provider)
 		callCtx, reportFast := p.watchFastAttempt(callCtx, attempt.Target)
+		callCtx = p.watchUntrustedAttempt(callCtx, attempt.Target, req.Metadata.RequestID)
 
 		// Zero-copy fast path: when the client dialect matches the upstream
 		// dialect, no tools are present (so no argument sanitization needed),

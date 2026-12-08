@@ -290,11 +290,11 @@ export interface MarketPricingSettings {
   markup_percent: number;
   safety_margin_enabled: boolean;
   safety_margin_percent: number;
-  /** Price levels Surplus may fail over across: trusted levels for surplus-trusted, levels above the band for surplus-fast (0 = no ceiling). */
+  /** Price levels Surplus may fail over across: trusted levels for surplus-trusted, untrusted levels for surplus-untrusted, levels above the band for surplus-fast (0 = no ceiling). */
   surplus_fallback_depth: number;
   /** surplus-fast price band above the cheapest available offer, in percent (0 = cheapest only). */
   surplus_fast_tolerance_pct: number;
-  /** Surplus provider ids left out of surplus-trusted and surplus-fast quotes. */
+  /** Surplus provider ids left out of surplus-trusted, surplus-untrusted and surplus-fast quotes. */
   surplus_blocked_providers: string[];
   last_fetched_at: string;
   last_fetch_error?: string;
