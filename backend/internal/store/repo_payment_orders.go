@@ -343,3 +343,48 @@ func (r *PaymentOrderRepo) ListTokenOrdersBySub(ctx context.Context, googleSub s
 	q := r.db.rebind(`SELECT ` + paymentOrderCols + ` FROM payment_orders WHERE product = ? AND google_sub = ? ORDER BY created_at DESC, id DESC`)
 	return r.queryList(ctx, q, ProductToken, googleSub)
 }
+
+// PageCursor is a position in a newest-first list: the stored created_at
+// and the id of the last row of the previous page. The zero value starts at
+// the newest row.
+type PageCursor struct {
+	CreatedAt string
+	ID        string
+}
+
+// PageTokenOrdersBySub returns up to limit of a portal user's token package
+// orders, newest first, starting after the position after. next is the
+// position of the last order returned when more follow, else nil.
+func (r *PaymentOrderRepo) PageTokenOrdersBySub(ctx context.Context, googleSub string, after PageCursor, limit int) (orders []PaymentOrder, next *PageCursor, err error) {
+	where := `product = ? AND google_sub = ?`
+	args := []any{ProductToken, googleSub}
+	if after.ID != "" {
+		where += ` AND (created_at < ? OR (created_at = ? AND id < ?))`
+		args = append(args, after.CreatedAt, after.CreatedAt, after.ID)
+	}
+	q := r.db.rebind(`SELECT ` + paymentOrderCols + `, created_at FROM payment_orders WHERE ` + where +
+		` ORDER BY created_at DESC, id DESC LIMIT ?`)
+	rows, err := r.db.sql.QueryContext(ctx, q, append(args, limit+1)...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: page token orders: %w", err)
+	}
+	defer rows.Close()
+	var raw []string
+	for rows.Next() {
+		var createdRaw string
+		o, err := scanPaymentOrder(func(dest ...any) error { return rows.Scan(append(dest, &createdRaw)...) })
+		if err != nil {
+			return nil, nil, err
+		}
+		orders = append(orders, o)
+		raw = append(raw, createdRaw)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(orders) > limit {
+		orders = orders[:limit]
+		next = &PageCursor{CreatedAt: raw[limit-1], ID: orders[limit-1].ID}
+	}
+	return orders, next, nil
+}

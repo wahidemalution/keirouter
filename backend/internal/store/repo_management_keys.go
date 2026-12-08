@@ -20,6 +20,8 @@ type ManagementKey struct {
 	GoogleSub string
 	Name      string
 	CreatedAt time.Time
+	// AdminDisabled is an admin's disable; the owner cannot lift it.
+	AdminDisabled bool
 }
 
 // ManagementKeyRepo persists management keys.
@@ -30,9 +32,12 @@ func (db *DB) ManagementKeys() *ManagementKeyRepo { return &ManagementKeyRepo{db
 
 const managementKeyCols = `key_id, google_sub, name, created_at`
 
+// managementKeySelectCols are the columns scanManagementKey reads.
+const managementKeySelectCols = managementKeyCols + `, admin_disabled`
+
 // Get returns a management key by its api key id.
 func (r *ManagementKeyRepo) Get(ctx context.Context, keyID string) (ManagementKey, error) {
-	row := r.db.sql.QueryRowContext(ctx, r.db.rebind(`SELECT `+managementKeyCols+` FROM management_keys WHERE key_id = ?`), keyID)
+	row := r.db.sql.QueryRowContext(ctx, r.db.rebind(`SELECT `+managementKeySelectCols+` FROM management_keys WHERE key_id = ?`), keyID)
 	k, err := scanManagementKey(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ManagementKey{}, ErrNotFound
@@ -42,7 +47,7 @@ func (r *ManagementKeyRepo) Get(ctx context.Context, keyID string) (ManagementKe
 
 // ListBySub returns a user's management keys, oldest first.
 func (r *ManagementKeyRepo) ListBySub(ctx context.Context, sub string) ([]ManagementKey, error) {
-	rows, err := r.db.sql.QueryContext(ctx, r.db.rebind(`SELECT `+managementKeyCols+
+	rows, err := r.db.sql.QueryContext(ctx, r.db.rebind(`SELECT `+managementKeySelectCols+
 		` FROM management_keys WHERE google_sub = ? ORDER BY created_at, key_id`), sub)
 	if err != nil {
 		return nil, fmt.Errorf("store: list management keys: %w", err)
@@ -95,14 +100,23 @@ func (r *ManagementKeyRepo) Delete(ctx context.Context, keyID string) error {
 	return nil
 }
 
+// SetAdminDisabled sets an admin's disable of a management key and, in the
+// same transaction, the api key's disabled flag. The caller drops the auth
+// cache.
+func (r *ManagementKeyRepo) SetAdminDisabled(ctx context.Context, keyID string, disabled bool) error {
+	return setAdminDisabled(ctx, r.db, "management_keys", keyID, disabled)
+}
+
 func scanManagementKey(scan func(dest ...any) error) (ManagementKey, error) {
 	var (
 		k       ManagementKey
 		created string
+		admin   int
 	)
-	if err := scan(&k.KeyID, &k.GoogleSub, &k.Name, &created); err != nil {
+	if err := scan(&k.KeyID, &k.GoogleSub, &k.Name, &created, &admin); err != nil {
 		return ManagementKey{}, err
 	}
+	k.AdminDisabled = admin != 0
 	k.CreatedAt = parseTime(created)
 	return k, nil
 }

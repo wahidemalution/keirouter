@@ -25,7 +25,11 @@ const (
 	tokenListMaxLimit     = 100
 )
 
-var errKeyNotFound = newAPIErr(http.StatusNotFound, "key_not_found", "token key not found")
+var (
+	errPackageNotFound = newAPIErr(http.StatusNotFound, "package_not_found", "package not found")
+	errKeyNotFound     = newAPIErr(http.StatusNotFound, "key_not_found", "token key not found")
+	errDisabledByAdmin = newAPIErr(http.StatusForbidden, "disabled_by_admin", "an admin disabled this key; only an admin can enable it")
+)
 
 // tokenFamilyJSON is one family balance in a token key view.
 type tokenFamilyJSON struct {
@@ -47,6 +51,7 @@ type tokenKeyView struct {
 	Name             string            `json:"name"`
 	Display          string            `json:"display"`
 	Disabled         bool              `json:"disabled"`
+	AdminDisabled    bool              `json:"admin_disabled"`
 	CreatedAt        string            `json:"created_at"`
 	ExpiresAt        string            `json:"expires_at"`
 	Active           bool              `json:"active"`
@@ -107,36 +112,46 @@ func (q tokenQuote) json() tokenQuoteJSON {
 	}
 }
 
-// listCursor is a position in a list ordered newest first: the created_at
-// and id of the last item of the previous page.
+// maxClientIDLen caps a key or package id taken from a request; longer ids
+// match nothing and are refused before any lookup or audit.
+const maxClientIDLen = 64
+
+// listCursor is a list position on the wire: the stored created_at and the
+// id of the last item of the previous page.
 type listCursor struct {
-	At time.Time `json:"t"`
-	ID string    `json:"id"`
+	At string `json:"t"`
+	ID string `json:"id"`
 }
 
-func encodeListCursor(at time.Time, id string) string {
-	raw, _ := json.Marshal(listCursor{At: at.UTC(), ID: id})
+func encodeListCursor(c *store.PageCursor) string {
+	if c == nil {
+		return ""
+	}
+	raw, _ := json.Marshal(listCursor{At: c.CreatedAt, ID: c.ID})
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
 var errInvalidCursor = newAPIErr(http.StatusBadRequest, "invalid_cursor", "the cursor is not one this list returned")
 
-func decodeListCursor(s string) (listCursor, *apiErr) {
+// decodeListCursor reads a cursor; "" is the first page. The cursor only
+// narrows a query that is always scoped to the caller, so a cursor from
+// another user's list just pages through the caller's own rows.
+func decodeListCursor(s string) (store.PageCursor, *apiErr) {
+	if s == "" {
+		return store.PageCursor{}, nil
+	}
+	if len(s) > 512 {
+		return store.PageCursor{}, errInvalidCursor
+	}
 	var c listCursor
 	raw, err := base64.RawURLEncoding.DecodeString(s)
-	if err != nil || json.Unmarshal(raw, &c) != nil || c.ID == "" {
-		return listCursor{}, errInvalidCursor
+	if err != nil || json.Unmarshal(raw, &c) != nil || c.ID == "" || len(c.ID) > maxClientIDLen {
+		return store.PageCursor{}, errInvalidCursor
 	}
-	return c, nil
-}
-
-// after reports whether an item at (at, id) comes after c in a newest-first
-// list.
-func (c listCursor) after(at time.Time, id string) bool {
-	if !at.Equal(c.At) {
-		return at.Before(c.At)
+	if _, err := time.Parse(time.RFC3339, c.At); err != nil {
+		return store.PageCursor{}, errInvalidCursor
 	}
-	return id < c.ID
+	return store.PageCursor{CreatedAt: c.At, ID: c.ID}, nil
 }
 
 // clampListLimit applies the default and the cap to a requested page size.
@@ -147,54 +162,23 @@ func clampListLimit(limit int) int {
 	return min(limit, tokenListMaxLimit)
 }
 
-// pageAfter returns the items of a newest-first list that follow cursor, at
-// most limit of them, and the cursor of the next page ("" on the last).
-func pageAfter[T any](items []T, cursor string, limit int, pos func(T) (time.Time, string)) ([]T, string, *apiErr) {
-	limit = clampListLimit(limit)
-	if cursor != "" {
-		c, aerr := decodeListCursor(cursor)
-		if aerr != nil {
-			return nil, "", aerr
-		}
-		start := len(items)
-		for i, it := range items {
-			if at, id := pos(it); c.after(at, id) {
-				start = i
-				break
-			}
-		}
-		items = items[start:]
-	}
-	if len(items) <= limit {
-		return items, "", nil
-	}
-	at, id := pos(items[limit-1])
-	return items[:limit], encodeListCursor(at, id), nil
-}
-
 // listTokenKeys returns a page of sub's token keys, newest first. q, when
 // set, keeps keys whose name or masked display contains it (any case) or
 // whose id is exactly q.
 func (s *Server) listTokenKeys(ctx context.Context, sub, q, cursor string, limit int) (tokenKeyPage, *apiErr) {
-	all, err := s.db.TokenKeys().ListBySubWithAPIKey(ctx, sub)
-	if err != nil {
-		return tokenKeyPage{}, s.internalAPIErr(err)
-	}
-	if q = strings.TrimSpace(q); q != "" {
-		needle := strings.ToLower(q)
-		kept := all[:0]
-		for _, k := range all {
-			if k.KeyID == q || strings.Contains(strings.ToLower(k.Name), needle) || strings.Contains(strings.ToLower(k.Display), needle) {
-				kept = append(kept, k)
-			}
-		}
-		all = kept
-	}
-	page, next, aerr := pageAfter(all, cursor, limit, func(k store.TokenKeyListing) (time.Time, string) { return k.CreatedAt, k.KeyID })
+	after, aerr := decodeListCursor(cursor)
 	if aerr != nil {
 		return tokenKeyPage{}, aerr
 	}
-	out := tokenKeyPage{Keys: make([]tokenKeyView, 0, len(page)), NextCursor: next}
+	q = strings.TrimSpace(q)
+	if utf8.RuneCountInString(q) > maxTokenKeyNameLen {
+		return tokenKeyPage{Keys: []tokenKeyView{}}, nil
+	}
+	page, next, err := s.db.TokenKeys().PageBySub(ctx, sub, q, after, clampListLimit(limit))
+	if err != nil {
+		return tokenKeyPage{}, s.internalAPIErr(err)
+	}
+	out := tokenKeyPage{Keys: make([]tokenKeyView, 0, len(page)), NextCursor: encodeListCursor(next)}
 	now := time.Now()
 	for _, k := range page {
 		v, err := s.tokenKeyViewOf(ctx, k.TokenKey, k.Display, k.Disabled, now)
@@ -208,7 +192,11 @@ func (s *Server) listTokenKeys(ctx context.Context, sub, q, cursor string, limit
 
 // ownedTokenKey returns sub's token key keyID with its api key, or 404
 // key_not_found when keyID is not a token key of sub.
+// It is the one place the ownership rule lives; ownTokenKey builds on it.
 func (s *Server) ownedTokenKey(ctx context.Context, sub, keyID string) (store.TokenKey, store.APIKey, *apiErr) {
+	if keyID == "" || len(keyID) > maxClientIDLen {
+		return store.TokenKey{}, store.APIKey{}, errKeyNotFound
+	}
 	tk, err := s.db.TokenKeys().Get(ctx, keyID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && tk.GoogleSub != sub) {
 		return store.TokenKey{}, store.APIKey{}, errKeyNotFound
@@ -246,7 +234,7 @@ func (s *Server) tokenKeyViewOf(ctx context.Context, tk store.TokenKey, display 
 		return tokenKeyView{}, err
 	}
 	v := tokenKeyView{
-		ID: tk.KeyID, Name: tk.Name, Display: display, Disabled: disabled,
+		ID: tk.KeyID, Name: tk.Name, Display: display, Disabled: disabled, AdminDisabled: tk.AdminDisabled,
 		CreatedAt: tk.CreatedAt.UTC().Format(time.RFC3339),
 		Families:  make([]tokenFamilyJSON, 0, len(fams)),
 		RPMLimit:  tk.RPMLimit, ConcurrencyLimit: tk.ConcurrencyLimit,
@@ -288,9 +276,15 @@ func (s *Server) renameTokenKey(ctx context.Context, sub, keyID, name string) (t
 
 // setTokenKeyDisabled disables or enables sub's token key keyID. A disabled
 // key is refused on every route from the next request on this instance.
+// A key an admin disabled cannot be enabled by its owner (403
+// disabled_by_admin).
 func (s *Server) setTokenKeyDisabled(ctx context.Context, sub, keyID string, disabled bool) (tokenKeyView, *apiErr) {
-	if _, _, aerr := s.ownedTokenKey(ctx, sub, keyID); aerr != nil {
+	tk, _, aerr := s.ownedTokenKey(ctx, sub, keyID)
+	if aerr != nil {
 		return tokenKeyView{}, aerr
+	}
+	if !disabled && tk.AdminDisabled {
+		return tokenKeyView{}, errDisabledByAdmin
 	}
 	if err := s.identity.SetDisabled(ctx, keyID, disabled); err != nil {
 		return tokenKeyView{}, s.internalAPIErr(err)
@@ -346,7 +340,11 @@ func (s *Server) quoteTokenOrder(ctx context.Context, sub, packageID string) (to
 	if err != nil {
 		return tokenQuote{}, s.internalAPIErr(err)
 	}
-	pkg, err := s.db.TokenPackages().Get(ctx, strings.TrimSpace(packageID))
+	packageID = strings.TrimSpace(packageID)
+	if len(packageID) > maxClientIDLen {
+		return tokenQuote{}, errPackageNotFound
+	}
+	pkg, err := s.db.TokenPackages().Get(ctx, packageID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !pkg.Enabled) {
 		return tokenQuote{}, newAPIErr(http.StatusNotFound, "package_not_found", "package not found")
 	}
@@ -367,19 +365,19 @@ func (s *Server) quoteTokenOrder(ctx context.Context, sub, packageID string) (to
 // listTokenOrders returns a page of sub's token package orders, newest
 // first.
 func (s *Server) listTokenOrders(ctx context.Context, sub, cursor string, limit int) (tokenOrderPage, *apiErr) {
-	orders, err := s.db.PaymentOrders().ListTokenOrdersBySub(ctx, sub)
-	if err != nil {
-		return tokenOrderPage{}, s.internalAPIErr(err)
-	}
-	page, next, aerr := pageAfter(orders, cursor, limit, func(o store.PaymentOrder) (time.Time, string) { return o.CreatedAt, o.ID })
+	after, aerr := decodeListCursor(cursor)
 	if aerr != nil {
 		return tokenOrderPage{}, aerr
+	}
+	page, next, err := s.db.PaymentOrders().PageTokenOrdersBySub(ctx, sub, after, clampListLimit(limit))
+	if err != nil {
+		return tokenOrderPage{}, s.internalAPIErr(err)
 	}
 	names, err := s.tokenPackageNames(ctx)
 	if err != nil {
 		return tokenOrderPage{}, s.internalAPIErr(err)
 	}
-	out := tokenOrderPage{Orders: make([]tokenOrderView, 0, len(page)), NextCursor: next}
+	out := tokenOrderPage{Orders: make([]tokenOrderView, 0, len(page)), NextCursor: encodeListCursor(next)}
 	for _, o := range page {
 		out.Orders = append(out.Orders, tokenOrderViewOf(o, names))
 	}
@@ -468,4 +466,26 @@ func (s *Server) paygBalanceOf(ctx context.Context, sub string) (tokenBalanceJSO
 		}
 	}
 	return out, nil
+}
+
+// setTokenKeyAdminDisabled is an admin's disable or enable of a token key.
+// It also sets the api key's disabled flag, so the key stops (or works) from
+// the next request; the owner cannot lift an admin disable.
+func (s *Server) setTokenKeyAdminDisabled(ctx context.Context, keyID string, disabled bool) error {
+	if err := s.db.TokenKeys().SetAdminDisabled(ctx, keyID, disabled); err != nil {
+		return err
+	}
+	s.identity.InvalidateAuthCacheForKey(keyID)
+	s.invalidateTokenSub(keyID)
+	return nil
+}
+
+// setManagementKeyAdminDisabled is an admin's disable or enable of a
+// management key; managementAuth refuses an admin-disabled key.
+func (s *Server) setManagementKeyAdminDisabled(ctx context.Context, keyID string, disabled bool) error {
+	if err := s.db.ManagementKeys().SetAdminDisabled(ctx, keyID, disabled); err != nil {
+		return err
+	}
+	s.identity.InvalidateAuthCacheForKey(keyID)
+	return nil
 }

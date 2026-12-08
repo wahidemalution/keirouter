@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mydisha/keirouter/backend/internal/crypto"
@@ -25,6 +26,8 @@ type TokenKey struct {
 	ConcurrencyLimit *int64
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	// AdminDisabled is an admin's disable; the owner cannot lift it.
+	AdminDisabled bool
 }
 
 // TokenKeyRepo persists token keys.
@@ -34,6 +37,10 @@ type TokenKeyRepo struct{ db *DB }
 func (db *DB) TokenKeys() *TokenKeyRepo { return &TokenKeyRepo{db: db} }
 
 const tokenKeyCols = `key_id, google_sub, name, sealed_dek, sealed_ct, expires_at, rpm_limit, concurrency_limit, created_at, updated_at`
+
+// tokenKeySelectCols are the columns scanTokenKey reads. Inserts leave
+// admin_disabled to its default.
+const tokenKeySelectCols = tokenKeyCols + `, admin_disabled`
 
 // Get returns a token key by its api key id.
 func (r *TokenKeyRepo) Get(ctx context.Context, keyID string) (TokenKey, error) {
@@ -46,7 +53,7 @@ func (r *TokenKeyRepo) GetOnTx(ctx context.Context, tx *sql.Tx, keyID string) (T
 }
 
 func (r *TokenKeyRepo) get(ctx context.Context, q sqlQueryRower, keyID string) (TokenKey, error) {
-	row := q.QueryRowContext(ctx, r.db.rebind(`SELECT `+tokenKeyCols+` FROM token_keys WHERE key_id = ?`), keyID)
+	row := q.QueryRowContext(ctx, r.db.rebind(`SELECT `+tokenKeySelectCols+` FROM token_keys WHERE key_id = ?`), keyID)
 	k, err := scanTokenKey(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TokenKey{}, ErrNotFound
@@ -54,7 +61,7 @@ func (r *TokenKeyRepo) get(ctx context.Context, q sqlQueryRower, keyID string) (
 	return k, err
 }
 
-const tokenKeysBySubQuery = `SELECT ` + tokenKeyCols + ` FROM token_keys WHERE google_sub = ? ORDER BY created_at, key_id`
+const tokenKeysBySubQuery = `SELECT ` + tokenKeySelectCols + ` FROM token_keys WHERE google_sub = ? ORDER BY created_at, key_id`
 
 // ListBySub returns a user's token keys, oldest first.
 func (r *TokenKeyRepo) ListBySub(ctx context.Context, sub string) ([]TokenKey, error) {
@@ -68,7 +75,7 @@ func (r *TokenKeyRepo) ListBySubOnTx(ctx context.Context, tx *sql.Tx, sub string
 
 // List returns every token key, newest first.
 func (r *TokenKeyRepo) List(ctx context.Context) ([]TokenKey, error) {
-	return r.list(ctx, r.db.sql, `SELECT `+tokenKeyCols+` FROM token_keys ORDER BY created_at DESC, key_id`)
+	return r.list(ctx, r.db.sql, `SELECT `+tokenKeySelectCols+` FROM token_keys ORDER BY created_at DESC, key_id`)
 }
 
 func (r *TokenKeyRepo) list(ctx context.Context, qr sqlQueryer, q string, args ...any) ([]TokenKey, error) {
@@ -95,34 +102,85 @@ type TokenKeyListing struct {
 	Disabled bool
 }
 
-// ListBySubWithAPIKey returns a user's token keys with their api key's
-// display and disabled flag, newest first.
-func (r *TokenKeyRepo) ListBySubWithAPIKey(ctx context.Context, sub string) ([]TokenKeyListing, error) {
-	q := r.db.rebind(`SELECT t.key_id, t.google_sub, t.name, t.sealed_dek, t.sealed_ct, t.expires_at, t.rpm_limit,
-		t.concurrency_limit, t.created_at, t.updated_at, a.display, a.disabled
+// PageBySub returns up to limit of a user's token keys with their api key's
+// display and disabled flag, newest first, starting after the position
+// after (the zero cursor starts at the newest). q, when set, keeps keys
+// whose name or display contains it (any case) or whose id is q. next is the
+// position of the last key returned when more follow, else nil.
+func (r *TokenKeyRepo) PageBySub(ctx context.Context, sub, q string, after PageCursor, limit int) (keys []TokenKeyListing, next *PageCursor, err error) {
+	where := []string{`t.google_sub = ?`}
+	args := []any{sub}
+	if q != "" {
+		like := "%" + escapeLike(strings.ToLower(q)) + "%"
+		where = append(where, `(LOWER(t.name) LIKE ? ESCAPE '\' OR LOWER(a.display) LIKE ? ESCAPE '\' OR t.key_id = ?)`)
+		args = append(args, like, like, q)
+	}
+	if after.ID != "" {
+		where = append(where, `(t.created_at < ? OR (t.created_at = ? AND t.key_id < ?))`)
+		args = append(args, after.CreatedAt, after.CreatedAt, after.ID)
+	}
+	query := r.db.rebind(`SELECT t.key_id, t.google_sub, t.name, t.sealed_dek, t.sealed_ct, t.expires_at, t.rpm_limit,
+		t.concurrency_limit, t.created_at, t.updated_at, t.admin_disabled, a.display, a.disabled, t.created_at
 		FROM token_keys t JOIN api_keys a ON a.id = t.key_id
-		WHERE t.google_sub = ? ORDER BY t.created_at DESC, t.key_id DESC`)
-	rows, err := r.db.sql.QueryContext(ctx, q, sub)
+		WHERE ` + strings.Join(where, " AND ") + `
+		ORDER BY t.created_at DESC, t.key_id DESC LIMIT ?`)
+	rows, err := r.db.sql.QueryContext(ctx, query, append(args, limit+1)...)
 	if err != nil {
-		return nil, fmt.Errorf("store: list token keys: %w", err)
+		return nil, nil, fmt.Errorf("store: page token keys: %w", err)
 	}
 	defer rows.Close()
-	var out []TokenKeyListing
+	var raw []string
 	for rows.Next() {
 		var (
-			l        TokenKeyListing
-			disabled int
+			l          TokenKeyListing
+			disabled   int
+			createdRaw string
 		)
 		l.TokenKey, err = scanTokenKey(func(dest ...any) error {
-			return rows.Scan(append(dest, &l.Display, &disabled)...)
+			return rows.Scan(append(dest, &l.Display, &disabled, &createdRaw)...)
 		})
 		if err != nil {
-			return nil, fmt.Errorf("store: scan token key: %w", err)
+			return nil, nil, fmt.Errorf("store: scan token key: %w", err)
 		}
 		l.Disabled = disabled != 0
-		out = append(out, l)
+		keys = append(keys, l)
+		raw = append(raw, createdRaw)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(keys) > limit {
+		keys = keys[:limit]
+		next = &PageCursor{CreatedAt: raw[limit-1], ID: keys[limit-1].KeyID}
+	}
+	return keys, next, nil
+}
+
+// SetAdminDisabled sets an admin's disable of a token key and, in the same
+// transaction, the api key's disabled flag. The caller drops the auth cache.
+func (r *TokenKeyRepo) SetAdminDisabled(ctx context.Context, keyID string, disabled bool) error {
+	return setAdminDisabled(ctx, r.db, "token_keys", keyID, disabled)
+}
+
+// setAdminDisabled writes admin_disabled on table (a fixed name from this
+// package) and api_keys.disabled for keyID in one transaction.
+func setAdminDisabled(ctx context.Context, db *DB, table, keyID string, disabled bool) error {
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, db.rebind(`UPDATE `+table+` SET admin_disabled = ? WHERE key_id = ?`), boolToInt(disabled), keyID)
+	if err != nil {
+		return fmt.Errorf("store: set %s admin disabled: %w", table, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, db.rebind(`UPDATE api_keys SET disabled = ? WHERE id = ?`), boolToInt(disabled), keyID); err != nil {
+		return fmt.Errorf("store: set api key disabled: %w", err)
+	}
+	return tx.Commit()
 }
 
 // CountBySubOnTx counts a user's token keys within a transaction.
@@ -341,10 +399,12 @@ func scanTokenKey(scan func(dest ...any) error) (TokenKey, error) {
 		dek, ct                   string
 		expires, created, updated string
 		rpm, conc                 sql.NullInt64
+		adminDisabled             int
 	)
-	if err := scan(&k.KeyID, &k.GoogleSub, &k.Name, &dek, &ct, &expires, &rpm, &conc, &created, &updated); err != nil {
+	if err := scan(&k.KeyID, &k.GoogleSub, &k.Name, &dek, &ct, &expires, &rpm, &conc, &created, &updated, &adminDisabled); err != nil {
 		return TokenKey{}, err
 	}
+	k.AdminDisabled = adminDisabled != 0
 	k.SealedKey = crypto.Sealed{WrappedDEK: dek, Ciphertext: ct}
 	k.RPMLimit, k.ConcurrencyLimit = int64PtrOf(rpm), int64PtrOf(conc)
 	k.ExpiresAt = parseTime(expires)

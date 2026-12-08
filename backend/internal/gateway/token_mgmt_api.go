@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -41,7 +42,7 @@ func (s *Server) managementAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := extractToken(r)
 		if token == "" {
-			writeError(w, http.StatusUnauthorized, "missing API key")
+			writeAPIErr(w, newAPIErr(http.StatusUnauthorized, "unauthorized", "missing API key"))
 			return
 		}
 		key, err := s.identity.Authenticate(r.Context(), token)
@@ -51,7 +52,7 @@ func (s *Server) managementAuth(next http.Handler) http.Handler {
 					return
 				}
 				s.recordAuthFailure(r)
-				writeError(w, http.StatusUnauthorized, "invalid API key")
+				writeAPIErr(w, newAPIErr(http.StatusUnauthorized, "unauthorized", "invalid API key"))
 				return
 			}
 			s.log.Error("management auth lookup failed", "err", err)
@@ -72,6 +73,10 @@ func (s *Server) managementAuth(next http.Handler) http.Handler {
 		}
 		if err != nil {
 			writeAPIErr(w, s.internalAPIErr(err))
+			return
+		}
+		if mk.AdminDisabled {
+			writeAPIErr(w, errDisabledByAdmin)
 			return
 		}
 		user, err := s.db.PortalUsers().GetBySub(r.Context(), mk.GoogleSub)
@@ -105,23 +110,25 @@ func (s *Server) mountManagementAPI(r chi.Router) {
 }
 
 // mgmtAudit records a management API mutation, attributed to the
-// management key. details must never hold a key plaintext.
+// management key. details must never hold a key plaintext. Every value a
+// client could choose is cut to a bounded length, so the log cannot be
+// padded through a refused request.
 func (s *Server) mgmtAudit(r *http.Request, c mgmtCaller, action, resourceID string, status int, details map[string]string) {
 	if s.audit == nil {
 		return
 	}
 	ev := audit.Event{
 		TenantID: adminTenant, Action: action, ActorType: audit.ActorAPIKey, ActorID: c.KeyID,
-		ClientIP: s.clientIP(r), UserAgent: r.UserAgent(), Method: r.Method, Route: r.URL.Path,
-		StatusCode: status, Outcome: audit.OutcomeForStatus(status),
-		ResourceType: "token_keys", ResourceID: resourceID,
+		ClientIP: s.clientIP(r), UserAgent: truncateString(r.UserAgent(), 256), Method: r.Method,
+		Route: truncateString(r.URL.Path, 256), StatusCode: status, Outcome: audit.OutcomeForStatus(status),
+		ResourceType: "token_keys", ResourceID: truncateString(resourceID, maxClientIDLen),
 		RequestID: middleware.GetReqID(r.Context()), Details: map[string]string{"google_sub": c.User.GoogleSub},
 	}
 	if action == "token_api.order" {
 		ev.ResourceType = "token_orders"
 	}
 	for k, v := range details {
-		ev.Details[k] = v
+		ev.Details[k] = truncateString(v, maxClientIDLen)
 	}
 	ev.TraceID, ev.SpanID = audit.ParseTraceparent(r.Header.Get("traceparent"))
 	s.audit.Record(ev)
@@ -135,6 +142,29 @@ func mgmtRequest(w http.ResponseWriter, r *http.Request) (mgmtCaller, bool) {
 		writeAPIErr(w, newAPIErr(http.StatusInternalServerError, "internal_error", "internal server error"))
 	}
 	return c, ok
+}
+
+// decodeMgmtJSON decodes a request body into v, writing 400 invalid_json on
+// failure. It returns false when the caller should stop.
+func decodeMgmtJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		writeAPIErr(w, newAPIErr(http.StatusBadRequest, "invalid_json", "the body is not valid JSON for this endpoint"))
+		return false
+	}
+	return true
+}
+
+// mgmtKeyID returns the {id} URL parameter, writing 404 key_not_found for
+// one too long to be a key id, before any lookup or audit.
+func mgmtKeyID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := chi.URLParam(r, "id")
+	if id == "" || len(id) > maxClientIDLen {
+		writeAPIErr(w, errKeyNotFound)
+		return "", false
+	}
+	return id, true
 }
 
 // listParams reads cursor and limit. limit must be a whole number; values
@@ -215,7 +245,16 @@ func (s *Server) mgmtCreateOrder(w http.ResponseWriter, r *http.Request) {
 		Name         string `json:"name"`
 		TermsVersion string `json:"terms_version"`
 	}
-	if !decodeJSON(w, r, &body) {
+	if !decodeMgmtJSON(w, r, &body) {
+		return
+	}
+	// Over-long ids match nothing; refuse them before they reach the log.
+	if len(strings.TrimSpace(body.KeyID)) > maxClientIDLen {
+		writeAPIErr(w, errKeyNotFound)
+		return
+	}
+	if len(strings.TrimSpace(body.PackageID)) > maxClientIDLen {
+		writeAPIErr(w, errPackageNotFound)
 		return
 	}
 	res, aerr := s.buyTokenPackageFromBalance(r.Context(), c.User, balanceOrderInput{
@@ -279,7 +318,11 @@ func (s *Server) mgmtGetKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	v, aerr := s.tokenKeyDetail(r.Context(), c.User.GoogleSub, chi.URLParam(r, "id"))
+	id, ok := mgmtKeyID(w, r)
+	if !ok {
+		return
+	}
+	v, aerr := s.tokenKeyDetail(r.Context(), c.User.GoogleSub, id)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -292,13 +335,16 @@ func (s *Server) mgmtRenameKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	id, ok := mgmtKeyID(w, r)
+	if !ok {
+		return
+	}
 	var body struct {
 		Name string `json:"name"`
 	}
-	if !decodeJSON(w, r, &body) {
+	if !decodeMgmtJSON(w, r, &body) {
 		return
 	}
-	id := chi.URLParam(r, "id")
 	v, aerr := s.renameTokenKey(r.Context(), c.User.GoogleSub, id, body.Name)
 	s.writeMgmtKeyResult(w, r, c, "token_api.key.rename", id, v, aerr)
 }
@@ -320,7 +366,10 @@ func (s *Server) mgmtSetDisabled(w http.ResponseWriter, r *http.Request, disable
 	if disabled {
 		action = "token_api.key.disable"
 	}
-	id := chi.URLParam(r, "id")
+	id, ok := mgmtKeyID(w, r)
+	if !ok {
+		return
+	}
 	v, aerr := s.setTokenKeyDisabled(r.Context(), c.User.GoogleSub, id, disabled)
 	s.writeMgmtKeyResult(w, r, c, action, id, v, aerr)
 }
@@ -342,7 +391,10 @@ func (s *Server) mgmtRotateKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id := chi.URLParam(r, "id")
+	id, ok := mgmtKeyID(w, r)
+	if !ok {
+		return
+	}
 	plaintext, aerr := s.rotateTokenKey(r.Context(), c.User.GoogleSub, id)
 	if aerr != nil {
 		s.mgmtAudit(r, c, "token_api.key.rotate", id, aerr.Status, map[string]string{"code": aerr.Code})
@@ -358,7 +410,10 @@ func (s *Server) mgmtDeleteKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id := chi.URLParam(r, "id")
+	id, ok := mgmtKeyID(w, r)
+	if !ok {
+		return
+	}
 	if aerr := s.deleteTokenKey(r.Context(), c.User.GoogleSub, id); aerr != nil {
 		s.mgmtAudit(r, c, "token_api.key.delete", id, aerr.Status, map[string]string{"code": aerr.Code})
 		writeAPIErr(w, aerr)

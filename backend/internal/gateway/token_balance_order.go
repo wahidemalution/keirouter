@@ -430,23 +430,13 @@ func (s *Server) balanceOrderReplayOf(existing store.PaymentOrder, sub string, i
 	return balanceOrderResult{Order: existing, KeyID: existing.TokenKeyID, Replayed: true}, nil
 }
 
-// ownTokenKey returns the user's token key keyID: 404 key_not_found when it
-// is not theirs, 409 token_key_disabled when it is disabled.
+// ownTokenKey returns the user's token key keyID for a top-up: 404
+// key_not_found when it is not theirs (ownedTokenKey), 409
+// token_key_disabled when it is disabled.
 func (s *Server) ownTokenKey(ctx context.Context, sub, keyID string) (store.TokenKey, *apiErr) {
-	notFound := newAPIErr(http.StatusNotFound, "key_not_found", "token key not found")
-	tk, err := s.db.TokenKeys().Get(ctx, keyID)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && tk.GoogleSub != sub) {
-		return store.TokenKey{}, notFound
-	}
-	if err != nil {
-		return store.TokenKey{}, s.internalAPIErr(err)
-	}
-	key, err := s.identity.Get(ctx, keyID)
-	if errors.Is(err, store.ErrNotFound) {
-		return store.TokenKey{}, notFound
-	}
-	if err != nil {
-		return store.TokenKey{}, s.internalAPIErr(err)
+	tk, key, aerr := s.ownedTokenKey(ctx, sub, keyID)
+	if aerr != nil {
+		return store.TokenKey{}, aerr
 	}
 	if key.Disabled {
 		return store.TokenKey{}, newAPIErr(http.StatusConflict, "token_key_disabled", "the token key is disabled")

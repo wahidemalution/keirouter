@@ -249,9 +249,13 @@ func TestPaygAndTokenKeysRefusedOnManagementRoutes(t *testing.T) {
 	require.Empty(t, tokenOrdersOf(t, m.s, famSub))
 	require.Len(t, tokenKeysOf(t, m.s, famSub), 1)
 
-	// No key and a bad key keep the usual 401.
-	require.Equal(t, http.StatusUnauthorized, m.call(t, http.MethodGet, "/v1/balance", "", "").Code)
-	require.Equal(t, http.StatusUnauthorized, m.call(t, http.MethodGet, "/v1/balance", "", "sk-not-a-key").Code)
+	// No key and a bad key keep the usual 401, with a code on these routes.
+	requireCode(t, m.call(t, http.MethodGet, "/v1/balance", "", ""), http.StatusUnauthorized, "unauthorized")
+	requireCode(t, m.call(t, http.MethodGet, "/v1/balance", "", "sk-not-a-key"), http.StatusUnauthorized, "unauthorized")
+	// The model routes' 401 shape is unchanged.
+	modelRec := m.call(t, http.MethodGet, "/v1/models", "", "sk-not-a-key")
+	require.Equal(t, http.StatusUnauthorized, modelRec.Code)
+	require.Equal(t, "", apiErrCode(t, modelRec))
 
 	// A key with the scope but no management_keys row is refused.
 	ctx := t.Context()
@@ -420,7 +424,7 @@ func TestManagementAPIBuyNewKeyReturnsPlaintextOnce(t *testing.T) {
 	rec = m.call(t, http.MethodPost, "/v1/token-orders", buyBody("tp-20m", "", strings.Repeat("n", 81)), m.mgmtKey, "Idempotency-Key", "order-3")
 	requireCode(t, rec, http.StatusBadRequest, "invalid_name")
 	rec = m.call(t, http.MethodPost, "/v1/token-orders", `{"package_id":"tp-20m"`, m.mgmtKey, "Idempotency-Key", "order-4")
-	require.Equal(t, http.StatusBadRequest, rec.Code)
+	requireCode(t, rec, http.StatusBadRequest, "invalid_json")
 }
 
 func TestManagementAPIRequiresIdempotencyKey(t *testing.T) {
@@ -490,6 +494,7 @@ func TestManagementAPIRenameEnableDisable(t *testing.T) {
 	rec := m.call(t, http.MethodPatch, path, `{"name":"  build bot  "}`, m.mgmtKey)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, "build bot", decodeInto[mgmtKeyView](t, rec).Name)
+	requireCode(t, m.call(t, http.MethodPatch, path, `{"name":`, m.mgmtKey), http.StatusBadRequest, "invalid_json")
 	for _, bad := range []string{`{"name":""}`, `{"name":"   "}`, `{"name":"` + strings.Repeat("é", 81) + `"}`} {
 		requireCode(t, m.call(t, http.MethodPatch, path, bad, m.mgmtKey), http.StatusBadRequest, "invalid_name")
 	}
@@ -624,4 +629,169 @@ func TestPortalClaimRefusesManagementKey(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, portalReq(http.MethodPost, "/portal/auth/claim", `{"api_key":"`+plain+`"}`, tok))
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+}
+
+func TestManagementAPIRefusesOverlongIDs(t *testing.T) {
+	m := newMgmtFix(t)
+	rec := audit.New(m.h.db.Audit(), nil, audit.Config{DefaultTenantID: store.DefaultTenantID})
+	t.Cleanup(func() { rec.Stop(time.Second) })
+	m.s.audit = rec
+
+	long := strings.Repeat("a", 65)
+	path := "/v1/token-keys/" + long
+	for _, rt := range []struct{ method, path, body string }{
+		{http.MethodGet, path, ""},
+		{http.MethodPatch, path, `{"name":"x"}`},
+		{http.MethodPost, path + "/enable", ""},
+		{http.MethodPost, path + "/disable", ""},
+		{http.MethodPost, path + "/rotate", ""},
+		{http.MethodDelete, path, ""},
+	} {
+		requireCode(t, m.call(t, rt.method, rt.path, rt.body, m.mgmtKey), http.StatusNotFound, "key_not_found")
+	}
+	requireCode(t, m.call(t, http.MethodPost, "/v1/token-orders", buyBody("tp-20m", long, ""), m.mgmtKey, "Idempotency-Key", "l-1"),
+		http.StatusNotFound, "key_not_found")
+	requireCode(t, m.call(t, http.MethodPost, "/v1/token-orders", buyBody(strings.Repeat("p", 5000), "", ""), m.mgmtKey, "Idempotency-Key", "l-2"),
+		http.StatusNotFound, "package_not_found")
+	requireCode(t, m.call(t, http.MethodGet, "/v1/token-orders/quote?package_id="+long, "", m.mgmtKey), http.StatusNotFound, "package_not_found")
+	require.Empty(t, auditRows(t, m.h.db, rec), "nothing reached the audit log")
+	require.Empty(t, tokenOrdersOf(t, m.s, famSub))
+
+	// Defence in depth: whatever a caller passes, the audit row is bounded.
+	req := httptest.NewRequest(http.MethodPost, "/v1/token-keys/"+strings.Repeat("r", 300), nil)
+	req.Header.Set("User-Agent", strings.Repeat("u", 1000))
+	m.s.mgmtAudit(req, mgmtCaller{KeyID: m.mgmtID, User: store.PortalUser{GoogleSub: famSub}}, "token_api.key.rename",
+		strings.Repeat("x", 1000), http.StatusNotFound, map[string]string{"package_id": strings.Repeat("y", 1000)})
+	rows := auditRows(t, m.h.db, rec)
+	require.Len(t, rows, 1)
+	require.LessOrEqual(t, len(rows[0].Target), 64)
+	require.LessOrEqual(t, len(rows[0].HTTPRoute), 256)
+	require.LessOrEqual(t, len(rows[0].UserAgent), 256)
+	require.NotContains(t, rows[0].Detail, strings.Repeat("y", 65))
+}
+
+// insertTokenOrder stores a gateway token order for sub created at at.
+func insertTokenOrder(t *testing.T, s *Server, sub, id string, at time.Time) {
+	t.Helper()
+	require.NoError(t, s.db.PaymentOrders().Create(t.Context(), store.PaymentOrder{
+		ID: id, TenantID: store.DefaultTenantID, KeyID: "k-" + sub, GoogleSub: sub, AmountIDR: 15000,
+		Status: store.PaymentPending, Provider: "sumopod", ProviderPaymentID: "pay-" + id,
+		CreatedAt: at, UpdatedAt: at, Product: store.ProductToken, TokenPackageID: "tp-days-15",
+	}))
+}
+
+func TestManagementAPIPagingIsScopedPerUser(t *testing.T) {
+	m := newMgmtFix(t)
+	now := time.Now().Truncate(time.Second)
+	// A: 5 orders, two of them in the same second; B: 2 orders, 2 keys.
+	for i, d := range []time.Duration{0, -time.Minute, -time.Minute, -2 * time.Minute, -3 * time.Minute} {
+		insertTokenOrder(t, m.s, famSub, fmt.Sprintf("ord-a-%d", i), now.Add(d))
+	}
+	addMgmtPortalUser(t, m.s, "sub-b")
+	bKey, _ := createManagementKey(t, m.s, "sub-b")
+	insertTokenOrder(t, m.s, "sub-b", "ord-b-0", now.Add(-30*time.Second))
+	insertTokenOrder(t, m.s, "sub-b", "ord-b-1", now.Add(-90*time.Minute))
+	_, bk1 := createTokenKey(t, m.s, "sub-b", now.Add(time.Hour))
+	_, bk2 := createTokenKey(t, m.s, "sub-b", now.Add(time.Hour))
+
+	type orderPage struct {
+		Orders []struct {
+			ID string `json:"id"`
+		} `json:"orders"`
+		NextCursor string `json:"next_cursor"`
+	}
+	var seen []string
+	cursor, aCursor := "", ""
+	for range 10 {
+		p := decodeInto[orderPage](t, m.call(t, http.MethodGet, "/v1/token-orders?limit=2&cursor="+cursor, "", m.mgmtKey))
+		for _, o := range p.Orders {
+			seen = append(seen, o.ID)
+		}
+		if aCursor == "" {
+			aCursor = p.NextCursor
+		}
+		if p.NextCursor == "" {
+			break
+		}
+		cursor = p.NextCursor
+	}
+	require.Equal(t, []string{"ord-a-0", "ord-a-2", "ord-a-1", "ord-a-3", "ord-a-4"}, seen, "newest first, ties by id, each once")
+
+	// A's cursor in B's hands pages only B's rows.
+	p := decodeInto[orderPage](t, m.call(t, http.MethodGet, "/v1/token-orders?cursor="+aCursor, "", bKey))
+	for _, o := range p.Orders {
+		require.True(t, strings.HasPrefix(o.ID, "ord-b-"), o.ID)
+	}
+	require.Len(t, p.Orders, 1, "B's orders older than A's cursor position")
+
+	type keyPage struct {
+		Keys []struct {
+			ID string `json:"id"`
+		} `json:"keys"`
+		NextCursor string `json:"next_cursor"`
+	}
+	ak := decodeInto[keyPage](t, m.call(t, http.MethodGet, "/v1/token-keys?limit=1", "", m.mgmtKey))
+	require.Len(t, ak.Keys, 1)
+	require.Equal(t, m.keyID, ak.Keys[0].ID)
+	require.Empty(t, ak.NextCursor)
+	// A forged cursor at the far future pages B's keys only.
+	forged := encodeListCursor(&store.PageCursor{CreatedAt: "2999-01-01T00:00:00Z", ID: "zzz"})
+	bk := decodeInto[keyPage](t, m.call(t, http.MethodGet, "/v1/token-keys?cursor="+forged, "", bKey))
+	var ids []string
+	for _, k := range bk.Keys {
+		ids = append(ids, k.ID)
+	}
+	require.ElementsMatch(t, []string{bk1, bk2}, ids)
+	// LIKE wildcards in q are literal.
+	empty := decodeInto[keyPage](t, m.call(t, http.MethodGet, "/v1/token-keys?q=%25", "", bKey))
+	require.Empty(t, empty.Keys)
+	// A cursor with a bad timestamp is refused.
+	bad := encodeListCursor(&store.PageCursor{CreatedAt: "yesterday", ID: "x"})
+	requireCode(t, m.call(t, http.MethodGet, "/v1/token-keys?cursor="+bad, "", m.mgmtKey), http.StatusBadRequest, "invalid_cursor")
+}
+
+func TestTokenKeyAdminDisableIsAuthoritative(t *testing.T) {
+	m := newMgmtFix(t)
+	ctx := t.Context()
+	path := "/v1/token-keys/" + m.keyID
+	require.NoError(t, m.s.setTokenKeyAdminDisabled(ctx, m.keyID, true))
+	require.Equal(t, http.StatusUnauthorized, m.chatWith(t, m.tokenKey))
+
+	view := decodeInto[mgmtKeyView](t, m.call(t, http.MethodGet, path, "", m.mgmtKey))
+	require.True(t, view.Disabled)
+	require.Contains(t, m.call(t, http.MethodGet, path, "", m.mgmtKey).Body.String(), `"admin_disabled":true`)
+
+	requireCode(t, m.call(t, http.MethodPost, path+"/enable", "", m.mgmtKey), http.StatusForbidden, "disabled_by_admin")
+	require.Equal(t, http.StatusUnauthorized, m.chatWith(t, m.tokenKey), "enable changed nothing")
+	// Disabling again is allowed and changes nothing either.
+	require.Equal(t, http.StatusOK, m.call(t, http.MethodPost, path+"/disable", "", m.mgmtKey).Code)
+
+	// Rotate hands out a new key that stays disabled.
+	rot := m.call(t, http.MethodPost, path+"/rotate", "", m.mgmtKey)
+	require.Equal(t, http.StatusOK, rot.Code, rot.Body.String())
+	fresh := decodeInto[map[string]string](t, rot)["key"]
+	require.Equal(t, http.StatusUnauthorized, m.chatWith(t, fresh))
+	k, err := m.s.identity.Get(ctx, m.keyID)
+	require.NoError(t, err)
+	require.True(t, k.Disabled)
+
+	// The admin lifts it; the owner can then disable and enable as usual.
+	require.NoError(t, m.s.setTokenKeyAdminDisabled(ctx, m.keyID, false))
+	require.Equal(t, http.StatusOK, m.chatWith(t, fresh))
+	require.Equal(t, http.StatusOK, m.call(t, http.MethodPost, path+"/disable", "", m.mgmtKey).Code)
+	require.Equal(t, http.StatusOK, m.call(t, http.MethodPost, path+"/enable", "", m.mgmtKey).Code)
+	require.Equal(t, http.StatusOK, m.chatWith(t, fresh))
+	require.ErrorIs(t, m.s.setTokenKeyAdminDisabled(ctx, "no-such-key", true), store.ErrNotFound)
+}
+
+func TestManagementKeyAdminDisableIsAuthoritative(t *testing.T) {
+	m := newMgmtFix(t)
+	ctx := t.Context()
+	require.NoError(t, m.s.setManagementKeyAdminDisabled(ctx, m.mgmtID, true))
+	requireCode(t, m.call(t, http.MethodGet, "/v1/balance", "", m.mgmtKey), http.StatusUnauthorized, "unauthorized")
+	// Even with the api key re-enabled by another path, the admin disable holds.
+	require.NoError(t, m.s.identity.SetDisabled(ctx, m.mgmtID, false))
+	requireCode(t, m.call(t, http.MethodGet, "/v1/balance", "", m.mgmtKey), http.StatusForbidden, "disabled_by_admin")
+	require.NoError(t, m.s.setManagementKeyAdminDisabled(ctx, m.mgmtID, false))
+	require.Equal(t, http.StatusOK, m.call(t, http.MethodGet, "/v1/balance", "", m.mgmtKey).Code)
 }
