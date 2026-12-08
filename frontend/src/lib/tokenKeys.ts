@@ -92,6 +92,18 @@ export function keyNameError(name: string, required: boolean): string | null {
   return null;
 }
 
+/**
+ * IDR to USD micros at rateMicros (micro-IDR per USD), rounded up like the
+ * server's idrToMicrosUp, so a package's dollar figure matches its quote.
+ * Null when either side is missing.
+ */
+export function idrToMicrosUp(idr: number, rateMicros: number): number | null {
+  if (!Number.isSafeInteger(idr) || idr <= 0 || !Number.isSafeInteger(rateMicros) || rateMicros <= 0) return null;
+  const num = BigInt(idr) * 1_000_000_000_000n;
+  const den = BigInt(rateMicros);
+  return Number((num + den - 1n) / den);
+}
+
 /** USD micros as dollars with cents, for balance and balance-after figures. */
 export function formatMicrosUSD(micros: number): string {
   const usd = (Number.isFinite(micros) ? micros : 0) / 1e6;

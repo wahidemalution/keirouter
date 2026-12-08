@@ -1295,7 +1295,7 @@ function UsersPanel() {
     <Panel
       icon={Users}
       title="Token package users"
-      subtitle="Everyone who holds a token key or a management key. Open a user to see their keys, management keys and orders, to disable a key or to correct a balance."
+      subtitle="Everyone who holds a token key or a management key. Search an email to find any portal user, including one who hasn't bought yet, and set their discount or key limit before the first order. Open a user to see their keys, management keys and orders, to disable a key or to correct a balance."
     >
       <div className="border-b border-line px-4 py-3" role="search" aria-label="Filter users">
         <label className="relative block min-w-0 sm:w-80">

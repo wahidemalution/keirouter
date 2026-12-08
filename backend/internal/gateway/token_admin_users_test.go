@@ -138,6 +138,14 @@ func TestAdminTokenUsersListAndSearch(t *testing.T) {
 	require.Equal(t, 0, list("?q="+url.QueryEscape("%")).Total, "LIKE wildcards match literally")
 	require.Equal(t, "sub-d", list("?q=sub-d").Users[0].GoogleSub, "an exact google sub matches")
 
+	// A search also finds portal users without keys, so an admin can set a
+	// discount or key limit before their first purchase.
+	keyless := list("?q=" + url.QueryEscape("sub-c@"))
+	require.Equal(t, 1, keyless.Total)
+	require.Equal(t, adminTokenUser{GoogleSub: "sub-c", Email: "sub-c@example.com"}, keyless.Users[0])
+	require.Equal(t, "sub-c", list("?q=sub-c").Users[0].GoogleSub, "an exact google sub of a keyless user matches")
+	require.Equal(t, 4, list("?q="+url.QueryEscape("@example.com")).Total, "holders and the keyless user")
+
 	for _, bad := range []string{"?q=" + url.QueryEscape("a\x01b"), "?q=" + url.QueryEscape(strings.Repeat("x", 201)),
 		"?limit=abc", "?limit=0", "?page=0", "?page=x", "?page=1000001"} {
 		rec := f.admin(t, http.MethodGet, "/token-packages/users"+bad, "")
@@ -482,6 +490,30 @@ func TestAdminDiscountValidatesAndAudits(t *testing.T) {
 	require.Equal(t, "loyal customer", byAfter["20"]["reason"], "control characters are stripped")
 	require.Equal(t, "20", byAfter["90"]["discount_before"])
 	require.Len(t, byAfter["90"]["reason"], 500)
+}
+
+// A user who has never bought has no keys, yet the admin finds them by
+// search and sets both values ahead of the first order.
+func TestAdminSetsDiscountAndKeyLimitBeforeFirstPurchase(t *testing.T) {
+	f := newPortalTokFix(t)
+	addMgmtPortalUser(t, f.s, "sub-new")
+
+	rec := f.admin(t, http.MethodPut, "/token-packages/users/sub-new/discount", `{"discount_pct":25,"reason":"new client deal"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = f.admin(t, http.MethodPut, "/token-packages/users/sub-new/key-limit", `{"token_key_limit":7,"reason":"new client deal"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = f.admin(t, http.MethodGet, "/token-packages/users?q="+url.QueryEscape("sub-new@"), "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	page := decodeInto[adminTokenUsersPage](t, rec)
+	require.Equal(t, 1, page.Total)
+	require.Equal(t, adminTokenUser{GoogleSub: "sub-new", Email: "sub-new@example.com", TokenKeyLimit: 7, DiscountPct: 25}, page.Users[0])
+
+	rec = f.admin(t, http.MethodGet, "/token-packages/users", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	for _, u := range decodeInto[adminTokenUsersPage](t, rec).Users {
+		require.NotEqual(t, "sub-new", u.GoogleSub, "the unfiltered list keeps holders only")
+	}
 }
 
 func TestAdminKeyLimitValidatesAndAudits(t *testing.T) {

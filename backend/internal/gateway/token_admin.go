@@ -576,7 +576,8 @@ func positiveQueryInt(r *http.Request, name string, def, max int) (int, bool) {
 }
 
 // adminListTokenUsers returns a page of the users holding token or
-// management keys, by email. q searches emails and key displays and names.
+// management keys, by email. q searches emails and key displays and names,
+// and also finds portal users without keys.
 // A limit above the cap is cut to it.
 func (s *Server) adminListTokenUsers(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))

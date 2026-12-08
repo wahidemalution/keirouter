@@ -23,7 +23,7 @@ import { formatTokens } from "../../lib/format";
 import { groupOffersByFamily } from "../../lib/publicApi";
 import { safeHttpUrl } from "../../lib/safeUrl";
 import {
-  KEY_NAME_MAX, UNKNOWN_PURCHASE_OUTCOME, afterPurchase, discountedIDR, formatMicrosUSD, keyLabel, keyNameError, purchaseAttempt,
+  KEY_NAME_MAX, UNKNOWN_PURCHASE_OUTCOME, afterPurchase, discountedIDR, formatMicrosUSD, idrToMicrosUp, keyLabel, keyNameError, purchaseAttempt,
   purchaseResultOf, purchaseSig, quoteIsComplete, type PurchaseAttempt, type TokenErrorInfo,
 } from "../../lib/tokenKeys";
 import { portal } from "../../lib/portalRoutes";
@@ -51,33 +51,48 @@ function packageTerms(p: TokenPackageOffer): string {
   return parts.join(" · ");
 }
 
-/** A price, with the normal price struck through when the user's discount lowers it. */
-function Price({ normal, pay, className }: { normal: number; pay: number; className: string }) {
-  if (pay >= normal) return <span className={className}>{formatIDR(normal)}</span>;
+/**
+ * A price, with the normal price struck through when the user's discount
+ * lowers it, and the price in dollars underneath once the rate is known.
+ */
+function Price({ normal, pay, usdMicros, className }: { normal: number; pay: number; usdMicros?: number | null; className: string }) {
+  const discounted = pay < normal;
   return (
     <span className="flex flex-col items-end leading-tight">
-      <s className="text-[12px] font-normal tabular-nums text-fg-muted">
-        <span className="sr-only">Normal price </span>
-        {formatIDR(normal)}
-      </s>
+      {discounted && (
+        <s className="text-[12px] font-normal tabular-nums text-fg-muted">
+          <span className="sr-only">Normal price </span>
+          {formatIDR(normal)}
+        </s>
+      )}
       <span className={className}>
-        <span className="sr-only">Your price </span>
-        {formatIDR(pay)}
+        {discounted && <span className="sr-only">Your price </span>}
+        {formatIDR(discounted ? pay : normal)}
       </span>
+      {usdMicros != null && (
+        <span className="mt-0.5 text-[12px] font-normal tabular-nums text-fg-muted">
+          <span className="sr-only">In US dollars, about </span>
+          <span aria-hidden="true">≈ </span>
+          {formatMicrosUSD(usdMicros)}
+        </span>
+      )}
     </span>
   );
 }
 
 function PackageRow({
-  pkg, selected, volumeSave, userDiscount, onSelect,
+  pkg, selected, volumeSave, userDiscount, rateMicros, onSelect,
 }: {
   pkg: TokenPackageOffer;
   selected: boolean;
   volumeSave: number;
   userDiscount: number;
+  /** Micro-IDR per USD from the quote; 0 until it loads. */
+  rateMicros: number;
   onSelect: () => void;
 }) {
   const isDays = pkg.kind === "days";
+  const pay = discountedIDR(pkg.price_idr, userDiscount);
   return (
     <ChoiceCell selected={selected} onSelect={onSelect} className="border-b border-r border-line">
       <span className="flex min-w-0 flex-1 flex-col gap-1">
@@ -96,7 +111,8 @@ function PackageRow({
       <span className="shrink-0 self-center">
         <Price
           normal={pkg.price_idr}
-          pay={discountedIDR(pkg.price_idr, userDiscount)}
+          pay={pay}
+          usdMicros={idrToMicrosUp(pay, rateMicros)}
           className="text-[16px] font-semibold tabular-nums text-fg"
         />
       </span>
@@ -267,6 +283,8 @@ function TokenBuy() {
   });
   const q = quote.data && quote.data.package_id === quoteFor ? quote.data : undefined;
   const userDiscount = q?.discount_pct ?? 0;
+  // The admin's USD rate, manual or auto-refreshed, as the quote used it.
+  const rateMicros = q?.rate_micros ?? 0;
   const pickedQuote = picked && q?.package_id === picked.id ? q : undefined;
 
   const minGateway = payCfg.data?.min_topup_idr ? formatIDR(payCfg.data.min_topup_idr) : undefined;
@@ -443,6 +461,7 @@ function TokenBuy() {
                           selected={pickedId === p.id}
                           volumeSave={discountPct(p, g.base)}
                           userDiscount={userDiscount}
+                          rateMicros={rateMicros}
                           onSelect={() => {
                             setPickedId(p.id);
                             clearRefusal();
@@ -460,6 +479,7 @@ function TokenBuy() {
                           selected={pickedId === p.id}
                           volumeSave={0}
                           userDiscount={userDiscount}
+                          rateMicros={rateMicros}
                           onSelect={() => {
                             setPickedId(p.id);
                             clearRefusal();
@@ -556,7 +576,19 @@ function TokenBuy() {
                   <dt className="text-[13px] text-fg-muted">You pay</dt>
                   <dd>
                     {picked && pickedQuote ? (
-                      <Price normal={pickedQuote.normal_idr} pay={pickedQuote.pay_idr} className="text-[18px] font-semibold tabular-nums text-fg" />
+                      <>
+                        <Price
+                          normal={pickedQuote.normal_idr}
+                          pay={pickedQuote.pay_idr}
+                          usdMicros={pickedQuote.pay_micros > 0 ? pickedQuote.pay_micros : null}
+                          className="text-[18px] font-semibold tabular-nums text-fg"
+                        />
+                        {pickedQuote.rate_micros > 0 && (
+                          <span className="mt-0.5 block text-right text-[12px] tabular-nums text-fg-muted">
+                            at {formatIDR(pickedQuote.rate_micros / 1e6)} per USD
+                          </span>
+                        )}
+                      </>
                     ) : picked && quote.isFetching ? (
                       <span className="text-[13px] text-fg-muted">Checking price…</span>
                     ) : (

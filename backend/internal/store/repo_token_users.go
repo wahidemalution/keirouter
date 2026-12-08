@@ -123,6 +123,13 @@ const tokenUserCols = `h.google_sub, COALESCE(p.email, ''), COALESCE(p.token_key
 const tokenHolders = `(SELECT google_sub FROM token_keys UNION SELECT google_sub FROM management_keys) h
 	LEFT JOIN portal_users p ON p.google_sub = h.google_sub`
 
+// tokenSearchable is tokenHolders plus every portal user, so a search finds
+// a user who has never bought and the admin can set their discount or key
+// limit ahead of the first order.
+const tokenSearchable = `(SELECT google_sub FROM token_keys UNION SELECT google_sub FROM management_keys
+		UNION SELECT google_sub FROM portal_users) h
+	LEFT JOIN portal_users p ON p.google_sub = h.google_sub`
+
 func tokenUserColArgs(now, spendSince time.Time) []any {
 	return []any{formatTime(now), ProductToken, string(PaymentCompleted), formatTime(spendSince)}
 }
@@ -139,14 +146,16 @@ func scanTokenUser(scan func(dest ...any) error) (TokenUserSummary, error) {
 
 // PageTokenUsers returns up to limit users holding at least one token key or
 // management key, by email then google sub, skipping offset, with the total
-// that match. q, when set, keeps users whose email, or the display or name
+// that match. q, when set, searches every portal user too, keys or not, and
+// keeps users whose email, or the display or name
 // of one of whose keys, contains it (any case), or whose google sub or key
 // id is q. Spend30dIDR sums the user's completed token orders, gateway and
 // balance paid, paid at or after spendSince. ActiveKeys counts enabled keys
 // with a family balance that expires after now.
 func (r *TokenKeyRepo) PageTokenUsers(ctx context.Context, q string, offset, limit int, now, spendSince time.Time) ([]TokenUserSummary, int, error) {
-	where, whereArgs := "", []any{}
+	from, where, whereArgs := tokenHolders, "", []any{}
 	if q != "" {
+		from = tokenSearchable
 		like := "%" + escapeLike(strings.ToLower(q)) + "%"
 		where = ` WHERE (LOWER(COALESCE(p.email, '')) LIKE ? ESCAPE '\' OR h.google_sub = ?
 			OR EXISTS (SELECT 1 FROM token_keys t JOIN api_keys a ON a.id = t.key_id WHERE t.google_sub = h.google_sub
@@ -156,12 +165,12 @@ func (r *TokenKeyRepo) PageTokenUsers(ctx context.Context, q string, offset, lim
 		whereArgs = []any{like, q, like, like, q, like, like, q}
 	}
 	var total int64
-	if err := r.db.sql.QueryRowContext(ctx, r.db.rebind(`SELECT COUNT(*) FROM `+tokenHolders+where), whereArgs...).Scan(&total); err != nil {
+	if err := r.db.sql.QueryRowContext(ctx, r.db.rebind(`SELECT COUNT(*) FROM `+from+where), whereArgs...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("store: count token users: %w", err)
 	}
 	args := append(tokenUserColArgs(now, spendSince), whereArgs...)
 	args = append(args, limit, offset)
-	rows, err := r.db.sql.QueryContext(ctx, r.db.rebind(`SELECT `+tokenUserCols+` FROM `+tokenHolders+where+`
+	rows, err := r.db.sql.QueryContext(ctx, r.db.rebind(`SELECT `+tokenUserCols+` FROM `+from+where+`
 		ORDER BY LOWER(COALESCE(p.email, '')), h.google_sub LIMIT ? OFFSET ?`), args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: page token users: %w", err)
