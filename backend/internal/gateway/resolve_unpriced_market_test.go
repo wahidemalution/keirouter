@@ -96,7 +96,7 @@ func TestUnpricedGuardSkipsTokenKeys(t *testing.T) {
 	}))
 	tx, err := db.SQL().BeginTx(ctx, nil)
 	require.NoError(t, err)
-	require.NoError(t, db.TokenSubscriptions().CreateOnTx(ctx, tx, store.TokenSubscription{
+	require.NoError(t, db.TokenKeys().CreateOnTx(ctx, tx, store.TokenKey{
 		GoogleSub: "sub-unpriced", KeyID: token.Record.ID, ExpiresAt: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
 	}))
 	require.NoError(t, tx.Commit())
