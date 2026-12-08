@@ -178,13 +178,13 @@ func (s *Server) handlePortalClaim(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "the bansos key cannot be claimed")
 		return
 	}
-	// A token key is bound through its token subscription; claiming it as
-	// PAYG would let credit and token billing mix on one key.
-	if _, err := s.db.TokenSubscriptions().GetByKey(r.Context(), key.ID); err == nil {
-		writeError(w, http.StatusForbidden, "a token package key cannot be claimed")
-		return
-	} else if !errors.Is(err, store.ErrNotFound) {
+	// A token key is bound through its token_keys row; claiming it as PAYG
+	// would let credit and token billing mix on one key.
+	if isToken, err := s.isTokenKey(r.Context(), key.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	} else if isToken {
+		writeError(w, http.StatusForbidden, "a token package key cannot be claimed")
 		return
 	}
 	email, _ := s.auth.SessionEmail(portalSessionToken(r))
@@ -501,17 +501,19 @@ func (s *Server) adminDeletePortalUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the bansos key is managed from the Bansos page")
 		return
 	}
-	// The token key would outlive the binding: the subscription row cascades
-	// away with the portal user, leaving a key with no expiry.
-	tsub, err := s.db.TokenSubscriptions().GetBySub(r.Context(), sub)
-	switch {
-	case err == nil:
-		if err := s.identity.Delete(r.Context(), tsub.KeyID); err != nil {
-			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
-			return
-		}
-		s.invalidateTokenSub(tsub.KeyID)
-	case !errors.Is(err, store.ErrNotFound):
+	// The token keys would outlive the binding: their token_keys rows
+	// cascade away with the portal user, leaving keys with no expiry. They
+	// go first, with their family balances and budgets.
+	tkeys, err := s.db.TokenKeys().ListBySub(r.Context(), sub)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	}
+	ids := make([]string, 0, len(tkeys))
+	for _, k := range tkeys {
+		ids = append(ids, k.KeyID)
+	}
+	if err := s.deleteTokenKeys(r.Context(), sub, ids); err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
@@ -698,7 +700,7 @@ func (s *Server) adminRotatePortalUserKey(w http.ResponseWriter, r *http.Request
 // rotateKeyMaterial mints new key material for an existing key in place. The
 // id stays the same, so plan, budget, top-ups, usage, routing and portal
 // bindings all carry over; only the secret changes and the old plaintext stops
-// authenticating. Revealable copies (portal user, token subscription) are
+// authenticating. Revealable copies (portal user, token key) are
 // resealed with the new plaintext so a reveal never returns the dead key.
 func (s *Server) rotateKeyMaterial(ctx context.Context, existing store.APIKey) (identity.Issued, error) {
 	issued, err := s.identity.Generate(existing.TenantID, existing.ProjectID, existing.Name)
@@ -710,8 +712,8 @@ func (s *Server) rotateKeyMaterial(ctx context.Context, existing store.APIKey) (
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return identity.Issued{}, err
 	}
-	tokenSub, err := s.db.TokenSubscriptions().GetByKey(ctx, existing.ID)
-	hasTokenCopy := err == nil && tokenSub.SealedKey.WrappedDEK != ""
+	tokenKey, err := s.db.TokenKeys().Get(ctx, existing.ID)
+	hasTokenCopy := err == nil && tokenKey.SealedKey.WrappedDEK != ""
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return identity.Issued{}, err
 	}
@@ -734,7 +736,7 @@ func (s *Server) rotateKeyMaterial(ctx context.Context, existing store.APIKey) (
 			}
 		}
 		if hasTokenCopy {
-			if err := s.db.TokenSubscriptions().SetSealedKeyByKey(ctx, existing.ID, sealed); err != nil {
+			if err := s.db.TokenKeys().SetSealedKey(ctx, existing.ID, sealed); err != nil {
 				return identity.Issued{}, err
 			}
 		}

@@ -132,7 +132,7 @@ func TestAdminTokenSettingsRoundTrip(t *testing.T) {
 func TestAdminTokenSubscriptionsList(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "ts1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	recordTokens(t, s, "u1", sub.KeyID, 0, 1234)
 
@@ -154,7 +154,7 @@ func TestAdminTokenSubscriptionsList(t *testing.T) {
 func TestAdminTokenOverview(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "ov1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	recordTokens(t, s, "ov-u1", sub.KeyID, 0, 1234)
 	recordTokens(t, s, "ov-u2", sub.KeyID, 0, 766)

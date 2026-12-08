@@ -138,14 +138,14 @@ func TestAdminKeyRoutingModelSettings(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "locked")
 }
 
-// makeTokenKey gives the fixture's key an active token subscription.
+// makeTokenKey makes the fixture's key an active token key.
 func makeTokenKey(t *testing.T, f *modelSettingsFixture) {
 	t.Helper()
 	ctx := context.Background()
 	now := time.Now()
 	tx, err := f.srv.db.SQL().BeginTx(ctx, nil)
 	require.NoError(t, err)
-	require.NoError(t, f.srv.db.TokenSubscriptions().CreateOnTx(ctx, tx, store.TokenSubscription{
+	require.NoError(t, f.srv.db.TokenKeys().CreateOnTx(ctx, tx, store.TokenKey{
 		GoogleSub: "sub-model-settings", KeyID: f.keyID, ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now,
 	}))
 	require.NoError(t, tx.Commit())

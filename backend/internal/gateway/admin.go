@@ -786,17 +786,29 @@ func (s *Server) adminDeleteKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the bansos key is managed from the Bansos page")
 		return
 	}
-	// Deleting a portal user's PAYG key cascades away the binding and its token
-	// subscription; the token key's cached expiry must not outlive them.
-	var orphanTokenKey string
-	if u, err := s.db.PortalUsers().GetByKey(r.Context(), id); err == nil {
-		tsub, err := s.db.TokenSubscriptions().GetBySub(r.Context(), u.GoogleSub)
-		switch {
-		case err == nil:
-			orphanTokenKey = tsub.KeyID
-		case !errors.Is(err, store.ErrNotFound):
+	// A token key goes with its family balances and their budgets.
+	if tk, err := s.db.TokenKeys().Get(r.Context(), id); err == nil {
+		if err := s.deleteTokenKeys(r.Context(), tk.GoogleSub, []string{id}); err != nil {
 			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	} else if !errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	}
+	// Deleting a portal user's PAYG key cascades away the binding and its
+	// token_keys rows; the token keys' cached expiry must not outlive them.
+	var orphanTokenKeys []string
+	if u, err := s.db.PortalUsers().GetByKey(r.Context(), id); err == nil {
+		keys, err := s.db.TokenKeys().ListBySub(r.Context(), u.GoogleSub)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+			return
+		}
+		for _, k := range keys {
+			orphanTokenKeys = append(orphanTokenKeys, k.KeyID)
 		}
 	} else if !errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
@@ -807,8 +819,8 @@ func (s *Server) adminDeleteKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateTokenSub(id)
-	if orphanTokenKey != "" {
-		s.invalidateTokenSub(orphanTokenKey)
+	for _, k := range orphanTokenKeys {
+		s.invalidateTokenSub(k)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

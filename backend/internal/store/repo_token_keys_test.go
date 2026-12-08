@@ -394,9 +394,10 @@ func TestTokenKeysHealFromSubscriptions(t *testing.T) {
 	require.NoError(t, createBalance(t, db, TokenFamilyBalance{ID: "bn", GoogleSub: "sub-n", FamilyID: "f", BudgetID: "bud-n",
 		ExpiresAt: now, CreatedAt: now, UpdatedAt: now}))
 
-	copied, owned, err := db.TokenKeys().HealFromSubscriptions(ctx)
+	copied, synced, owned, err := db.TokenKeys().HealFromSubscriptions(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, copied)
+	require.Zero(t, synced)
 	require.Equal(t, 1, owned)
 
 	k, err := db.TokenKeys().Get(ctx, "tok-h")
@@ -412,9 +413,10 @@ func TestTokenKeysHealFromSubscriptions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "", orphan[0].KeyID)
 
-	copied, owned, err = db.TokenKeys().HealFromSubscriptions(ctx)
+	copied, synced, owned, err = db.TokenKeys().HealFromSubscriptions(ctx)
 	require.NoError(t, err)
 	require.Zero(t, copied)
+	require.Zero(t, synced)
 	require.Zero(t, owned)
 }
 
@@ -472,9 +474,10 @@ func TestRestorePre0076BackupHealsTokenKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, keys)
 
-	copied, owned, err := dst.TokenKeys().HealFromSubscriptions(ctx)
+	copied, synced, owned, err := dst.TokenKeys().HealFromSubscriptions(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 2, copied)
+	require.Zero(t, synced)
 	require.Equal(t, 2, owned)
 	for _, u := range []string{"a", "b"} {
 		bals, err := dst.TokenFamilyBalances().ListByKey(ctx, "tok-"+u)
@@ -484,4 +487,127 @@ func TestRestorePre0076BackupHealsTokenKeys(t *testing.T) {
 		require.Equal(t, "bud-"+u, bals[0].BudgetID)
 		require.True(t, bals[0].ExpiresAt.Equal(now.Add(time.Hour)))
 	}
+}
+
+// An owner-less balance in a family where the user's key already holds a
+// balance stays owner-less; the rest of the heal still commits, every start.
+func TestTokenKeysHealSkipsBalanceCollision(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	seedKeyAndUser(t, db, "sub-c", "payg-c", "tok-c")
+	seedKeyAndUser(t, db, "sub-d", "payg-d", "tok-d")
+	now := time.Now().UTC().Truncate(time.Second)
+
+	tx := mustTx(t, db)
+	for _, u := range []string{"c", "d"} {
+		require.NoError(t, db.TokenSubscriptions().CreateOnTx(ctx, tx, TokenSubscription{GoogleSub: "sub-" + u, KeyID: "tok-" + u,
+			ExpiresAt: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now}))
+	}
+	require.NoError(t, tx.Commit())
+	// sub-c's key already holds a balance in f; an owner-less one in f and
+	// one in g are left from before.
+	require.NoError(t, createBalance(t, db, TokenFamilyBalance{ID: "owned", GoogleSub: "sub-c", KeyID: "tok-c", FamilyID: "f",
+		BudgetID: "bud-1", ExpiresAt: now, CreatedAt: now, UpdatedAt: now}))
+	require.NoError(t, createBalance(t, db, TokenFamilyBalance{ID: "clash", GoogleSub: "sub-c", FamilyID: "f",
+		BudgetID: "bud-2", ExpiresAt: now, CreatedAt: now, UpdatedAt: now}))
+	require.NoError(t, createBalance(t, db, TokenFamilyBalance{ID: "free", GoogleSub: "sub-c", FamilyID: "g",
+		BudgetID: "bud-3", ExpiresAt: now, CreatedAt: now, UpdatedAt: now}))
+	require.NoError(t, createBalance(t, db, TokenFamilyBalance{ID: "other", GoogleSub: "sub-d", FamilyID: "f",
+		BudgetID: "bud-4", ExpiresAt: now, CreatedAt: now, UpdatedAt: now}))
+
+	for run := range 2 {
+		copied, synced, owned, err := db.TokenKeys().HealFromSubscriptions(ctx)
+		require.NoError(t, err, "run %d", run)
+		require.Zero(t, synced)
+		if run == 0 {
+			require.Equal(t, 2, copied)
+			require.Equal(t, 2, owned)
+		} else {
+			require.Zero(t, copied)
+			require.Zero(t, owned)
+		}
+	}
+
+	byKey := func(keyID string) []string {
+		bals, err := db.TokenFamilyBalances().ListByKey(ctx, keyID)
+		require.NoError(t, err)
+		var ids []string
+		for _, b := range bals {
+			ids = append(ids, b.ID)
+		}
+		return ids
+	}
+	require.ElementsMatch(t, []string{"owned", "free"}, byKey("tok-c"))
+	require.Equal(t, []string{"other"}, byKey("tok-d"))
+	all, err := db.TokenFamilyBalances().ListBySub(ctx, "sub-c")
+	require.NoError(t, err)
+	for _, b := range all {
+		if b.ID == "clash" {
+			require.Equal(t, "", b.KeyID, "the colliding balance stays owner-less")
+		}
+	}
+}
+
+// A subscription written after its token key (by a build that still wrote
+// token_subscriptions) re-syncs the key's expiry, limits and sealed key once;
+// a key written after its subscription keeps its own values.
+func TestTokenKeysHealSyncsNewerSubscription(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	seedKeyAndUser(t, db, "sub-s", "payg-s", "tok-s")
+	seedKeyAndUser(t, db, "sub-k", "payg-k", "tok-k")
+	old := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	later := old.Add(30 * time.Minute)
+
+	tx := mustTx(t, db)
+	// Both keys start equal to their subscriptions.
+	for _, u := range []string{"s", "k"} {
+		sub := TokenSubscription{GoogleSub: "sub-" + u, KeyID: "tok-" + u,
+			SealedKey: crypto.Sealed{WrappedDEK: "d0", Ciphertext: "c0"}, ExpiresAt: old.Add(time.Hour),
+			RPMLimit: int64p(5), ConcurrencyLimit: int64p(2), CreatedAt: old, UpdatedAt: old}
+		require.NoError(t, db.TokenSubscriptions().CreateOnTx(ctx, tx, sub))
+	}
+	require.NoError(t, tx.Commit())
+	copied, synced, _, err := db.TokenKeys().HealFromSubscriptions(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 2, copied)
+	require.Zero(t, synced)
+
+	// sub-s: the old build renewed the subscription after the copy.
+	_, err = db.SQL().ExecContext(ctx, db.rebind(`UPDATE token_subscriptions SET expires_at = ?, rpm_limit = ?, concurrency_limit = NULL,
+		sealed_dek = 'd1', sealed_ct = 'c1', updated_at = ? WHERE google_sub = ?`),
+		formatTime(old.Add(48*time.Hour)), 9, formatTime(later), "sub-s")
+	require.NoError(t, err)
+	// sub-k: the key moved on after the copy; its stale subscription changed
+	// earlier than that.
+	_, err = db.SQL().ExecContext(ctx, db.rebind(`UPDATE token_keys SET expires_at = ?, rpm_limit = ?, updated_at = ? WHERE key_id = ?`),
+		formatTime(old.Add(72*time.Hour)), 11, formatTime(later.Add(time.Minute)), "tok-k")
+	require.NoError(t, err)
+	_, err = db.SQL().ExecContext(ctx, db.rebind(`UPDATE token_subscriptions SET expires_at = ?, rpm_limit = ?, updated_at = ? WHERE google_sub = ?`),
+		formatTime(old.Add(24*time.Hour)), 3, formatTime(later), "sub-k")
+	require.NoError(t, err)
+
+	copied, synced, _, err = db.TokenKeys().HealFromSubscriptions(ctx)
+	require.NoError(t, err)
+	require.Zero(t, copied)
+	require.Equal(t, 1, synced)
+
+	s, err := db.TokenKeys().Get(ctx, "tok-s")
+	require.NoError(t, err)
+	require.True(t, s.ExpiresAt.Equal(old.Add(48*time.Hour)))
+	require.Equal(t, int64p(9), s.RPMLimit)
+	require.Nil(t, s.ConcurrencyLimit)
+	require.Equal(t, crypto.Sealed{WrappedDEK: "d1", Ciphertext: "c1"}, s.SealedKey)
+	require.True(t, s.UpdatedAt.Equal(later))
+
+	k, err := db.TokenKeys().Get(ctx, "tok-k")
+	require.NoError(t, err)
+	require.True(t, k.ExpiresAt.Equal(old.Add(72*time.Hour)), "a newer key keeps its expiry")
+	require.Equal(t, int64p(11), k.RPMLimit)
+	require.Equal(t, int64p(2), k.ConcurrencyLimit)
+	require.Equal(t, crypto.Sealed{WrappedDEK: "d0", Ciphertext: "c0"}, k.SealedKey)
+
+	_, synced, _, err = db.TokenKeys().HealFromSubscriptions(ctx)
+	require.NoError(t, err)
+	require.Zero(t, synced, "a second run changes nothing")
 }

@@ -24,7 +24,7 @@ func adjustTokens(s *Server, sub, body string) (int, map[string]any) {
 func TestAdminAdjustTokenKey(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "adj1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	recordTokens(t, s, "adj-u1", sub.KeyID, 0, 1000)
 
@@ -65,7 +65,7 @@ func TestAdminAdjustTokenKey(t *testing.T) {
 func TestAdminAdjustTokenKeyRejects(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "adj2", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 
 	for name, body := range map[string]string{
@@ -94,7 +94,7 @@ func TestAdminAdjustTokenKeyRejects(t *testing.T) {
 func TestAdminAdjustTokenKeyThenPurchase(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "adj3", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	code, out := adjustTokens(s, tokenTestSub, `{"tokens_left":10,"reason":"x"}`)
 	require.Equal(t, http.StatusCreated, code, out)
@@ -106,7 +106,7 @@ func TestAdminAdjustTokenKeyThenPurchase(t *testing.T) {
 func TestAdminAdjustTokenKeyDelta(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "adjd1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	recordTokens(t, s, "adjd-u1", sub.KeyID, 0, 1000)
 
@@ -187,7 +187,7 @@ func TestAdminTokenSubscriberOrders(t *testing.T) {
 func TestAdminTokenOverviewUpstreamCost(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "uc1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	now := time.Now().UTC()
 	rec := func(id, key string, upstream int64, status string, at time.Time) {

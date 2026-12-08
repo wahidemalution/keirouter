@@ -47,7 +47,7 @@ func TestPortalTokenStatusPeriodTokens(t *testing.T) {
 	require.EqualValues(t, 100_000_000, statusFamily(t, tokenStatus(t, s, tok))["period_tokens"])
 
 	// The first package expires with 20M left; the next one starts afresh.
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, "gsub")
+	sub, err := tokenKeyBySub(ctx, s.db, "gsub")
 	require.NoError(t, err)
 	recordTokens(t, s, "u1", sub.KeyID, 0, 80_000_000)
 	moveTokenPurchase(t, s, "o1", time.Now().Add(-40*24*time.Hour))

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mydisha/keirouter/backend/internal/store"
+	"github.com/mydisha/keirouter/backend/internal/tokenpkg"
 )
 
 // A restored pre-0076 backup has token_subscriptions rows but no token_keys
@@ -18,7 +19,7 @@ func TestMigrateTokenKeysHealsRestoredBackup(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	exp := now.Add(72 * time.Hour)
 
-	_, keyID := createTokenKey(t, s, tokenTestSub, exp)
+	keyID := createSubscriptionOnlyKey(t, s, tokenTestSub, exp)
 	tx, err := s.db.SQL().BeginTx(ctx, nil)
 	require.NoError(t, err)
 	require.NoError(t, s.db.TokenFamilyBalances().CreateOnTx(ctx, tx, store.TokenFamilyBalance{
@@ -49,11 +50,31 @@ func TestMigrateTokenKeysHealsRestoredBackup(t *testing.T) {
 	}
 }
 
+// createSubscriptionOnlyKey issues a token-plan key for sub the way builds
+// before token keys stored it: a token_subscriptions row and no token_keys
+// row.
+func createSubscriptionOnlyKey(t *testing.T, s *Server, sub string, expires time.Time) string {
+	t.Helper()
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	issued, err := s.identity.Generate(store.DefaultTenantID, "", "token:"+sub)
+	require.NoError(t, err)
+	issued.Record.PlanID = tokenpkg.DefaultPlanID
+	require.NoError(t, s.identity.Keys().Create(ctx, issued.Record))
+	tx, err := s.db.SQL().BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, s.db.TokenSubscriptions().CreateOnTx(ctx, tx, store.TokenSubscription{
+		GoogleSub: sub, KeyID: issued.Record.ID, ExpiresAt: expires, CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, tx.Commit())
+	return issued.Record.ID
+}
+
 // A purchase records the token key that owns the new balance.
 func TestTokenOrderBalanceOwnedByKey(t *testing.T) {
 	s, paygKey := newTokenTestServer(t)
 	require.True(t, payTokenOrder(t, s, paygKey, "t1", "tp-100m"))
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	bal, _ := familyBalanceOf(t, s, tokenTestSub, tokenTestFamily)
 	require.Equal(t, sub.KeyID, bal.KeyID)

@@ -54,18 +54,25 @@ func (r *TokenKeyRepo) get(ctx context.Context, q sqlQueryRower, keyID string) (
 	return k, err
 }
 
+const tokenKeysBySubQuery = `SELECT ` + tokenKeyCols + ` FROM token_keys WHERE google_sub = ? ORDER BY created_at, key_id`
+
 // ListBySub returns a user's token keys, oldest first.
 func (r *TokenKeyRepo) ListBySub(ctx context.Context, sub string) ([]TokenKey, error) {
-	return r.list(ctx, `SELECT `+tokenKeyCols+` FROM token_keys WHERE google_sub = ? ORDER BY created_at, key_id`, sub)
+	return r.list(ctx, r.db.sql, tokenKeysBySubQuery, sub)
+}
+
+// ListBySubOnTx is ListBySub within a transaction.
+func (r *TokenKeyRepo) ListBySubOnTx(ctx context.Context, tx *sql.Tx, sub string) ([]TokenKey, error) {
+	return r.list(ctx, tx, tokenKeysBySubQuery, sub)
 }
 
 // List returns every token key, newest first.
 func (r *TokenKeyRepo) List(ctx context.Context) ([]TokenKey, error) {
-	return r.list(ctx, `SELECT `+tokenKeyCols+` FROM token_keys ORDER BY created_at DESC, key_id`)
+	return r.list(ctx, r.db.sql, `SELECT `+tokenKeyCols+` FROM token_keys ORDER BY created_at DESC, key_id`)
 }
 
-func (r *TokenKeyRepo) list(ctx context.Context, q string, args ...any) ([]TokenKey, error) {
-	rows, err := r.db.sql.QueryContext(ctx, r.db.rebind(q), args...)
+func (r *TokenKeyRepo) list(ctx context.Context, qr sqlQueryer, q string, args ...any) ([]TokenKey, error) {
+	rows, err := qr.QueryContext(ctx, r.db.rebind(q), args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: list token keys: %w", err)
 	}
@@ -146,15 +153,20 @@ func (r *TokenKeyRepo) update(ctx context.Context, ex sqlExec, what, set, keyID 
 }
 
 // HealFromSubscriptions brings data from before token keys up to date, for
-// a database restored from an older backup: it copies every token
-// subscription that has no token key, and gives every balance without an
-// owner key its user's subscription key. It is one transaction and running
-// it again changes nothing. It returns how many keys it copied and how many
-// balances it gave an owner.
-func (r *TokenKeyRepo) HealFromSubscriptions(ctx context.Context) (copied, owned int, err error) {
+// a database restored from an older backup or written by a build that still
+// kept token_subscriptions: it copies every token subscription that has no
+// token key, re-syncs the expiry, rate limits and sealed key of a token key
+// whose subscription was changed after it (token_subscriptions is no longer
+// written, so a subscription is newer only when an older build wrote it),
+// and gives every balance without an owner key its user's subscription key,
+// unless that key already holds a balance in the family. It is one
+// transaction and running it again changes nothing. It returns how many
+// keys it copied, how many it re-synced and how many balances it gave an
+// owner.
+func (r *TokenKeyRepo) HealFromSubscriptions(ctx context.Context) (copied, synced, owned int, err error) {
 	tx, err := r.db.sql.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -163,21 +175,128 @@ func (r *TokenKeyRepo) HealFromSubscriptions(ctx context.Context) (copied, owned
 		FROM token_subscriptions s
 		WHERE NOT EXISTS (SELECT 1 FROM token_keys k WHERE k.key_id = s.key_id)`)
 	if err != nil {
-		return 0, 0, fmt.Errorf("store: copy token subscriptions to token keys: %w", err)
+		return 0, 0, 0, fmt.Errorf("store: copy token subscriptions to token keys: %w", err)
 	}
 	c, _ := res.RowsAffected()
 
+	// The key takes the subscription's updated_at, so a second run finds
+	// them equal and leaves the key alone.
+	const fromSub = `(SELECT s.%s FROM token_subscriptions s WHERE s.key_id = token_keys.key_id)`
+	res, err = tx.ExecContext(ctx, `UPDATE token_keys SET
+		expires_at = `+fmt.Sprintf(fromSub, "expires_at")+`,
+		rpm_limit = `+fmt.Sprintf(fromSub, "rpm_limit")+`,
+		concurrency_limit = `+fmt.Sprintf(fromSub, "concurrency_limit")+`,
+		sealed_dek = `+fmt.Sprintf(fromSub, "sealed_dek")+`,
+		sealed_ct = `+fmt.Sprintf(fromSub, "sealed_ct")+`,
+		updated_at = `+fmt.Sprintf(fromSub, "updated_at")+`
+		WHERE EXISTS (SELECT 1 FROM token_subscriptions s
+			WHERE s.key_id = token_keys.key_id AND s.updated_at > token_keys.updated_at)`)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("store: re-sync token keys from token subscriptions: %w", err)
+	}
+	sy, _ := res.RowsAffected()
+
+	// A balance whose key already holds one in the family stays owner-less:
+	// taking it would break the per-key unique index and roll the whole heal
+	// back on every start. Of two owner-less balances of one user and family
+	// only the first is taken, for the same reason.
 	res, err = tx.ExecContext(ctx, `UPDATE token_family_balances
 		SET key_id = (SELECT s.key_id FROM token_subscriptions s WHERE s.google_sub = token_family_balances.google_sub)
-		WHERE key_id = '' AND EXISTS (SELECT 1 FROM token_subscriptions s WHERE s.google_sub = token_family_balances.google_sub)`)
+		WHERE key_id = ''
+		AND EXISTS (SELECT 1 FROM token_subscriptions s WHERE s.google_sub = token_family_balances.google_sub
+			AND NOT EXISTS (SELECT 1 FROM token_family_balances o
+				WHERE o.key_id = s.key_id AND o.family_id = token_family_balances.family_id))
+		AND id = (SELECT MIN(f.id) FROM token_family_balances f
+			WHERE f.key_id = '' AND f.google_sub = token_family_balances.google_sub
+			AND f.family_id = token_family_balances.family_id)`)
 	if err != nil {
-		return 0, 0, fmt.Errorf("store: set token family balance owners: %w", err)
+		return 0, 0, 0, fmt.Errorf("store: set token family balance owners: %w", err)
 	}
 	o, _ := res.RowsAffected()
 	if err := tx.Commit(); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
-	return int(c), int(o), nil
+	return int(c), int(sy), int(o), nil
+}
+
+// DayTokens is the token count of one UTC day.
+type DayTokens struct {
+	Day    string // YYYY-MM-DD
+	Tokens int64
+}
+
+// DailyTokens sums prompt plus completion tokens of every token package key
+// per UTC day, for days on or after sinceDay (YYYY-MM-DD). Days without usage
+// are left out. It counts tokens the same way the token budget does.
+func (r *TokenKeyRepo) DailyTokens(ctx context.Context, sinceDay string) ([]DayTokens, error) {
+	q := `SELECT substr(u.created_at, 1, 10) AS day, CAST(SUM(u.prompt_tokens + u.completion_tokens) AS BIGINT)
+		FROM usage_records u JOIN token_keys s ON s.key_id = u.api_key_id
+		WHERE u.created_at >= ? GROUP BY substr(u.created_at, 1, 10) ORDER BY day`
+	if r.db.spendRollup.Load() {
+		q = `SELECT d.day, CAST(SUM(d.tokens) AS BIGINT)
+			FROM usage_spend_daily d JOIN token_keys s ON s.key_id = d.scope_id
+			WHERE d.scope_kind = 'api_key' AND d.day >= ? GROUP BY d.day ORDER BY d.day`
+	}
+	rows, err := r.db.sql.QueryContext(ctx, r.db.rebind(q), sinceDay)
+	if err != nil {
+		return nil, fmt.Errorf("store: token daily usage: %w", err)
+	}
+	defer rows.Close()
+	var out []DayTokens
+	for rows.Next() {
+		var d DayTokens
+		if err := rows.Scan(&d.Day, &d.Tokens); err != nil {
+			return nil, fmt.Errorf("store: scan token daily usage: %w", err)
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// ProviderUpstreamCost is what token package keys cost at one upstream
+// provider before markup.
+type ProviderUpstreamCost struct {
+	Provider string
+	// TotalNanos and RangeNanos sum upstream_cost_nanos all-time and since
+	// the range start.
+	TotalNanos int64
+	RangeNanos int64
+	// Pending counts requests whose upstream cost is still the provisional
+	// ceiling, waiting for the provider's usage log.
+	Pending int64
+	// Unpriced counts requests that used tokens but recorded no upstream
+	// cost, so the totals leave them out.
+	Unpriced int64
+}
+
+// UpstreamCost sums the pre-markup upstream cost of every token package
+// key's usage per provider, all-time and since since.
+func (r *TokenKeyRepo) UpstreamCost(ctx context.Context, since time.Time) ([]ProviderUpstreamCost, error) {
+	q := r.db.rebind(`SELECT u.provider,
+		CAST(COALESCE(SUM(u.upstream_cost_nanos), 0) AS BIGINT),
+		CAST(COALESCE(SUM(CASE WHEN u.created_at >= ? THEN u.upstream_cost_nanos ELSE 0 END), 0) AS BIGINT),
+		CAST(COALESCE(SUM(CASE WHEN u.reconcile_status = 'pending' THEN 1 ELSE 0 END), 0) AS BIGINT),
+		CAST(COALESCE(SUM(CASE WHEN u.upstream_cost_nanos = 0 AND u.prompt_tokens + u.completion_tokens > 0 THEN 1 ELSE 0 END), 0) AS BIGINT)
+		FROM usage_records u JOIN token_keys s ON s.key_id = u.api_key_id
+		WHERE u.provider <> ''
+		GROUP BY u.provider ORDER BY u.provider`)
+	rows, err := r.db.sql.QueryContext(ctx, q, formatTime(since))
+	if err != nil {
+		return nil, fmt.Errorf("store: token upstream cost: %w", err)
+	}
+	defer rows.Close()
+	var out []ProviderUpstreamCost
+	for rows.Next() {
+		var c ProviderUpstreamCost
+		if err := rows.Scan(&c.Provider, &c.TotalNanos, &c.RangeNanos, &c.Pending, &c.Unpriced); err != nil {
+			return nil, fmt.Errorf("store: scan token upstream cost: %w", err)
+		}
+		if c.TotalNanos == 0 && c.Pending == 0 && c.Unpriced == 0 {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 func scanTokenKey(scan func(dest ...any) error) (TokenKey, error) {

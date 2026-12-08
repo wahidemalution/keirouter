@@ -30,7 +30,8 @@ type adjustTokensRequest struct {
 	FamilyID string `json:"family_id"`
 }
 
-// adminAdjustTokenKey sets how many tokens a subscriber's token key has left,
+// adminAdjustTokenKey sets how many tokens a subscriber's token key (their
+// oldest, while this route is keyed by user) has left,
 // or adds or removes tokens. The server turns the request into a limit from
 // usage read under the same per-user lock as package fulfilment, so a
 // purchase landing at the same time cannot be lost. Every change is recorded
@@ -38,7 +39,7 @@ type adjustTokensRequest struct {
 func (s *Server) adminAdjustTokenKey(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	googleSub := chi.URLParam(r, "sub")
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, googleSub)
+	sub, err := s.oldestTokenKey(ctx, googleSub)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "token subscription not found")
 		return
@@ -103,7 +104,7 @@ func (s *Server) adminAdjustTokenKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	balances, err := s.db.TokenFamilyBalances().ListBySubOnTx(ctx, tx, googleSub)
+	balances, err := s.db.TokenFamilyBalances().ListByKeyOnTx(ctx, tx, sub.KeyID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
@@ -238,7 +239,7 @@ func tokenAdjustmentView(a store.KeyTokenAdjustment) map[string]any {
 
 func (s *Server) adminListTokenAdjustments(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, chi.URLParam(r, "sub"))
+	sub, err := s.oldestTokenKey(ctx, chi.URLParam(r, "sub"))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "token subscription not found")
 		return

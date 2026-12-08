@@ -80,7 +80,7 @@ func TestFulfilLandsOnlyInItsFamily(t *testing.T) {
 	require.True(t, dsBefore.ExpiresAt.Equal(ds.ExpiresAt), "DeepSeek expiry untouched")
 	require.EqualValues(t, 10_000_000, dsBud.LimitTokens)
 
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	own, err := s.budgets.ListByScope(t.Context(), store.ScopeAPIKey, sub.KeyID)
 	require.NoError(t, err)
@@ -164,7 +164,7 @@ func TestSubscriptionExpiryIsLatestBalance(t *testing.T) {
 
 	require.True(t, payFamilyOrder(t, s, paygKey, "o-ds", "pkg-10m-"+famDeepseek))
 	ds, _ := familyBalance(t, s, famDeepseek)
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	require.True(t, cl.ExpiresAt.After(ds.ExpiresAt))
 	require.True(t, sub.ExpiresAt.Equal(cl.ExpiresAt), "key expiry is the latest balance")
@@ -205,7 +205,7 @@ func assertTwoFamiliesPaid(t *testing.T, s *Server, paygKey string, concurrent b
 	ds, dsBud := familyBalance(t, s, famDeepseek)
 	require.EqualValues(t, 10_000_000, clBud.LimitTokens)
 	require.EqualValues(t, 10_000_000, dsBud.LimitTokens)
-	sub, err := s.db.TokenSubscriptions().GetBySub(t.Context(), tokenTestSub)
+	sub, err := tokenKeyBySub(t.Context(), s.db, tokenTestSub)
 	require.NoError(t, err)
 	latest := cl.ExpiresAt
 	if ds.ExpiresAt.After(latest) {
@@ -275,7 +275,7 @@ func TestConcurrentOrdersTwoFamilies(t *testing.T) {
 				latest = b.ExpiresAt
 			}
 		}
-		ts, err := s.db.TokenSubscriptions().GetBySub(ctx, sub)
+		ts, err := tokenKeyBySub(ctx, s.db, sub)
 		require.NoError(t, err)
 		require.WithinDuration(t, latest, ts.ExpiresAt, time.Millisecond)
 	})

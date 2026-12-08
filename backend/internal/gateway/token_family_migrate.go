@@ -27,7 +27,7 @@ func (s *Server) MigrateTokenFamilies(ctx context.Context) {
 }
 
 type legacyTokenBalance struct {
-	sub       store.TokenSubscription
+	sub       store.TokenKey
 	budgetIDs []string
 	remaining int64
 }
@@ -86,7 +86,7 @@ func (s *Server) migrateTokenFamilies(ctx context.Context) error {
 	}
 	for _, l := range legacy {
 		// A balance that exists already holds real purchases and usage.
-		if _, err := s.db.TokenFamilyBalances().GetOnTx(ctx, tx, l.sub.GoogleSub, family.ID); err == nil {
+		if _, err := s.db.TokenFamilyBalances().GetByKeyOnTx(ctx, tx, l.sub.KeyID, family.ID); err == nil {
 			s.log.Info("token families: balance already exists; left as is", "sub", l.sub.GoogleSub)
 			continue
 		} else if !errors.Is(err, store.ErrNotFound) {
@@ -163,7 +163,7 @@ func (s *Server) gptFamily(ctx context.Context, plan store.Plan, now time.Time) 
 // api_key budget. A key without a token limit (none, or 0, which reads as
 // unlimited) gets nothing, as fulfilment does.
 func (s *Server) legacyTokenBalances(ctx context.Context, now time.Time) ([]legacyTokenBalance, error) {
-	subs, err := s.db.TokenSubscriptions().List(ctx)
+	subs, err := s.db.TokenKeys().List(ctx)
 	if err != nil {
 		return nil, err
 	}

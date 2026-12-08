@@ -157,7 +157,7 @@ func TestSetTokenLimitOnTx(t *testing.T) {
 	require.Equal(t, int64(7), got.LimitMicros)
 }
 
-func TestTokenSubscriptionDailyTokens(t *testing.T) {
+func TestTokenKeyDailyTokens(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -169,7 +169,7 @@ func TestTokenSubscriptionDailyTokens(t *testing.T) {
 	require.NoError(t, db.PortalUsers().Upsert(ctx, PortalUser{GoogleSub: "sub-t", Email: "a@example.com", KeyID: "key-payg", CreatedAt: now, UpdatedAt: now}))
 	tx, err := db.SQL().BeginTx(ctx, nil)
 	require.NoError(t, err)
-	require.NoError(t, db.TokenSubscriptions().CreateOnTx(ctx, tx, TokenSubscription{
+	require.NoError(t, db.TokenKeys().CreateOnTx(ctx, tx, TokenKey{
 		GoogleSub: "sub-t", KeyID: "key-t", ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now, UpdatedAt: now,
 	}))
 	require.NoError(t, tx.Commit())
@@ -195,7 +195,7 @@ func TestTokenSubscriptionDailyTokens(t *testing.T) {
 	since := now.Add(-3 * 24 * time.Hour).Format("2006-01-02")
 	for _, rollup := range []bool{false, true} {
 		db.spendRollup.Store(rollup)
-		got, err := db.TokenSubscriptions().DailyTokens(ctx, since)
+		got, err := db.TokenKeys().DailyTokens(ctx, since)
 		require.NoError(t, err)
 		require.Equal(t, want, got, "rollup=%v", rollup)
 	}

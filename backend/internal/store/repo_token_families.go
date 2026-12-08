@@ -385,6 +385,41 @@ func (r *TokenFamilyBalanceRepo) GetByKeyOnTx(ctx context.Context, tx *sql.Tx, k
 	return b, err
 }
 
+// GetOwnerlessOnTx returns a user's oldest balance in one family that has
+// no owner key, within a transaction. Such a balance is left from a user who
+// had no token key when balances moved to keys; a purchase adopts it.
+func (r *TokenFamilyBalanceRepo) GetOwnerlessOnTx(ctx context.Context, tx *sql.Tx, sub, familyID string) (TokenFamilyBalance, error) {
+	row := tx.QueryRowContext(ctx, r.db.rebind(`SELECT `+tokenFamilyBalanceCols+
+		` FROM token_family_balances WHERE key_id = '' AND google_sub = ? AND family_id = ? ORDER BY created_at, id`), sub, familyID)
+	b, err := scanTokenFamilyBalance(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TokenFamilyBalance{}, ErrNotFound
+	}
+	return b, err
+}
+
+// AdoptOnTx gives the owner-less balance id the owner key keyID within a
+// transaction. A balance that already has an owner is left alone and
+// returns ErrNotFound; a key that already holds a balance in the family
+// returns ErrAlreadyExists.
+func (r *TokenFamilyBalanceRepo) AdoptOnTx(ctx context.Context, tx *sql.Tx, id, keyID string) error {
+	if keyID == "" {
+		return errors.New("store: adopt token family balance: empty key id")
+	}
+	q := r.db.rebind(`UPDATE token_family_balances SET key_id = ?, updated_at = ? WHERE id = ? AND key_id = ''`)
+	res, err := tx.ExecContext(ctx, q, keyID, formatTime(time.Now()), id)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return ErrAlreadyExists
+		}
+		return fmt.Errorf("store: adopt token family balance: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // DeleteByKeyOnTx deletes a token key's balances within a transaction and
 // returns the deleted rows, so the caller can remove their budgets.
 func (r *TokenFamilyBalanceRepo) DeleteByKeyOnTx(ctx context.Context, tx *sql.Tx, keyID string) ([]TokenFamilyBalance, error) {

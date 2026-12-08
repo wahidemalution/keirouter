@@ -77,17 +77,16 @@ func (s *Server) refuseTokenKeyCredit(ctx context.Context, w http.ResponseWriter
 // refuseTokenKey writes 409 with msg and reports true when keyID is a token
 // package key.
 func (s *Server) refuseTokenKey(ctx context.Context, w http.ResponseWriter, keyID, msg string) bool {
-	_, err := s.db.TokenSubscriptions().GetByKey(ctx, keyID)
+	isToken, err := s.isTokenKey(ctx, keyID)
 	switch {
-	case err == nil:
-		writeError(w, http.StatusConflict, msg)
-		return true
-	case errors.Is(err, store.ErrNotFound):
-		return false
-	default:
+	case err != nil:
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return true
+	case isToken:
+		writeError(w, http.StatusConflict, msg)
+		return true
 	}
+	return false
 }
 
 func tokenPackageView(p store.TokenPackage) map[string]any {
@@ -382,8 +381,10 @@ func (s *Server) adminPutTokenSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // tokenSubscriberRow is one subscriber with their key state and token usage.
+// sub is the user's oldest token key: the subscriber views know one key per
+// user.
 type tokenSubscriberRow struct {
-	sub         store.TokenSubscription
+	sub         store.TokenKey
 	email       string
 	keyDisplay  string
 	disabled    bool
@@ -395,9 +396,22 @@ type tokenSubscriberRow struct {
 func (r tokenSubscriberRow) remaining() int64 { return max(0, r.limit-r.used) }
 
 func (s *Server) tokenSubscriberRows(ctx context.Context, now time.Time) ([]tokenSubscriberRow, error) {
-	subs, err := s.db.TokenSubscriptions().List(ctx)
+	all, err := s.db.TokenKeys().List(ctx)
 	if err != nil {
 		return nil, err
+	}
+	oldest := make(map[string]store.TokenKey, len(all))
+	for _, k := range all {
+		o, seen := oldest[k.GoogleSub]
+		if !seen || k.CreatedAt.Before(o.CreatedAt) || (k.CreatedAt.Equal(o.CreatedAt) && k.KeyID < o.KeyID) {
+			oldest[k.GoogleSub] = k
+		}
+	}
+	subs := make([]store.TokenKey, 0, len(oldest))
+	for _, k := range all {
+		if oldest[k.GoogleSub].KeyID == k.KeyID {
+			subs = append(subs, k)
+		}
 	}
 	users, err := s.db.PortalUsers().List(ctx)
 	if err != nil {
@@ -443,7 +457,7 @@ func (s *Server) adminListTokenSubscriptions(w http.ResponseWriter, r *http.Requ
 	now := time.Now()
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		balances, err := s.adminSubscriberBalances(r.Context(), row.sub.GoogleSub, names, now)
+		balances, err := s.adminSubscriberBalances(r.Context(), row.sub.KeyID, names, now)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 			return
@@ -487,7 +501,7 @@ func (s *Server) adminTokenOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	first := now.UTC().AddDate(0, 0, -(tokenOverviewDays - 1))
-	days, err := s.db.TokenSubscriptions().DailyTokens(ctx, first.Format("2006-01-02"))
+	days, err := s.db.TokenKeys().DailyTokens(ctx, first.Format("2006-01-02"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
@@ -521,10 +535,11 @@ func (s *Server) adminTokenOverview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// adminToggleTokenKey flips the disabled flag of a subscriber's token key.
+// adminToggleTokenKey flips the disabled flag of a subscriber's token key
+// (their oldest, while this route is keyed by user).
 func (s *Server) adminToggleTokenKey(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, chi.URLParam(r, "sub"))
+	sub, err := s.oldestTokenKey(ctx, chi.URLParam(r, "sub"))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "token subscription not found")
 		return
@@ -549,7 +564,7 @@ func (s *Server) adminToggleTokenKey(w http.ResponseWriter, r *http.Request) {
 // tokenUpstreamCostView is what token package usage cost at the upstream
 // providers before markup: all-time, since rangeStart, and per provider.
 func (s *Server) tokenUpstreamCostView(ctx context.Context, rangeStart time.Time) (map[string]any, error) {
-	costs, err := s.db.TokenSubscriptions().UpstreamCost(ctx, rangeStart)
+	costs, err := s.db.TokenKeys().UpstreamCost(ctx, rangeStart)
 	if err != nil {
 		return nil, err
 	}
@@ -576,7 +591,7 @@ func (s *Server) tokenUpstreamCostView(ctx context.Context, rangeStart time.Time
 func (s *Server) adminListTokenSubscriberOrders(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	googleSub := chi.URLParam(r, "sub")
-	if _, err := s.db.TokenSubscriptions().GetBySub(ctx, googleSub); errors.Is(err, store.ErrNotFound) {
+	if _, err := s.oldestTokenKey(ctx, googleSub); errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "token subscription not found")
 		return
 	} else if err != nil {

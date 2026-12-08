@@ -267,7 +267,7 @@ func TestPortalTokenStatus(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, applied)
 
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, "gsub")
+	sub, err := tokenKeyBySub(ctx, s.db, "gsub")
 	require.NoError(t, err)
 	recordTokens(t, s, "u1", sub.KeyID, 0, 1234)
 	key, err := s.identity.Get(ctx, sub.KeyID)
@@ -305,8 +305,10 @@ func setTokenExpiryFor(t *testing.T, s *Server, sub string, at time.Time) {
 	t.Helper()
 	tx, err := s.db.SQL().BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	require.NoError(t, s.db.TokenSubscriptions().SetExpiresOnTx(t.Context(), tx, sub, at))
-	bals, err := s.db.TokenFamilyBalances().ListBySubOnTx(t.Context(), tx, sub)
+	tk, err := tokenKeyBySub(t.Context(), s.db, sub)
+	require.NoError(t, err)
+	require.NoError(t, s.db.TokenKeys().SetExpiresOnTx(t.Context(), tx, tk.KeyID, at))
+	bals, err := s.db.TokenFamilyBalances().ListByKeyOnTx(t.Context(), tx, tk.KeyID)
 	require.NoError(t, err)
 	for _, b := range bals {
 		require.NoError(t, s.db.TokenFamilyBalances().SetExpiresOnTx(t.Context(), tx, b.ID, at))
@@ -333,7 +335,7 @@ func TestCreditTopupRefusesTokenKey(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.markTokenOrderPaid(ctx, o, store.PaymentCompleted, "webhook", "")
 	require.NoError(t, err)
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, "gsub")
+	sub, err := tokenKeyBySub(ctx, s.db, "gsub")
 	require.NoError(t, err)
 
 	topup := func(idem string) *httptest.ResponseRecorder {
@@ -496,7 +498,7 @@ func TestPortalTokenUsageScopedToTokenKey(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, applied)
 
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, "gsub")
+	sub, err := tokenKeyBySub(ctx, s.db, "gsub")
 	require.NoError(t, err)
 	u, err := s.db.PortalUsers().GetBySub(ctx, "gsub")
 	require.NoError(t, err)

@@ -110,7 +110,7 @@ func (s *Server) activeHeldFamilies(r *http.Request, now time.Time) (map[string]
 	if !ok {
 		return nil, nil
 	}
-	bals, err := s.db.TokenFamilyBalances().ListBySub(r.Context(), portalGoogleSub(sessionSub))
+	bals, err := s.portalCheckoutBalances(r.Context(), portalGoogleSub(sessionSub))
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +170,7 @@ func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request)
 		"active": false, "exists": false, "disabled": false, "expires_at": "",
 		"families": []tokenFamilyOut{}, "key_display": "", "models": []string{},
 	}
-	sub, err := s.db.TokenSubscriptions().GetBySub(ctx, portalGoogleSub(sessionSub))
+	sub, err := s.oldestTokenKey(ctx, portalGoogleSub(sessionSub))
 	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusOK, out)
 		return
@@ -185,7 +185,7 @@ func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
-	views, err := s.tokenFamilyViews(ctx, tenantOf(key), sub.GoogleSub, sub.KeyID, now)
+	views, err := s.tokenFamilyViews(ctx, tenantOf(key), sub, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
@@ -205,14 +205,7 @@ func (s *Server) handlePortalTokenStatus(w http.ResponseWriter, r *http.Request)
 // balances, expired ones included (0 when it has none). It serves the admin
 // subscriber list; customer APIs use tokenFamilyViews.
 func (s *Server) tokenUsage(ctx context.Context, keyID string, now time.Time) (used, limit int64, err error) {
-	sub, err := s.db.TokenSubscriptions().GetByKey(ctx, keyID)
-	if errors.Is(err, store.ErrNotFound) {
-		return 0, 0, nil
-	}
-	if err != nil {
-		return 0, 0, err
-	}
-	bals, err := s.db.TokenFamilyBalances().ListBySub(ctx, sub.GoogleSub)
+	bals, err := s.db.TokenFamilyBalances().ListByKey(ctx, keyID)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -242,7 +235,7 @@ func (s *Server) handlePortalTokenUsage(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusUnauthorized, "portal session required")
 		return
 	}
-	sub, err := s.db.TokenSubscriptions().GetBySub(r.Context(), portalGoogleSub(sessionSub))
+	sub, err := s.oldestTokenKey(r.Context(), portalGoogleSub(sessionSub))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusConflict, "no token key")
@@ -253,7 +246,7 @@ func (s *Server) handlePortalTokenUsage(w http.ResponseWriter, r *http.Request) 
 	}
 	familyID := strings.TrimSpace(r.URL.Query().Get("family_id"))
 	if familyID != "" {
-		bals, err := s.db.TokenFamilyBalances().ListBySub(r.Context(), sub.GoogleSub)
+		bals, err := s.db.TokenFamilyBalances().ListByKey(r.Context(), sub.KeyID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to load token package")
 			return
@@ -273,7 +266,7 @@ func (s *Server) handlePortalTokenKeyReveal(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusUnauthorized, "portal session required")
 		return
 	}
-	sub, err := s.db.TokenSubscriptions().GetBySub(r.Context(), portalGoogleSub(sessionSub))
+	sub, err := s.oldestTokenKey(r.Context(), portalGoogleSub(sessionSub))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "no token package")
 		return
@@ -309,7 +302,7 @@ type createTokenOrderRequest struct {
 
 // handlePortalCreateTokenOrder creates a SumoPod payment for a token package.
 // The order carries the caller's PAYG key id only for ownership; fulfilment
-// goes by GoogleSub to the separate token key.
+// goes by GoogleSub to the user's token key (fulfilTokenOrderOnTx).
 func (s *Server) handlePortalCreateTokenOrder(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	settings, err := tokenpkg.Load(ctx, s.db.Settings())
@@ -356,7 +349,7 @@ func (s *Server) handlePortalCreateTokenOrder(w http.ResponseWriter, r *http.Req
 	unlock := s.lockTokenOrders(u.GoogleSub)
 	defer unlock()
 
-	tsub, serr := s.db.TokenSubscriptions().GetBySub(ctx, u.GoogleSub)
+	tsub, serr := s.oldestTokenKey(ctx, u.GoogleSub)
 	hasSub := serr == nil
 	if serr != nil && !errors.Is(serr, store.ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, serr, "internal server error"))
@@ -486,7 +479,7 @@ func (s *Server) checkoutFamily(w http.ResponseWriter, ctx context.Context, sub 
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return store.TokenFamily{}, false
 	}
-	balances, err := s.db.TokenFamilyBalances().ListBySub(ctx, sub)
+	balances, err := s.portalCheckoutBalances(ctx, sub)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return store.TokenFamily{}, false
@@ -508,6 +501,33 @@ func (s *Server) checkoutFamily(w http.ResponseWriter, ctx context.Context, sub 
 		return store.TokenFamily{}, false
 	}
 	return fam, true
+}
+
+// portalCheckoutBalances returns the balances a portal checkout of the user
+// sub buys into: those of the user's oldest token key, plus, in a family that
+// key has no balance in, the user's owner-less balance, which the purchase
+// adopts (fulfilTokenOrderOnTx).
+func (s *Server) portalCheckoutBalances(ctx context.Context, sub string) ([]store.TokenFamilyBalance, error) {
+	var out []store.TokenFamilyBalance
+	tk, err := s.oldestTokenKey(ctx, sub)
+	switch {
+	case err == nil:
+		if out, err = s.db.TokenFamilyBalances().ListByKey(ctx, tk.KeyID); err != nil {
+			return nil, err
+		}
+	case !errors.Is(err, store.ErrNotFound):
+		return nil, err
+	}
+	all, err := s.db.TokenFamilyBalances().ListBySub(ctx, sub)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range all {
+		if b.KeyID == "" && !slices.ContainsFunc(out, func(o store.TokenFamilyBalance) bool { return o.FamilyID == b.FamilyID }) {
+			out = append(out, b)
+		}
+	}
+	return out, nil
 }
 
 func tokenOrderResponse(o store.PaymentOrder) map[string]any {

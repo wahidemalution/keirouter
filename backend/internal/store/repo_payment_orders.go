@@ -149,6 +149,16 @@ func (r *PaymentOrderRepo) TransitionFromOnTx(ctx context.Context, tx *sql.Tx, i
 	return n == 1, nil
 }
 
+// SetTokenKeyIDOnTx records the token key a token order was applied to,
+// within a transaction. An order that already names a key keeps it.
+func (r *PaymentOrderRepo) SetTokenKeyIDOnTx(ctx context.Context, tx *sql.Tx, id, keyID string) error {
+	q := r.db.rebind(`UPDATE payment_orders SET token_key_id = ?, updated_at = ? WHERE id = ? AND token_key_id = ''`)
+	if _, err := tx.ExecContext(ctx, q, keyID, formatTime(time.Now()), id); err != nil {
+		return fmt.Errorf("store: set payment order token key: %w", err)
+	}
+	return nil
+}
+
 // ExpireHostingCheckouts marks pending hosting orders created before cutoff
 // as expired, so the portal stops offering their payment links. A payment
 // that still arrives later settles them as a late payment. It returns the
