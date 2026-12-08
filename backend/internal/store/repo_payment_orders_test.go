@@ -142,3 +142,18 @@ func TestBalanceTokenTotalsBetween(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, PaidOrderTotals{Count: 2, AmountIDR: 68100}, bal)
 }
+
+func TestPaymentOrderTokenNewKeyRoundTrip(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	o := sampleOrder("nk1")
+	o.TokenNewKey = true
+	require.NoError(t, db.PaymentOrders().Create(ctx, o))
+	require.NoError(t, db.PaymentOrders().Create(ctx, sampleOrder("nk0")))
+	got, err := db.PaymentOrders().Get(ctx, "nk1")
+	require.NoError(t, err)
+	require.True(t, got.TokenNewKey)
+	got, err = db.PaymentOrders().Get(ctx, "nk0")
+	require.NoError(t, err)
+	require.False(t, got.TokenNewKey)
+}

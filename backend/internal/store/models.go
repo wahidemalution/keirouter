@@ -651,13 +651,15 @@ type PaymentOrder struct {
 	// normal price, AmountIDR the price paid and DiscountPct the percent
 	// taken off. BalanceMicros is the PAYG balance a balance-paid order
 	// took. TokenKeyID and TokenKeyName name the token key the order tops
-	// up or creates.
+	// up or creates. TokenNewKey marks an order that creates a new key;
+	// fulfilment stamps TokenKeyID on both kinds.
 	Source        string
 	PayMethod     string
 	DiscountPct   int
 	BalanceMicros int64
 	TokenKeyID    string
 	TokenKeyName  string
+	TokenNewKey   bool
 }
 
 // Payment order sources and payment methods.

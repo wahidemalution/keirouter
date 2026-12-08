@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -113,31 +114,35 @@ type balanceOrderResult struct {
 	Replayed  bool
 }
 
-// The order's reason records which kind of purchase it was, so a replay can
-// tell a new-key order from a top-up after fulfilment stamped the key id.
-const (
-	balanceReasonNewKey = "paid from balance: new token key"
-	balanceReasonTopUp  = "paid from balance: token key top-up"
-)
+// maxTokenKeyNameLen caps a new token key's name, in characters.
+const maxTokenKeyNameLen = 80
+
+// balanceOrderReason is the human-readable reason on a balance-paid order.
+const balanceOrderReason = "paid from the PAYG balance"
+
+// errBalanceChanged is a PAYG limit lowered between the balance check and
+// the purchase transaction; the client retries with the same key.
+var errBalanceChanged = newAPIErr(http.StatusConflict, "balance_changed", "the PAYG balance changed during the purchase; retry with the same idempotency key")
+
+// balanceOrderRecoverTimeout bounds the reads that settle an unknown outcome
+// after the caller's context may be gone.
+const balanceOrderRecoverTimeout = 2 * time.Second
+
+// tokenBalanceOnSale reports whether token packages can be bought from the
+// balance: only the product needs to be on; the payment gateway does not.
+func tokenBalanceOnSale(st tokenpkg.Settings) bool {
+	return st.Enabled && st.PlanID != ""
+}
 
 // buyTokenPackageFromBalance buys a token package with the user's PAYG
 // balance. The limit decrement, its key_limit_adjustments row, the order
 // (created completed) and the grant commit in one transaction run under the
 // budget engine's lock, so in-flight requests and other purchases can never
 // take the balance below zero. The order carries the idempotency value
-// "tok:<sub>:<key>", and it is looked up before any debit, so a retry after
-// an unknown outcome replays instead of paying twice.
+// "tok:<sub>:<key>", and it is looked up before any other check and before
+// any debit, so a retry after an unknown outcome replays instead of paying
+// twice, even after sales closed or the terms changed.
 func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.PortalUser, in balanceOrderInput) (balanceOrderResult, *apiErr) {
-	settings, err := tokenpkg.Load(ctx, s.db.Settings())
-	if err != nil {
-		return balanceOrderResult{}, s.internalAPIErr(err)
-	}
-	if !s.tokenOnSale(settings) {
-		return balanceOrderResult{}, newAPIErr(http.StatusServiceUnavailable, "not_on_sale", "token packages are not available")
-	}
-	if in.TermsVersion != tokenpkg.TermsVersion {
-		return balanceOrderResult{}, newAPIErr(http.StatusBadRequest, "terms_not_accepted", "accept the current token package terms first")
-	}
 	if in.Source != store.OrderSourcePortal && in.Source != store.OrderSourceAPI {
 		return balanceOrderResult{}, newAPIErr(http.StatusBadRequest, "invalid_source", "unknown order source")
 	}
@@ -148,6 +153,9 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 	if in.TargetKeyID != "" {
 		// A name only applies to a new key.
 		in.NewKeyName = ""
+	}
+	if utf8.RuneCountInString(in.NewKeyName) > maxTokenKeyNameLen {
+		return balanceOrderResult{}, newAPIErr(http.StatusBadRequest, "invalid_name", fmt.Sprintf("a key name has at most %d characters", maxTokenKeyNameLen))
 	}
 	if in.IdempotencyKey == "" {
 		if in.Source == store.OrderSourceAPI {
@@ -163,6 +171,17 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 	if res, found, aerr := s.balanceOrderReplay(ctx, user.GoogleSub, idem, in); found || aerr != nil {
 		return res, aerr
 	}
+	settings, err := tokenpkg.Load(ctx, s.db.Settings())
+	if err != nil {
+		return balanceOrderResult{}, s.internalAPIErr(err)
+	}
+	if !tokenBalanceOnSale(settings) {
+		return balanceOrderResult{}, newAPIErr(http.StatusServiceUnavailable, "not_on_sale", "token packages are not available")
+	}
+	if in.TermsVersion != tokenpkg.TermsVersion {
+		return balanceOrderResult{}, newAPIErr(http.StatusBadRequest, "terms_not_accepted", "accept the current token package terms first")
+	}
+
 	unlock := s.lockTokenOrders(user.GoogleSub)
 	defer unlock()
 	// A request with the same key may have finished while this one waited.
@@ -227,24 +246,22 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 		return balanceOrderResult{}, s.internalAPIErr(err)
 	}
 
-	actor, reason := "token-api", balanceReasonNewKey
+	actor := "token-api"
 	if in.Source == store.OrderSourcePortal {
 		actor = "portal"
-	}
-	if in.TargetKeyID != "" {
-		reason = balanceReasonTopUp
 	}
 	stamp := now.UTC().Format(time.RFC3339)
 	order := store.PaymentOrder{
 		ID: uuid.NewString(), TenantID: adminTenant, KeyID: payg.ID, GoogleSub: fresh.GoogleSub,
 		AmountIDR: quote.PayIDR, FxRateMicros: quote.RateMicros, Status: store.PaymentCompleted,
-		IdempotencyKey: idem, Actor: actor, Reason: reason, CreatedAt: now, UpdatedAt: now, PaidAt: stamp,
+		IdempotencyKey: idem, Actor: actor, Reason: balanceOrderReason, CreatedAt: now, UpdatedAt: now, PaidAt: stamp,
 		Product: store.ProductToken, TermsVersion: tokenpkg.TermsVersion, TermsAcceptedAt: stamp,
 		BaseAmountIDR: quote.NormalIDR, TokenPackageID: pkg.ID,
 		TokenKind: string(pkg.Kind), TokenAmount: pkg.Tokens, TokenDays: pkg.Days,
 		TokenRPMLimit: pkg.RPMLimit, TokenConcurrencyLimit: pkg.ConcurrencyLimit, TokenFamilyID: pkg.FamilyID,
 		Source: in.Source, PayMethod: store.PayMethodBalance, DiscountPct: quote.DiscountPct,
 		BalanceMicros: quote.PayMicros, TokenKeyID: in.TargetKeyID, TokenKeyName: targetName,
+		TokenNewKey: in.TargetKeyID == "",
 	}
 
 	if s.budgetEngine == nil {
@@ -258,6 +275,15 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 		keyID, plaintext, err = s.applyBalanceOrder(ctx, fresh, payg, b, order, now)
 		return err
 	})
+	// The caller's context may be what ended; the reads that settle the
+	// outcome and the cache drops must still run.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), balanceOrderRecoverTimeout)
+	defer cancel()
+	if applied && keyID != "" {
+		// Harmless if the transaction rolled back. DebitLimit already
+		// dropped the PAYG budget cache.
+		defer s.invalidateTokenKey(rctx, keyID)
+	}
 	switch {
 	case err == nil:
 	case !applied && (errors.Is(err, budget.ErrInsufficientBalance) || errors.Is(err, store.ErrNotFound)):
@@ -278,7 +304,7 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 		}
 		// The commit may have landed before the error (a deadline during
 		// commit). The order row tells.
-		existing, gerr := s.db.PaymentOrders().GetByIdempotencyKey(ctx, idem)
+		existing, gerr := s.db.PaymentOrders().GetByIdempotencyKey(rctx, idem)
 		switch {
 		case gerr == nil && existing.ID == order.ID:
 			s.log.Warn("token: balance purchase committed despite an error", "order", order.ID, "err", err)
@@ -290,10 +316,12 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 		}
 	}
 
-	s.invalidateTokenKey(ctx, keyID)
-	saved, err := s.db.PaymentOrders().Get(ctx, order.ID)
+	saved, err := s.db.PaymentOrders().Get(rctx, order.ID)
 	if err != nil {
-		return balanceOrderResult{}, s.internalAPIErr(err)
+		// Committed: answer from what was written rather than fail.
+		s.log.Warn("token: read back balance order", "order", order.ID, "err", err)
+		saved = order
+		saved.TokenKeyID = keyID
 	}
 	return balanceOrderResult{Order: saved, KeyID: keyID, Plaintext: plaintext}, nil
 }
@@ -303,6 +331,9 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 // record the adjustment, insert the completed order and grant the package.
 // It must not call the budget engine.
 func (s *Server) applyBalanceOrder(ctx context.Context, user store.PortalUser, payg store.APIKey, b store.Budget, order store.PaymentOrder, now time.Time) (keyID, plaintext string, err error) {
+	if s.balanceOrderBeforeApply != nil {
+		s.balanceOrderBeforeApply()
+	}
 	tx, err := s.db.SQL().BeginTx(ctx, nil)
 	if err != nil {
 		return "", "", err
@@ -325,6 +356,12 @@ func (s *Server) applyBalanceOrder(ctx context.Context, user store.PortalUser, p
 	before, after, err := s.budgets.IncrementLimitOnTx(ctx, tx, b.ID, -order.BalanceMicros)
 	if err != nil {
 		return "", "", err
+	}
+	// DebitLimit checked the balance against b.LimitMicros. An admin change
+	// or another instance may have lowered the limit since; a raised limit
+	// only adds room.
+	if before < b.LimitMicros {
+		return "", "", errBalanceChanged
 	}
 	ref := "token_order:" + order.ID
 	if err := s.db.LimitAdjustments().CreateOnTx(ctx, tx, store.KeyLimitAdjustment{
@@ -378,9 +415,9 @@ func (s *Server) balanceOrderReplayOf(existing store.PaymentOrder, sub string, i
 	same := existing.GoogleSub == sub && existing.Product == store.ProductToken &&
 		existing.PayMethod == store.PayMethodBalance && existing.TokenPackageID == in.PackageID
 	if same && in.TargetKeyID != "" {
-		same = existing.Reason == balanceReasonTopUp && existing.TokenKeyID == in.TargetKeyID
+		same = !existing.TokenNewKey && existing.TokenKeyID == in.TargetKeyID
 	} else if same {
-		same = existing.Reason == balanceReasonNewKey && existing.TokenKeyName == in.NewKeyName
+		same = existing.TokenNewKey && existing.TokenKeyName == in.NewKeyName
 	}
 	if !same {
 		return balanceOrderResult{}, newAPIErr(http.StatusConflict, "idempotency_conflict", "this idempotency key was used for a different request")

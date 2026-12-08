@@ -175,6 +175,8 @@ func TestBalanceOrderNewKeyDebitsAndCreatesKey(t *testing.T) {
 	require.NotEmpty(t, o.TermsAcceptedAt)
 	require.NotEmpty(t, o.PaidAt)
 	require.Equal(t, "token-api", o.Actor)
+	require.True(t, o.TokenNewKey)
+	require.Equal(t, balanceOrderReason, o.Reason)
 	require.Equal(t, o, res.Order)
 
 	adj := limitAdjustmentsOf(t, s, payg)
@@ -217,6 +219,7 @@ func TestBalanceOrderTopsUpOwnKey(t *testing.T) {
 	require.Equal(t, first.KeyID, res.Order.TokenKeyID)
 	require.Equal(t, "portal", res.Order.Actor)
 	require.Equal(t, store.OrderSourcePortal, res.Order.Source)
+	require.False(t, res.Order.TokenNewKey)
 	require.Len(t, tokenKeysOf(t, s, tokenTestSub), 1)
 	_, fbud := familyBalanceOfKey(t, s, first.KeyID, tokenTestFamily)
 	require.Equal(t, int64(40_000_000), fbud.LimitTokens)
@@ -375,7 +378,9 @@ func TestBalanceOrderRefusals(t *testing.T) {
 	// A days package needs an active package in its family.
 	buyErr(t, s, tokenTestSub, newBalanceInput("tp-days-15"), http.StatusConflict, "no_active_package")
 
-	s.paymentClient = nil
+	require.NoError(t, tokenpkg.Save(t.Context(), s.db.Settings(), tokenpkg.Settings{
+		Enabled: false, PlanID: tokenpkg.DefaultPlanID, DefaultFamilyID: tokenTestFamily,
+	}))
 	buyErr(t, s, tokenTestSub, newBalanceInput("tp-100m"), http.StatusServiceUnavailable, "not_on_sale")
 	require.Equal(t, int64(5_000_000), paygLimit(t, s, payg))
 	require.Empty(t, tokenOrdersOf(t, s, tokenTestSub))
@@ -641,6 +646,8 @@ func TestFinanceSeparatesBalancePaidTokenOrders(t *testing.T) {
 
 	rep, err := s.financeLoader().Report(ctx, "all")
 	require.NoError(t, err)
+	require.Equal(t, int64(0), rep.Overview.CreditInIDR, "a balance purchase is not a credit top-up")
+	require.Equal(t, int64(0), rep.Overview.PaidOrders)
 	require.Equal(t, int64(259000), rep.Overview.TokenInIDR)
 	require.Equal(t, int64(1), rep.Overview.TokenOrders)
 	require.Equal(t, int64(59000), rep.Overview.TokenFromBalanceIDR)
@@ -649,6 +656,8 @@ func TestFinanceSeparatesBalancePaidTokenOrders(t *testing.T) {
 	require.Equal(t, int64(59000), view["token_from_balance_idr"])
 	require.Equal(t, int64(1), view["token_from_balance_orders"])
 	require.Equal(t, int64(259000), view["token_in_idr"])
+	require.Equal(t, int64(0), view["credit_in_idr"])
+	require.Equal(t, int64(0), view["paid_orders"])
 }
 
 func TestBalanceOrderIsNeverSettledAgain(t *testing.T) {
@@ -726,4 +735,202 @@ func TestBalanceOrderAmbiguousCommitReplaysWithoutSecondDebit(t *testing.T) {
 		require.Len(t, limitAdjustmentsOf(t, s, payg), 1)
 		require.Equal(t, int64(5_000_000-tp20mMicros), paygLimit(t, s, payg))
 	})
+}
+
+func TestBalanceOrderWorksWithGatewayOff(t *testing.T) {
+	s, payg := balanceOrderServer(t)
+	s.cfg.Payment.Enabled = false
+	s.paymentClient = nil
+	res := buyOK(t, s, tokenTestSub, newBalanceInput("tp-20m"))
+	require.NotEmpty(t, res.Plaintext)
+	require.Equal(t, int64(5_000_000-tp20mMicros), paygLimit(t, s, payg))
+}
+
+func TestBalanceOrderKeyName(t *testing.T) {
+	s, payg := balanceOrderServer(t)
+	setPaygLimit(t, s, payg, 20_000_000)
+	in := newBalanceInput("tp-20m")
+	in.NewKeyName = strings.Repeat("a", 81)
+	buyErr(t, s, tokenTestSub, in, http.StatusBadRequest, "invalid_name")
+	// Spaces around the name do not count; characters, not bytes, do.
+	in.NewKeyName = "  " + strings.Repeat("é", 80) + "  "
+	res := buyOK(t, s, tokenTestSub, in)
+	require.Equal(t, strings.Repeat("é", 80), res.Order.TokenKeyName)
+	in = newBalanceInput("tp-20m")
+	res = buyOK(t, s, tokenTestSub, in)
+	require.Empty(t, res.Order.TokenKeyName)
+	require.Len(t, tokenKeysOf(t, s, tokenTestSub), 2)
+}
+
+func TestBalanceOrderReplayAfterSalesCloseOrTermsChange(t *testing.T) {
+	s, _ := balanceOrderServer(t)
+	in := newBalanceInput("tp-20m")
+	first := buyOK(t, s, tokenTestSub, in)
+	require.NoError(t, tokenpkg.Save(t.Context(), s.db.Settings(), tokenpkg.Settings{
+		Enabled: false, PlanID: tokenpkg.DefaultPlanID, DefaultFamilyID: tokenTestFamily,
+	}))
+	again := in
+	again.TermsVersion = "older"
+	res := buyOK(t, s, tokenTestSub, again)
+	require.True(t, res.Replayed)
+	require.Equal(t, first.Order.ID, res.Order.ID)
+	// A new key while sales are closed is refused.
+	buyErr(t, s, tokenTestSub, newBalanceInput("tp-20m"), http.StatusServiceUnavailable, "not_on_sale")
+}
+
+func TestBalanceOrderLimitLoweredBeforeApply(t *testing.T) {
+	t.Run("lowered", func(t *testing.T) {
+		s, payg := balanceOrderServer(t)
+		once := false
+		// An admin lowers the limit after the engine checked it.
+		s.balanceOrderBeforeApply = func() {
+			if once {
+				return
+			}
+			once = true
+			_, err := s.db.SQL().ExecContext(context.Background(),
+				`UPDATE budgets SET limit_micros = 4000000 WHERE id = 'b-payg'`)
+			require.NoError(t, err)
+		}
+		in := newBalanceInput("tp-20m")
+		buyErr(t, s, tokenTestSub, in, http.StatusConflict, "balance_changed")
+		require.Equal(t, int64(4_000_000), paygLimit(t, s, payg))
+		require.Empty(t, tokenOrdersOf(t, s, tokenTestSub))
+		require.Empty(t, tokenKeysOf(t, s, tokenTestSub))
+		require.Empty(t, limitAdjustmentsOf(t, s, payg))
+
+		// The retry checks the new limit and still fits.
+		res := buyOK(t, s, tokenTestSub, in)
+		require.False(t, res.Replayed)
+		require.Equal(t, int64(4_000_000-tp20mMicros), paygLimit(t, s, payg))
+	})
+	t.Run("lowered below the price", func(t *testing.T) {
+		s, payg := balanceOrderServer(t)
+		once := false
+		s.balanceOrderBeforeApply = func() {
+			if once {
+				return
+			}
+			once = true
+			_, err := s.db.SQL().ExecContext(context.Background(),
+				`UPDATE budgets SET limit_micros = 1000000 WHERE id = 'b-payg'`)
+			require.NoError(t, err)
+		}
+		in := newBalanceInput("tp-20m")
+		buyErr(t, s, tokenTestSub, in, http.StatusConflict, "balance_changed")
+		buyErr(t, s, tokenTestSub, in, http.StatusPaymentRequired, "insufficient_balance")
+		require.Equal(t, int64(1_000_000), paygLimit(t, s, payg))
+	})
+	t.Run("raised", func(t *testing.T) {
+		s, payg := balanceOrderServer(t)
+		s.balanceOrderBeforeApply = func() {
+			_, err := s.db.SQL().ExecContext(context.Background(),
+				`UPDATE budgets SET limit_micros = 6000000 WHERE id = 'b-payg'`)
+			require.NoError(t, err)
+		}
+		buyOK(t, s, tokenTestSub, newBalanceInput("tp-20m"))
+		require.Equal(t, int64(6_000_000-tp20mMicros), paygLimit(t, s, payg))
+	})
+}
+
+func TestBalanceOrderCallerGoneAfterCommit(t *testing.T) {
+	s, payg := balanceOrderServer(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	s.balanceOrderAfterCommit = func() error {
+		cancel()
+		return context.Canceled
+	}
+	in := newBalanceInput("tp-20m")
+	res, aerr := s.buyTokenPackageFromBalance(ctx, portalUser(t, s, tokenTestSub), in)
+	require.Nil(t, aerr, "%+v", aerr)
+	require.False(t, res.Replayed)
+	require.NotEmpty(t, res.Plaintext)
+	require.Equal(t, res.KeyID, res.Order.TokenKeyID)
+	stored, err := s.db.PaymentOrders().Get(t.Context(), res.Order.ID)
+	require.NoError(t, err)
+	require.Equal(t, stored, res.Order)
+
+	s.balanceOrderAfterCommit = nil
+	again := buyOK(t, s, tokenTestSub, in)
+	require.True(t, again.Replayed)
+	require.Len(t, limitAdjustmentsOf(t, s, payg), 1)
+	require.Equal(t, int64(5_000_000-tp20mMicros), paygLimit(t, s, payg))
+}
+
+func TestBalanceOrderSameKeyConcurrently(t *testing.T) {
+	s, payg := balanceOrderServer(t)
+	user := portalUser(t, s, tokenTestSub)
+	in := newBalanceInput("tp-20m")
+	var wg sync.WaitGroup
+	results := make([]balanceOrderResult, 2)
+	errs := make([]*apiErr, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i], errs[i] = s.buyTokenPackageFromBalance(context.Background(), user, in)
+		}()
+	}
+	wg.Wait()
+	require.Nil(t, errs[0])
+	require.Nil(t, errs[1])
+	require.Equal(t, results[0].Order.ID, results[1].Order.ID)
+	require.NotEqual(t, results[0].Replayed, results[1].Replayed)
+	require.Len(t, tokenOrdersOf(t, s, tokenTestSub), 1)
+	require.Len(t, limitAdjustmentsOf(t, s, payg), 1)
+	require.Equal(t, int64(5_000_000-tp20mMicros), paygLimit(t, s, payg))
+}
+
+func TestBalanceOrderConcurrentNewKeysAtLimit(t *testing.T) {
+	s, payg := balanceOrderServer(t)
+	setPaygLimit(t, s, payg, 100_000_000)
+	require.NoError(t, s.db.PortalUsers().SetTokenKeyLimit(t.Context(), tokenTestSub, 3))
+	insertTokenKeys(t, s, tokenTestSub, 2)
+	user := portalUser(t, s, tokenTestSub)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ok, limited := 0, 0
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, aerr := s.buyTokenPackageFromBalance(context.Background(), user, newBalanceInput("tp-20m"))
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case aerr == nil:
+				ok++
+			case aerr.Code == "token_key_limit":
+				limited++
+			default:
+				t.Errorf("unexpected error: %+v", aerr)
+			}
+		}()
+	}
+	wg.Wait()
+	require.Equal(t, 1, ok)
+	require.Equal(t, 5, limited)
+	require.Len(t, tokenKeysOf(t, s, tokenTestSub), 3)
+	require.Equal(t, int64(100_000_000-tp20mMicros), paygLimit(t, s, payg))
+}
+
+func TestBalanceOrderWebhookChangesNothing(t *testing.T) {
+	s, payg := balanceOrderServer(t)
+	ctx := t.Context()
+	s.cfg.Payment.WebhookToken = "whtok"
+	res := buyOK(t, s, tokenTestSub, newBalanceInput("tp-20m"))
+	// Forge a provider id and a settleable status so an event could match.
+	_, err := s.db.SQL().ExecContext(ctx,
+		`UPDATE payment_orders SET provider = 'sumopod', provider_payment_id = 'pay-bal', status = 'pending' WHERE id = ?`, res.Order.ID)
+	require.NoError(t, err)
+	for _, ev := range []string{"payment.completed", "payment.failed", "payment.expired"} {
+		sendWebhook(t, s, ev, "pay-bal", "")
+	}
+	o, err := s.db.PaymentOrders().Get(ctx, res.Order.ID)
+	require.NoError(t, err)
+	require.Equal(t, store.PaymentPending, o.Status)
+	_, fbud := familyBalanceOfKey(t, s, res.KeyID, tokenTestFamily)
+	require.Equal(t, int64(20_000_000), fbud.LimitTokens)
+	require.Equal(t, int64(5_000_000-tp20mMicros), paygLimit(t, s, payg))
+	require.Len(t, tokenKeysOf(t, s, tokenTestSub), 1)
 }
