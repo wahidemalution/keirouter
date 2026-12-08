@@ -3252,8 +3252,17 @@ export const api = {
   listPlanKeys: (id: string) => request<{ keys: APIKey[] }>("GET", `/plans/${id}/keys`),
 
   // Portal users (admin): self-provisioned Google SSO accounts.
-  listPortalUsers: () =>
-    request<{ users: PortalUserRecord[]; default_plan_id: string }>("GET", "/portal-users"),
+  listPortalUsers: (params: { q?: string; page?: number; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.page) qs.set("page", String(params.page));
+    if (params.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs}` : "";
+    return request<{ users: PortalUserRecord[]; default_plan_id: string; total: number; page: number; limit: number }>(
+      "GET",
+      `/portal-users${suffix}`,
+    );
+  },
   deletePortalUser: (sub: string) => request<void>("DELETE", `/portal-users/${encodeURIComponent(sub)}`),
   setPortalUserPlan: (sub: string, planId: string) =>
     request<{ google_sub: string; plan_id: string }>("PATCH", `/portal-users/${encodeURIComponent(sub)}/plan`, { plan_id: planId }),

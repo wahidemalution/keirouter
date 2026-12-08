@@ -1,22 +1,40 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Users, KeyRound, RefreshCw, Power, Trash2, Copy, Check, ShieldCheck } from "lucide-react";
+import { Users, KeyRound, RefreshCw, Power, Trash2, Copy, Check, ShieldCheck, Search } from "lucide-react";
 import { api, type Plan, type PortalUserHostingApp, type PortalUserRecord } from "../lib/api";
 import { microsToUSD, formatTokens } from "../lib/format";
 import { PageHeader } from "../components/Layout";
 import { useToast } from "../components/Toast";
-import { Card, Button, Select, Badge, Spinner, ErrorBanner, EmptyState } from "../components/ui";
+import { Card, Button, Input, Select, Badge, Spinner, ErrorBanner, EmptyState, TablePagination } from "../components/ui";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import { STATUS_LABEL } from "./hosting/shared";
+
+const PAGE_SIZE = 25;
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
 
 export function PortalUsersPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [revealed, setRevealed] = useState<Record<string, string>>({});
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const q = useDebounced(search.trim(), 300);
+
+  // A new search starts from the first page.
+  useEffect(() => setPage(1), [q]);
 
   const usersQuery = useQuery({
-    queryKey: ["portal-users"],
-    queryFn: api.listPortalUsers,
+    queryKey: ["portal-users", q, page],
+    queryFn: () => api.listPortalUsers({ q, page, limit: PAGE_SIZE }),
+    placeholderData: (previous) => previous,
   });
   const plansQuery = useQuery({
     queryKey: ["plans"],
@@ -67,6 +85,13 @@ export function PortalUsersPage() {
   });
 
   const users = usersQuery.data?.users ?? [];
+  const total = usersQuery.data?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  // Deleting the last user on the final page leaves that page empty.
+  useEffect(() => {
+    if (usersQuery.data && page > pages) setPage(pages);
+  }, [usersQuery.data, page, pages]);
 
   return (
     <div className="space-y-6">
@@ -106,11 +131,33 @@ export function PortalUsersPage() {
       {usersQuery.isError && <ErrorBanner message={(usersQuery.error as Error).message} />}
 
       <Card className="overflow-hidden">
+        <div className="flex flex-col gap-2 border-b border-[var(--border)] px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+            <label htmlFor="portal-user-search" className="text-sm font-medium text-[var(--text)]">Search users</label>
+            <div className="relative sm:w-72">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-faint" aria-hidden="true" />
+              <Input
+                id="portal-user-search"
+                type="search"
+                className="w-full pl-8"
+                placeholder="Email, Google ID or key ID"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          </div>
+          <span className="text-xs tabular-nums text-[var(--text-muted)]" aria-live="polite">
+            {usersQuery.isFetching && !usersQuery.isLoading ? "Searching…" : `${total.toLocaleString()} ${total === 1 ? "user" : "users"}${q ? " found" : ""}`}
+          </span>
+        </div>
         {usersQuery.isLoading ? (
           <div className="flex items-center justify-center py-16"><Spinner /></div>
+        ) : users.length === 0 && q ? (
+          <EmptyState title={`No users match "${q}"`} hint="Search looks at the email, Google ID and key ID." />
         ) : users.length === 0 ? (
           <EmptyState title="No portal users yet" hint="Users appear here after they sign in with Google and create an API key." />
         ) : (
+          <>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="border-b border-[var(--border)] bg-[var(--bg-subtle)]/50">
@@ -144,6 +191,8 @@ export function PortalUsersPage() {
               </tbody>
             </table>
           </div>
+          <TablePagination page={Math.min(page, pages)} pages={pages} total={total} onPage={setPage} label="Portal users pages" />
+          </>
         )}
       </Card>
     </div>

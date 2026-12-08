@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -431,9 +432,23 @@ func (s *Server) portalUserView(ctx context.Context, u store.PortalUser) map[str
 	return view
 }
 
-// adminListPortalUsers lists portal bindings with their key + budget.
+// adminListPortalUsers lists one page of portal bindings with their key and
+// budget. Query params: q (search), page (1-based), limit (max 100). Each row
+// costs several lookups, so the list is never returned whole.
 func (s *Server) adminListPortalUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := s.db.PortalUsers().List(r.Context())
+	qs := r.URL.Query()
+	query := strings.TrimSpace(qs.Get("q"))
+	if len(query) > 200 {
+		query = query[:200]
+	}
+	limit, _ := strconv.Atoi(qs.Get("limit"))
+	if limit <= 0 {
+		limit = 25
+	}
+	limit = min(limit, 100)
+	page, _ := strconv.Atoi(qs.Get("page"))
+	page = max(page, 1)
+	users, total, err := s.db.PortalUsers().Search(r.Context(), query, limit, (page-1)*limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
@@ -450,7 +465,10 @@ func (s *Server) adminListPortalUsers(w http.ResponseWriter, r *http.Request) {
 		out = append(out, v)
 	}
 	defaultPlan, _ := s.portalDefaultPlanID(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{"users": out, "default_plan_id": defaultPlan})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"users": out, "default_plan_id": defaultPlan,
+		"total": total, "page": page, "limit": limit,
+	})
 }
 
 // adminGetPortalSettings returns the portal self-provisioning default plan.

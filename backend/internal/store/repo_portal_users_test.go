@@ -70,3 +70,57 @@ func TestPortalUserRepo_ListAndPlan(t *testing.T) {
 
 	require.ErrorIs(t, db.PortalUsers().SetPlanID(ctx, "missing", "pro"), ErrNotFound)
 }
+
+func TestPortalUserRepo_Search(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+
+	for i, email := range []string{"Alice@Example.com", "bob@example.com", "carol_x@test.io", "dave%@test.io", "erin@test.io"} {
+		id := string(rune('a' + i))
+		require.NoError(t, db.APIKeys().Create(ctx, APIKey{
+			ID: "key-" + id, TenantID: DefaultTenantID, Name: "k",
+			KeyHash: "h" + id, LookupHash: "l" + id, Display: "d", CreatedAt: time.Now(),
+		}))
+		require.NoError(t, db.PortalUsers().Upsert(ctx, PortalUser{
+			GoogleSub: "sub-" + id, Email: email, KeyID: "key-" + id,
+		}))
+	}
+
+	all, total, err := db.PortalUsers().Search(ctx, "", 2, 0)
+	require.NoError(t, err)
+	require.Equal(t, 5, total)
+	require.Len(t, all, 2)
+
+	last, total, err := db.PortalUsers().Search(ctx, "", 2, 4)
+	require.NoError(t, err)
+	require.Equal(t, 5, total)
+	require.Len(t, last, 1)
+
+	// Case-insensitive match on email.
+	got, total, err := db.PortalUsers().Search(ctx, "alice", 25, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	require.Equal(t, "sub-a", got[0].GoogleSub)
+
+	// Match on Google subject and key id.
+	_, total, err = db.PortalUsers().Search(ctx, "SUB-B", 25, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	_, total, err = db.PortalUsers().Search(ctx, "key-e", 25, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+
+	// LIKE wildcards in the query are literal.
+	got, total, err = db.PortalUsers().Search(ctx, "_x", 25, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	require.Equal(t, "sub-c", got[0].GoogleSub)
+	_, total, err = db.PortalUsers().Search(ctx, "%", 25, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+
+	none, total, err := db.PortalUsers().Search(ctx, "nobody", 25, 0)
+	require.NoError(t, err)
+	require.Zero(t, total)
+	require.Empty(t, none)
+}
