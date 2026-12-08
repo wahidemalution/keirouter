@@ -30,8 +30,9 @@ func (s *Server) adminUpdateMarketPricingSettings(w http.ResponseWriter, r *http
 		SafetyMarginEnabled    *bool    `json:"safety_margin_enabled"`
 		SafetyMarginPercent    *float64 `json:"safety_margin_percent"`
 		SurplusFallbackDepth   *int     `json:"surplus_fallback_depth"`
-		// SurplusFastTolerancePct is the surplus-fast price band above the
-		// cheapest available offer.
+		// SurplusFastTolerancePct belonged to the removed surplus-fast family.
+		// It is still accepted, and ignored, so an admin page loaded before the
+		// removal can save without a 400.
 		SurplusFastTolerancePct *float64 `json:"surplus_fast_tolerance_pct"`
 		// SurplusBlockedProviders replaces the whole list; [] clears it.
 		SurplusBlockedProviders *[]string `json:"surplus_blocked_providers"`
@@ -75,14 +76,6 @@ func (s *Server) adminUpdateMarketPricingSettings(w http.ResponseWriter, r *http
 			return
 		}
 		current.SurplusFallbackDepth = v
-	}
-	if patch.SurplusFastTolerancePct != nil {
-		v := *patch.SurplusFastTolerancePct
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1000 {
-			writeError(w, http.StatusBadRequest, "surplus_fast_tolerance_pct must be between 0 and 1000")
-			return
-		}
-		current.SurplusFastTolerancePct = v
 	}
 	if patch.SurplusBlockedProviders != nil {
 		ids := market.NormalizeProviderIDs(*patch.SurplusBlockedProviders)

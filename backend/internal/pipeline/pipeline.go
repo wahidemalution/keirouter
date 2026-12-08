@@ -73,7 +73,6 @@ type Pipeline struct {
 	log        *slog.Logger
 	telemetry  *health.Service
 	inflight   *inflight.Tracker
-	fastHealth *market.FastHealth
 	slugSkips  *market.SlugSkips
 
 	requestTimeout     time.Duration // upper bound on non-streaming upstream calls
@@ -107,8 +106,6 @@ type Deps struct {
 	// Inflight counts upstream attempts currently running per provider.
 	// Optional; nil disables tracking.
 	Inflight *inflight.Tracker
-	// FastHealth receives each surplus-fast attempt's outcome. Optional.
-	FastHealth *market.FastHealth
 	// SlugSkips collects market slugs Surplus reports out of stock, so routing
 	// stops sending to them until the next market refresh. Optional.
 	SlugSkips *market.SlugSkips
@@ -134,7 +131,6 @@ func New(d Deps) *Pipeline {
 		log:        log,
 		telemetry:  d.Telemetry,
 		inflight:   d.Inflight,
-		fastHealth: d.FastHealth,
 		slugSkips:  d.SlugSkips,
 
 		requestTimeout:     d.RequestTimeout,
@@ -474,7 +470,6 @@ func (p *Pipeline) chat(ctx context.Context, req *core.ChatRequest, opts Options
 		// Inject proxy config from credentials into context so the connector's
 		// HTTP client uses the right proxy/relay for this account.
 		callCtx, cancelTimeout := withRequestDeadline(core.WithProxy(attemptCtx, attempt.Creds))
-		callCtx, reportFast := p.watchFastAttempt(callCtx, attempt.Target)
 		callCtx = p.watchUntrustedAttempt(callCtx, attempt.Target, req.Metadata.RequestID)
 		resp, callErr := attempt.Conn.Chat(callCtx, attemptReq, attempt.Creds)
 		cancelTimeout() // cancel immediately to avoid timer goroutine leak
@@ -534,9 +529,6 @@ func (p *Pipeline) chat(ctx context.Context, req *core.ChatRequest, opts Options
 				}
 			}
 			lastErr = pe
-			if pe.Fallbackable() {
-				reportFast(0, false)
-			}
 			if pe.AttemptUsage != nil {
 				priorAttemptUsage = addAttemptUsage(priorAttemptUsage, *pe.AttemptUsage)
 			}
@@ -595,12 +587,6 @@ func (p *Pipeline) chat(ctx context.Context, req *core.ChatRequest, opts Options
 					restorer.restore(resp.Message.Content[i].ToolCall)
 				}
 			}
-		}
-
-		// A unary answer has no first-token time; one that finished within the
-		// slow threshold still proves its provider is serving fast.
-		if latency <= market.FastSlowTTFT {
-			reportFast(latency, true)
 		}
 
 		// Reset backoff and clear model cooldown on success.
@@ -941,7 +927,6 @@ func (p *Pipeline) streamExec(ctx context.Context, req *core.ChatRequest, opts O
 		// the direct response body cancels it on completion, client disconnect,
 		// policy block, or stall so connector goroutines cannot leak.
 		callCtx, cancelUpstream := p.trackedStreamCallContext(attemptCtx, attempt.Creds, attempt.Target.Provider)
-		callCtx, reportFast := p.watchFastAttempt(callCtx, attempt.Target)
 		callCtx = p.watchUntrustedAttempt(callCtx, attempt.Target, req.Metadata.RequestID)
 
 		// Zero-copy fast path: when the client dialect matches the upstream
@@ -1141,9 +1126,6 @@ func (p *Pipeline) streamExec(ctx context.Context, req *core.ChatRequest, opts O
 				}
 			}
 			lastErr = pe
-			if pe.Fallbackable() {
-				reportFast(0, false)
-			}
 			p.dispatcher.NoteFailure(ctx, attempt.Account.ID, pe)
 			if p.metrics != nil {
 				p.metrics.RecordUpstreamError(attempt.Target.Provider, string(pe.Kind))
@@ -1173,7 +1155,7 @@ func (p *Pipeline) streamExec(ctx context.Context, req *core.ChatRequest, opts O
 			continue
 		}
 
-		upstream, callErr = admitStreamNotify(callCtx, upstream, admissionTimeout(p.resolvedStallTimeout(), attempt.Target), attempt.Target.Provider, attempt.Target.Model,
+		upstream, callErr = admitStreamNotify(callCtx, upstream, p.resolvedStallTimeout(), attempt.Target.Provider, attempt.Target.Model,
 			opts.OnStreamPending, streamPendingNotifyAfter, req.Metadata.TokenMetered)
 		if callErr != nil {
 			cancelUpstream()
@@ -1189,9 +1171,6 @@ func (p *Pipeline) streamExec(ctx context.Context, req *core.ChatRequest, opts O
 				return nil, pe, false, attempt, time.Since(started), fellBack
 			}
 			lastErr = pe
-			if pe.Fallbackable() {
-				reportFast(0, false)
-			}
 			p.dispatcher.NoteFailure(ctx, attempt.Account.ID, pe)
 			if p.metrics != nil {
 				p.metrics.RecordUpstreamError(attempt.Target.Provider, string(pe.Kind))
@@ -1219,8 +1198,6 @@ func (p *Pipeline) streamExec(ctx context.Context, req *core.ChatRequest, opts O
 			attempt = nextAttempt
 			continue
 		}
-
-		reportFast(time.Since(started), true)
 
 		p.log.Debug("stream connected", "provider", attempt.Target.Provider,
 			"model", attempt.Target.Model, "account", attempt.Account.ID)
@@ -2816,9 +2793,6 @@ func cloneForTarget(req *core.ChatRequest, target dispatch.Target) *core.ChatReq
 	clone.UpstreamUsage = target.BillUpstreamCost || req.Metadata.TokenMetered
 	if target.UpstreamProviders != "" {
 		clone.UpstreamProviders = strings.Split(target.UpstreamProviders, ",")
-	}
-	if target.UpstreamProviderOrder != "" {
-		clone.UpstreamProviderOrder = strings.Split(target.UpstreamProviderOrder, ",")
 	}
 	return clone
 }

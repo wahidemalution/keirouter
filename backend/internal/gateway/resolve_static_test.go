@@ -222,12 +222,20 @@ func TestChainMaxGuaranteedDiscount(t *testing.T) {
 		{"static 10 and trusted", []store.ChainStep{disc(10), trusted}, 100},
 		{"static zero", []store.ChainStep{disc(0)}, 0},
 		{"fraction floors down", []store.ChainStep{disc(12.9)}, 12},
+		// A removed surplus-fast step still holds the floor, so a key with a
+		// minimum discount is refused instead of served at full price.
+		{"retired fast step", []store.ChainStep{{Provider: "surplus", Model: "glm", MarketSlug: "surplus-fast:glm"}, staticStep(nil)}, 100},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, chainMaxGuaranteedDiscount(store.Chain{Steps: tc.steps}))
 		})
 	}
+	// Chain-level retired slug adopted by a slugless step on its model.
+	c := store.Chain{MarketSlugs: []string{"surplus-fast:gpt-4o"}, Steps: []store.ChainStep{plain}}
+	require.Equal(t, 100, chainMaxGuaranteedDiscount(c))
+	c.MarketSlugs = []string{"surplus-fast:other"}
+	require.Equal(t, 0, chainMaxGuaranteedDiscount(c))
 }
 
 func TestApplyDiscountFloorMixedStaticAndSurplus(t *testing.T) {

@@ -431,35 +431,29 @@ func stampMarketRate(t *dispatch.Target, r market.Rate, mult float64) {
 	t.UpstreamReasoningRate = r.ReasoningPerM
 }
 
-// stampSurplusTrusted marks every surplus-trusted, surplus-untrusted,
-// surplus-any and surplus-fast step for
-// upstream-cost billing. A step without its own slug adopts a chain-level
-// slug of either kind naming the same model. The Market*/Upstream* rates carry the X-Min-Discount
-// ceiling price (the most Surplus can charge), used only when a response
-// reports no cost, so the fallback bill can never undercut a Surplus failover.
+// stampSurplusTrusted marks every surplus-trusted, surplus-untrusted and
+// surplus-any step for upstream-cost billing. A step without its own slug
+// adopts a chain-level slug of either kind naming the same model. The
+// Market*/Upstream* rates carry the X-Min-Discount ceiling price (the most
+// Surplus can charge), used only when a response reports no cost, so the
+// fallback bill can never undercut a Surplus failover.
 // Each step also carries its quote's provider allow-list (trusted sellers for
 // surplus-trusted, untrusted ones for surplus-untrusted); a step with no live
 // quote is dropped, since without that list Surplus could route the request
-// to any seller. surplus-fast steps also carry the provider
-// order, fastest first, minus providers FastHealth has set aside (a step
-// left with none is dropped), and a short first-output timeout so a stuck
-// seller hands over to the next step quickly.
+// to any seller. A step on the removed surplus-fast family (its own slug, or
+// a chain-level one it would have adopted) is dropped for the same reason.
 // A step whose slug Surplus reported out of stock (the cache's skip list) is
 // dropped until the next refresh. Each kept step carries its quote's best
 // discount for the customer's minimum-discount check.
 // It runs after any market reordering so the ceiling overrides cheapest-ask stamps.
 func stampSurplusTrusted(steps []dispatch.Target, chainSlugs []string, cache *market.SnapshotCache, markupPercent float64) []dispatch.Target {
-	return stampSurplusTrustedWith(steps, chainSlugs, cache, markupPercent, liveFastProviders)
-}
-
-// stampSurplusTrustedWith is stampSurplusTrusted with the surplus-fast
-// provider filter supplied. Routing passes liveFastProviders, which advances
-// the recovery-trial cadence; read-only callers pass a peeking filter.
-func stampSurplusTrustedWith(steps []dispatch.Target, chainSlugs []string, cache *market.SnapshotCache, markupPercent float64, fastFilter func(h *market.FastHealth, model string, providers, order []string) ([]string, []string)) []dispatch.Target {
 	byModel := map[string]string{}
+	retired := map[string]bool{}
 	for _, slug := range chainSlugs {
 		if name, ok := market.CutUpstreamCostSlug(slug); ok {
 			byModel[name] = slug
+		} else if name, ok := strings.CutPrefix(slug, market.RetiredSurplusFastPrefix); ok {
+			retired[name] = true
 		}
 	}
 	mult := 1 + markupPercent/100
@@ -467,12 +461,15 @@ func stampSurplusTrustedWith(steps []dispatch.Target, chainSlugs []string, cache
 	copied := false
 	for i := range steps {
 		slug := steps[i].MarketSlug
+		adoptsRetired := false
 		// A static step has its own price; it never adopts a chain-level slug.
 		if slug == "" && !steps[i].StaticPrice {
 			slug = byModel[steps[i].Model]
+			adoptsRetired = slug == "" && retired[steps[i].Model]
 		}
 		slug = canonicalSlug(slug)
-		if !market.IsUpstreamCostSlug(slug) {
+		drop := adoptsRetired || market.IsRetiredSurplusSlug(slug)
+		if !drop && !market.IsUpstreamCostSlug(slug) {
 			if copied {
 				out = append(out, steps[i])
 			}
@@ -481,6 +478,9 @@ func stampSurplusTrustedWith(steps []dispatch.Target, chainSlugs []string, cache
 		if !copied {
 			out = append(make([]dispatch.Target, 0, len(steps)), steps[:i]...)
 			copied = true
+		}
+		if drop {
+			continue
 		}
 		// Surplus reported this slug out of stock: skip it until the next
 		// refresh rather than spend a request finding out again.
@@ -500,25 +500,13 @@ func stampSurplusTrustedWith(steps []dispatch.Target, chainSlugs []string, cache
 		if !ok || len(m.Providers) == 0 {
 			continue
 		}
-		providers, order := m.Providers, m.ProviderOrder
-		fast := strings.HasPrefix(slug, market.SurplusFastPrefix)
-		if fast {
-			name, _ := market.CutUpstreamCostSlug(slug)
-			if providers, order = fastFilter(cache.FastHealth(), name, providers, order); len(providers) == 0 {
-				continue
-			}
-		}
 		t := steps[i]
 		t.MarketSlug = slug
 		t.BillUpstreamCost = true
 		t.UpstreamCostMult = mult
 		t.MinDiscountPct = m.MinDiscountPct
 		t.BestDiscountPct = m.BestDiscountPct
-		t.UpstreamProviders = strings.Join(providers, ",")
-		t.UpstreamProviderOrder = strings.Join(order, ",")
-		if fast {
-			t.FirstOutputTimeout = market.SurplusFastFirstOutputTimeout
-		}
+		t.UpstreamProviders = strings.Join(m.Providers, ",")
 		capIn, capOut := m.FailoverIn, m.FailoverOut
 		if capIn <= 0 || capOut <= 0 {
 			capIn, capOut = m.MinAskIn, m.MinAskOut
@@ -601,34 +589,6 @@ func canonicalSlug(slug string) string {
 		return market.PinnedSlug(kind, provider, model)
 	}
 	return slug
-}
-
-// liveFastProviders drops the providers h has set aside for model from the
-// allow-list and the attempt order alike.
-func liveFastProviders(h *market.FastHealth, model string, providers, order []string) ([]string, []string) {
-	return narrowFastProviders(h.Filter(model, providers), providers, order)
-}
-
-// peekFastProviders is liveFastProviders without side effects, for displays.
-func peekFastProviders(h *market.FastHealth, model string, providers, order []string) ([]string, []string) {
-	return narrowFastProviders(h.Peek(model, providers), providers, order)
-}
-
-func narrowFastProviders(kept, providers, order []string) ([]string, []string) {
-	if len(kept) == len(providers) {
-		return providers, order
-	}
-	keep := make(map[string]bool, len(kept))
-	for _, p := range kept {
-		keep[p] = true
-	}
-	var liveOrder []string
-	for _, p := range order {
-		if keep[p] {
-			liveOrder = append(liveOrder, p)
-		}
-	}
-	return kept, liveOrder
 }
 
 // badModelError signals a model string that cannot be routed. status is the

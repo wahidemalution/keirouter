@@ -239,15 +239,15 @@ func TestJudgeIgnoresKeyRouting(t *testing.T) {
 	require.Equal(t, 1, res.PlanOpts.PinnedTail)
 }
 
-func TestKeyRoutingSkipListCoversPlainAndFastSlugs(t *testing.T) {
+func TestKeyRoutingSkipListCoversPlainAndUntrustedSlugs(t *testing.T) {
 	cache := market.NewSnapshotCache()
-	q := market.TrustedQuote{Found: true, BestIn: 1, BestOut: 2, CapIn: 3, CapOut: 4, Providers: []string{"x"}, ProviderOrder: []string{"x"}}
-	cache.Replace([]market.Model{q.Model("m"), q.FastModel("m")})
+	q := market.TrustedQuote{Found: true, BestIn: 1, BestOut: 2, CapIn: 3, CapOut: 4, Providers: []string{"x"}}
+	cache.Replace([]market.Model{q.Model("m"), q.UntrustedModel("m")})
 	cache.Skips().Add("surplus-trusted:m")
-	cache.Skips().Add("surplus-fast:m")
+	cache.Skips().Add("surplus-untrusted:m")
 	c := store.Chain{ID: "c", Name: "m", Steps: []store.ChainStep{
 		{Position: 0, Provider: "pA", Model: "m", MarketSlug: "surplus-trusted:m"},
-		{Position: 1, Provider: "pB", Model: "m", MarketSlug: "surplus-fast:m"},
+		{Position: 1, Provider: "pB", Model: "m", MarketSlug: "surplus-untrusted:m"},
 		{Position: 2, Provider: "pC", Model: "m", StaticInputPerM: 1, StaticOutputPerM: 2},
 	}}
 	res, err := resolveRouting(context.Background(), c, cache)

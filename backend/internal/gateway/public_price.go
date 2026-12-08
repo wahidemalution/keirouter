@@ -90,7 +90,7 @@ func (s *Server) stampRoute(c store.Chain, t dispatch.Target, markup float64) (d
 	steps := []dispatch.Target{t}
 	steps = priceMarketSteps(steps, s.marketCache, markup)
 	steps = priceStaticSteps(steps, markup)
-	steps = stampSurplusTrustedWith(steps, c.MarketSlugs, s.marketCache, markup, peekFastProviders)
+	steps = stampSurplusTrusted(steps, c.MarketSlugs, s.marketCache, markup)
 	steps = dropUnpricedChainSteps(steps, c, s.marketCache, s.catalogPriced)
 	steps = stampCostLookup(steps)
 	if len(steps) == 0 {

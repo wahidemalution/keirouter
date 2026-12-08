@@ -485,7 +485,6 @@ func TestPublicModelsHasDetail(t *testing.T) {
 	quote := market.TrustedQuote{Found: true, BestIn: 0.2, BestOut: 0.8, CapIn: 0.5, CapOut: 2, Providers: []string{"alpha"}}
 	gw.marketCache.Replace([]market.Model{
 		quote.Model("deepseek-v4.1-flash"),
-		quote.FastModel("deepseek-v4.1-flash"),
 		{Slug: "surplus:deepseek-v4.1-flash", MinAskIn: 0.2, MinAskOut: 0.8},
 	})
 

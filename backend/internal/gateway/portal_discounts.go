@@ -222,11 +222,15 @@ func (s *Server) keyChains(r *http.Request, key store.APIKey, planID string) ([]
 
 // chainMaxGuaranteedDiscount is the highest minimum discount (0..100) the
 // chain can guarantee. It is 100 when any step routes through an
-// upstream-cost slug (surplus-trusted, surplus-untrusted, surplus-any or
-// surplus-fast; Surplus refuses a request it cannot serve at the floor),
+// upstream-cost slug (surplus-trusted, surplus-untrusted or surplus-any;
+// Surplus refuses a request it cannot serve at the floor),
 // mirroring how chains bind those slugs (per step, or
-// chain-level slugs matched to a step's model). Otherwise it is the largest
-// whole-percent discount among static discount steps, and 0 when none.
+// chain-level slugs matched to a step's model). A step on the removed
+// surplus-fast family still counts as 100: it used to guarantee the floor,
+// and routing now drops it, so the floor keeps refusing rather than quietly
+// letting a full-price step serve a key that asked for a discount.
+// Otherwise it is the largest whole-percent discount among static discount
+// steps, and 0 when none.
 func chainMaxGuaranteedDiscount(c store.Chain) int {
 	best := 0
 	for _, st := range c.Steps {
@@ -239,11 +243,14 @@ func chainMaxGuaranteedDiscount(c store.Chain) int {
 			}
 			continue
 		}
-		if market.IsUpstreamCostSlug(st.MarketSlug) {
+		if market.IsUpstreamCostSlug(st.MarketSlug) || market.IsRetiredSurplusSlug(st.MarketSlug) {
 			return 100
 		}
 		for _, slug := range c.MarketSlugs {
 			if name, ok := market.CutUpstreamCostSlug(slug); ok && name == st.Model {
+				return 100
+			}
+			if name, ok := strings.CutPrefix(slug, market.RetiredSurplusFastPrefix); ok && name == st.Model {
 				return 100
 			}
 		}

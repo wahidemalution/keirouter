@@ -31,7 +31,7 @@ func TestTargetsFromChainSpreadsChainRateToEveryStep(t *testing.T) {
 func TestTargetsFromChainCopiesStaticStepPrice(t *testing.T) {
 	f := func(v float64) *float64 { return &v }
 	chain := store.Chain{Steps: []store.ChainStep{
-		{Provider: "openai", Model: "gpt-4o", MarketSlug: "surplus-fast:gpt-4o"},
+		{Provider: "openai", Model: "gpt-4o", MarketSlug: "surplus-trusted:gpt-4o"},
 		{Provider: "openai", Model: "gpt-4o", StaticInputPerM: 0.5, StaticOutputPerM: 2,
 			StaticCacheReadPerM: f(0.04), MarkupPercent: f(10)},
 	}}

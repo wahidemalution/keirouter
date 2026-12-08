@@ -308,8 +308,8 @@ export const discountStepPreview = (step: DraftChainStep): DiscountStepPreview =
 
 // stepKey identifies a route step for duplicate checks. It mirrors the
 // dispatcher's attempt key (provider, model, market slug): two steps may share
-// a provider/model only when their market slugs differ (surplus-fast then
-// surplus-trusted). A static step sends no slug, so it collides with a
+// a provider/model only when their market slugs differ (surplus-untrusted
+// then surplus-trusted). A static step sends no slug, so it collides with a
 // slugless or another static step on the same provider/model.
 export const stepKey = (step: Pick<DraftChainStep, "provider" | "model" | "marketSlug"> & Partial<DraftChainStep>): string => {
   const slug = step.priceSource === "static" || step.priceSource === "discount" ? "" : (step.marketSlug ?? "").trim();

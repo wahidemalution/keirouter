@@ -99,9 +99,9 @@ test("staticStepPreview rejects negative prices and out-of-range markup", () => 
 });
 
 test("stepPayload for a market step drops leftover static fields", () => {
-  const draft = { ...staticDraft(), priceSource: "market" as const, marketSlug: "surplus-fast:x" };
+  const draft = { ...staticDraft(), priceSource: "market" as const, marketSlug: "surplus-trusted:x" };
   const out = stepPayload(draft);
-  assert.equal(out.market_slug, "surplus-fast:x");
+  assert.equal(out.market_slug, "surplus-trusted:x");
   assert.equal("static_input_per_m" in out, false);
   assert.equal("markup_percent" in out, false);
 });
@@ -129,7 +129,7 @@ test("makeDraftStep reads a static step from the API", () => {
 // a static step on the same provider/model as a slugless step (or another
 // static step) would never be tried: the editor must flag it as a duplicate.
 test("stepKey treats a static step like a slugless step on the same model", () => {
-  const slug = makeDraftStep({ provider: "openai", model: "gpt-4o", market_slug: "surplus-fast:gpt-4o" });
+  const slug = makeDraftStep({ provider: "openai", model: "gpt-4o", market_slug: "surplus-trusted:gpt-4o" });
   const plain = makeDraftStep({ provider: "openai", model: "gpt-4o" });
   const stat = staticDraft();
   assert.notEqual(stepKey(slug), stepKey(stat));
@@ -138,7 +138,7 @@ test("stepKey treats a static step like a slugless step on the same model", () =
 });
 
 test("stepKey ignores a slug left over on a static step", () => {
-  assert.equal(stepKey({ ...staticDraft(), marketSlug: "surplus-fast:gpt-4o" }), stepKey(makeDraftStep({ provider: "openai", model: "gpt-4o" })));
+  assert.equal(stepKey({ ...staticDraft(), marketSlug: "surplus-trusted:gpt-4o" }), stepKey(makeDraftStep({ provider: "openai", model: "gpt-4o" })));
 });
 
 test("staticStepPreview rejects a zero cache override", () => {

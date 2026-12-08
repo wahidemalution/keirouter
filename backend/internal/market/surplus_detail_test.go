@@ -123,3 +123,15 @@ func TestFetchCapsBody(t *testing.T) {
 		t.Error("detail: want error on oversized body")
 	}
 }
+
+func TestSurplusPerformanceURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                            "https://api.surplusintelligence.ai/api/analytics/performance/m%2Fx",
+		"https://h.test/api/markets/": "https://h.test/api/analytics/performance/m%2Fx",
+		"https://h.test/api/markets":  "https://h.test/api/analytics/performance/m%2Fx",
+	} {
+		if got := SurplusPerformanceURL(in, "m/x"); got != want {
+			t.Errorf("SurplusPerformanceURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

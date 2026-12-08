@@ -43,9 +43,6 @@ type Model struct {
 	// leave the offers this rate was quoted from (trusted ones for
 	// surplus-trusted, untrusted ones for surplus-untrusted).
 	Providers []string `json:"-"`
-	// ProviderOrder is the surplus-fast preferred attempt order (fastest
-	// first), sent upstream as `provider_order`.
-	ProviderOrder []string `json:"-"`
 	// BestDiscountPct is the deepest discount below list of any eligible offer
 	// (0..100, zero = no list price). It feeds the per-key minimum-discount
 	// check.

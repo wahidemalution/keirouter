@@ -18,23 +18,21 @@ const deadlineBook = `{"offers":[
  {"provider_id":"zai","price_input_per_1m":900000,"price_output_per_1m":1800000,"available":true,"healthy":true,"trusted":true}
 ]}`
 
-// deadlineSyncApp binds glm through a surplus-trusted chain and a
-// surplus-fast chain, against a Surplus whose speed lookup takes perfDelay.
-func deadlineSyncApp(t *testing.T, perfDelay time.Duration) *App {
+// deadlineSyncApp binds glm through a surplus-trusted chain, against a
+// Surplus whose order book takes bookDelay to answer.
+func deadlineSyncApp(t *testing.T, bookDelay time.Duration) *App {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/markets":
 			_, _ = w.Write([]byte(`{"markets":[]}`))
 		case r.URL.Path == "/markets/glm":
-			_, _ = w.Write([]byte(deadlineBook))
-		case strings.HasPrefix(r.URL.Path, "/analytics/performance/"):
 			select {
-			case <-time.After(perfDelay):
+			case <-time.After(bookDelay):
 			case <-r.Context().Done():
 				return
 			}
-			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(deadlineBook))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -42,7 +40,7 @@ func deadlineSyncApp(t *testing.T, perfDelay time.Duration) *App {
 	t.Cleanup(srv.Close)
 	db := newSyncTestDB(t)
 	ctx := context.Background()
-	for _, slug := range []string{"surplus-trusted:glm", "surplus-fast:glm"} {
+	for _, slug := range []string{"surplus-trusted:glm"} {
 		id := strings.ReplaceAll(strings.ReplaceAll(slug, ":", "-"), "surplus-", "")
 		c := store.Chain{
 			ID: id, TenantID: store.DefaultTenantID, Name: id, Strategy: "priority",
@@ -65,9 +63,9 @@ func withSyncDeadline(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { marketSyncDeadline = old })
 }
 
-// A slow speed lookup that still finishes within the deadline installs the
+// A slow order book that still answers within the deadline installs the
 // snapshot, stamped with the sync's start.
-func TestMarketSyncSlowSpeedLookupWithinDeadline(t *testing.T) {
+func TestMarketSyncSlowBookWithinDeadline(t *testing.T) {
 	withSyncDeadline(t, 5*time.Second)
 	a := deadlineSyncApp(t, 300*time.Millisecond)
 	before := time.Now()
@@ -81,7 +79,7 @@ func TestMarketSyncSlowSpeedLookupWithinDeadline(t *testing.T) {
 		t.Fatal("a snapshot from a sync within its deadline must not be stale")
 	}
 	if time.Since(before) < 300*time.Millisecond {
-		t.Fatal("speed lookup did not run")
+		t.Fatal("order book fetch did not run")
 	}
 }
 
