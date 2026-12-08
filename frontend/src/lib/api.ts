@@ -2349,17 +2349,6 @@ export interface TokenFamilyInput {
   chains: { chain_id: string; allowed_steps: TokenStepRef[]; allow_fallback: boolean }[];
 }
 
-/** One family balance of a subscriber. */
-export interface TokenSubscriberBalance {
-  family_id: string;
-  family_name: string;
-  expires_at: string;
-  active: boolean;
-  used_tokens: number;
-  limit_tokens: number;
-  tokens_left: number;
-}
-
 export type TokenPackageKind = "tokens" | "days";
 
 export interface TokenPackage {
@@ -2421,36 +2410,24 @@ export interface TokenUpstreamCost {
   providers: { provider: string; total_usd: number; range_usd: number; pending_requests: number; unpriced_requests: number }[];
 }
 
-/** A token package order of one subscriber, with what it bought. */
-export interface TokenSubscriberOrder {
-  order_id: string;
-  status: PaymentOrder["status"];
-  amount_idr: number;
-  package_id: string;
-  /** Empty when the package was deleted since. */
-  package_name: string;
-  token_kind: TokenPackageKind | "";
-  tokens: number;
-  days: number;
-  provider_payment_id: string;
-  actor: string;
-  created_at: string;
-  paid_at?: string;
-}
-
-export interface TokenSubscription {
+/** One user who holds token keys, as the admin users list shows them. */
+export interface TokenUserRow {
   google_sub: string;
   email: string;
-  key_id: string;
-  key_display: string;
-  /** Summed over every family balance, expired ones included. */
-  used_tokens: number;
-  limit_tokens: number;
-  /** The latest expiry over all families. */
-  expires_at: string;
-  active: boolean;
-  disabled: boolean;
-  balances: TokenSubscriberBalance[];
+  token_keys: number;
+  /** 0 means the default limit (100). */
+  token_key_limit: number;
+  active_keys: number;
+  management_keys: number;
+  spend_30d_idr: number;
+  discount_pct: number;
+}
+
+export interface TokenUserDetail {
+  user: Partial<TokenUserRow> & { google_sub: string; email: string };
+  token_keys: TokenKeyView[];
+  management_keys: ManagementKeyView[];
+  orders: TokenOrderView[];
 }
 
 /** One manual change to a token key's balance. */
@@ -3292,16 +3269,26 @@ export const api = {
   updateTokenFamily: (id: string, input: TokenFamilyInput) =>
     request<TokenFamily>("PUT", `/token-packages/families/${encodeURIComponent(id)}`, input),
   deleteTokenFamily: (id: string) => request<void>("DELETE", `/token-packages/families/${encodeURIComponent(id)}`),
-  listTokenSubscriptions: () => request<TokenSubscription[]>("GET", "/token-packages/subscriptions"),
-  toggleTokenKey: (sub: string) =>
-    request<{ disabled: boolean }>("POST", `/token-packages/subscriptions/${encodeURIComponent(sub)}/key/toggle`),
-  listTokenAdjustments: (sub: string) =>
-    request<{ adjustments: TokenAdjustment[] }>("GET", `/token-packages/subscriptions/${encodeURIComponent(sub)}/token-adjustments`),
-  listTokenSubscriberOrders: (sub: string) =>
-    request<{ orders: TokenSubscriberOrder[] }>("GET", `/token-packages/subscriptions/${encodeURIComponent(sub)}/orders`),
+  listTokenUsers: (opts: { q?: string; page?: number; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (opts.q) qs.set("q", opts.q);
+    if (opts.page) qs.set("page", String(opts.page));
+    if (opts.limit) qs.set("limit", String(opts.limit));
+    const tail = qs.toString();
+    return request<{ users: TokenUserRow[] | null; total: number }>("GET", `/token-packages/users${tail ? `?${tail}` : ""}`);
+  },
+  getTokenUser: (sub: string) => request<TokenUserDetail>("GET", `/token-packages/users/${encodeURIComponent(sub)}`),
+  toggleTokenKey: (keyID: string) =>
+    request<{ disabled: boolean }>("POST", `/token-packages/keys/${encodeURIComponent(keyID)}/toggle`),
+  toggleManagementKey: (keyID: string) =>
+    request<{ disabled: boolean }>("POST", `/token-packages/management-keys/${encodeURIComponent(keyID)}/toggle`),
   /** Send tokens_left to set the balance, or delta_tokens to add (negative removes). */
-  adjustTokenKey: (sub: string, input: ({ tokens_left: number } | { delta_tokens: number }) & { family_id: string; reason: string; idempotency_key: string }) =>
-    request<{ adjustment: TokenAdjustment }>("POST", `/token-packages/subscriptions/${encodeURIComponent(sub)}/tokens`, input),
+  adjustTokenKey: (keyID: string, input: ({ tokens_left: number } | { delta_tokens: number }) & { family_id: string; reason: string; idempotency_key: string }) =>
+    request<{ adjustment: TokenAdjustment }>("POST", `/token-packages/keys/${encodeURIComponent(keyID)}/tokens`, input),
+  setTokenUserDiscount: (sub: string, input: { discount_pct: number; reason: string }) =>
+    request<unknown>("PUT", `/token-packages/users/${encodeURIComponent(sub)}/discount`, input),
+  setTokenUserKeyLimit: (sub: string, input: { token_key_limit: number; reason: string }) =>
+    request<unknown>("PUT", `/token-packages/users/${encodeURIComponent(sub)}/key-limit`, input),
   paymentSummary: () => request<PaymentSummary>("GET", "/payments/summary"),
   paymentEconomics: () => request<UsageEconomics>("GET", "/payments/economics"),
   approvePaymentOrder: (id: string, reason: string) =>

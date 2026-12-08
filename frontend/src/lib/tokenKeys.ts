@@ -198,7 +198,7 @@ export function keyLimitError(value: string): string | null {
 
 export function reasonError(reason: string): string | null {
   const r = reason.trim();
-  if (!r) return "Write a reason. It is saved to the audit log.";
+  if (!r) return "Write a reason.";
   if (r.length > REASON_MAX) return `Use at most ${REASON_MAX} characters.`;
   return null;
 }
