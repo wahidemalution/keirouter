@@ -348,11 +348,11 @@ func TestBalanceOrderRequiresIdempotencyKeyFromAPI(t *testing.T) {
 	in.IdempotencyKey = ""
 	buyErr(t, s, tokenTestSub, in, http.StatusBadRequest, "idempotency_key_required")
 
-	// The portal may omit it; the server makes one per request.
+	// The portal must send one too: a key made up per request would let a
+	// double click buy twice.
 	in.Source = store.OrderSourcePortal
-	res := buyOK(t, s, tokenTestSub, in)
-	require.NotEqual(t, "tok:"+tokenTestSub+":", res.Order.IdempotencyKey)
-	require.Equal(t, int64(5_000_000-tp20mMicros), paygLimit(t, s, payg))
+	buyErr(t, s, tokenTestSub, in, http.StatusBadRequest, "idempotency_key_required")
+	require.Equal(t, int64(5_000_000), paygLimit(t, s, payg))
 
 	in.Source = "mobile"
 	in.IdempotencyKey = uuid.NewString()

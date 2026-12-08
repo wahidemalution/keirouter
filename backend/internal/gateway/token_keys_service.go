@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/mydisha/keirouter/backend/internal/store"
@@ -29,6 +30,7 @@ var (
 	errPackageNotFound = newAPIErr(http.StatusNotFound, "package_not_found", "package not found")
 	errKeyNotFound     = newAPIErr(http.StatusNotFound, "key_not_found", "token key not found")
 	errDisabledByAdmin = newAPIErr(http.StatusForbidden, "disabled_by_admin", "an admin disabled this key; only an admin can enable it")
+	errInvalidKeyName  = newAPIErr(http.StatusBadRequest, "invalid_name", "a key name has 1 to 80 characters, without control characters")
 )
 
 // tokenFamilyJSON is one family balance in a token key view.
@@ -116,6 +118,19 @@ func (q tokenQuote) json() tokenQuoteJSON {
 // match nothing and are refused before any lookup or audit.
 const maxClientIDLen = 64
 
+// cleanClientText reports whether s, taken from a request, is valid UTF-8
+// without control characters. Postgres refuses other bytes in a text
+// parameter with an error, so they are turned away before any query.
+func cleanClientText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
+}
+
+// validClientID reports whether id can name a key or package: not empty,
+// at most maxClientIDLen bytes and clean text.
+func validClientID(id string) bool {
+	return id != "" && len(id) <= maxClientIDLen && cleanClientText(id)
+}
+
 // listCursor is a list position on the wire: the stored created_at and the
 // id of the last item of the previous page.
 type listCursor struct {
@@ -145,7 +160,7 @@ func decodeListCursor(s string) (store.PageCursor, *apiErr) {
 	}
 	var c listCursor
 	raw, err := base64.RawURLEncoding.DecodeString(s)
-	if err != nil || json.Unmarshal(raw, &c) != nil || c.ID == "" || len(c.ID) > maxClientIDLen {
+	if err != nil || json.Unmarshal(raw, &c) != nil || !validClientID(c.ID) {
 		return store.PageCursor{}, errInvalidCursor
 	}
 	if _, err := time.Parse(time.RFC3339, c.At); err != nil {
@@ -171,7 +186,7 @@ func (s *Server) listTokenKeys(ctx context.Context, sub, q, cursor string, limit
 		return tokenKeyPage{}, aerr
 	}
 	q = strings.TrimSpace(q)
-	if utf8.RuneCountInString(q) > maxTokenKeyNameLen {
+	if utf8.RuneCountInString(q) > maxTokenKeyNameLen || !cleanClientText(q) {
 		return tokenKeyPage{Keys: []tokenKeyView{}}, nil
 	}
 	page, next, err := s.db.TokenKeys().PageBySub(ctx, sub, q, after, clampListLimit(limit))
@@ -194,7 +209,7 @@ func (s *Server) listTokenKeys(ctx context.Context, sub, q, cursor string, limit
 // key_not_found when keyID is not a token key of sub.
 // It is the one place the ownership rule lives; ownTokenKey builds on it.
 func (s *Server) ownedTokenKey(ctx context.Context, sub, keyID string) (store.TokenKey, store.APIKey, *apiErr) {
-	if keyID == "" || len(keyID) > maxClientIDLen {
+	if !validClientID(keyID) {
 		return store.TokenKey{}, store.APIKey{}, errKeyNotFound
 	}
 	tk, err := s.db.TokenKeys().Get(ctx, keyID)
@@ -260,8 +275,8 @@ func (s *Server) tokenKeyViewOf(ctx context.Context, tk store.TokenKey, display 
 // characters after trimming, else 400 invalid_name.
 func (s *Server) renameTokenKey(ctx context.Context, sub, keyID, name string) (tokenKeyView, *apiErr) {
 	name = strings.TrimSpace(name)
-	if name == "" || utf8.RuneCountInString(name) > maxTokenKeyNameLen {
-		return tokenKeyView{}, newAPIErr(http.StatusBadRequest, "invalid_name", "a key name has 1 to 80 characters")
+	if name == "" || utf8.RuneCountInString(name) > maxTokenKeyNameLen || !cleanClientText(name) {
+		return tokenKeyView{}, errInvalidKeyName
 	}
 	if _, _, aerr := s.ownedTokenKey(ctx, sub, keyID); aerr != nil {
 		return tokenKeyView{}, aerr
@@ -341,7 +356,7 @@ func (s *Server) quoteTokenOrder(ctx context.Context, sub, packageID string) (to
 		return tokenQuote{}, s.internalAPIErr(err)
 	}
 	packageID = strings.TrimSpace(packageID)
-	if len(packageID) > maxClientIDLen {
+	if !validClientID(packageID) {
 		return tokenQuote{}, errPackageNotFound
 	}
 	pkg, err := s.db.TokenPackages().Get(ctx, packageID)

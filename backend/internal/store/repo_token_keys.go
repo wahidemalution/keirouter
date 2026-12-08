@@ -156,6 +156,21 @@ func (r *TokenKeyRepo) PageBySub(ctx context.Context, sub, q string, after PageC
 	return keys, next, nil
 }
 
+// CountsBySub counts a user's token keys, and among them the active ones:
+// enabled, with at least one family balance that expires after now.
+func (r *TokenKeyRepo) CountsBySub(ctx context.Context, sub string, now time.Time) (total, active int, err error) {
+	q := r.db.rebind(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN a.disabled = 0 AND EXISTS (
+			SELECT 1 FROM token_family_balances b WHERE b.key_id = t.key_id AND b.expires_at > ?
+		) THEN 1 ELSE 0 END), 0)
+		FROM token_keys t JOIN api_keys a ON a.id = t.key_id
+		WHERE t.google_sub = ?`)
+	var tot, act int64
+	if err := r.db.sql.QueryRowContext(ctx, q, formatTime(now), sub).Scan(&tot, &act); err != nil {
+		return 0, 0, fmt.Errorf("store: count token keys: %w", err)
+	}
+	return int(tot), int(act), nil
+}
+
 // SetAdminDisabled sets an admin's disable of a token key and, in the same
 // transaction, the api key's disabled flag. The caller drops the auth cache.
 func (r *TokenKeyRepo) SetAdminDisabled(ctx context.Context, keyID string, disabled bool) error {

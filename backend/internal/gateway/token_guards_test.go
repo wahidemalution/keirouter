@@ -127,7 +127,7 @@ func TestPortalTokenOrderRefusesDisabledKey(t *testing.T) {
 	before := calls.Load()
 
 	for _, pkg := range []string{"tp-20m", "tp-days-15"} {
-		rec := createTokenOrder(t, s, tok, `{"terms_version":"`+tokenpkg.TermsVersion+`","package_id":"`+pkg+`","idempotency_key":"d-`+pkg+`"}`)
+		rec := createTokenOrder(t, s, tok, `{"terms_version":"`+tokenpkg.TermsVersion+`","package_id":"`+pkg+`","idempotency_key":"d-`+pkg+`","key_id":"`+sub.KeyID+`"}`)
 		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 		require.Contains(t, rec.Body.String(), "token_key_disabled")
 	}

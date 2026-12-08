@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -206,11 +207,19 @@ func responseID(b []byte) string {
 	return ""
 }
 
+// truncateString cuts s to at most n bytes without splitting a character.
+// Bytes that are not UTF-8 become U+FFFD first, so the result is always
+// valid text for the audit store.
 func truncateString(s string, n int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= n {
 		return s
 	}
-	return s[:n]
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // cappedBuffer keeps the first limit bytes written to it and discards the

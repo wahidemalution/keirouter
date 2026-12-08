@@ -251,7 +251,7 @@ func (s *Server) fulfilTokenOrderOnTx(ctx context.Context, tx *sql.Tx, order sto
 // does not own is a refund. A gateway order naming no key whose Source is
 // portal or empty (orders made before Source existed, or an in-memory order
 // the store has not defaulted yet) tops up the user's key when there is
-// exactly one.
+// exactly one, unless it asked for a new key.
 func (s *Server) tokenOrderKeyOnTx(ctx context.Context, tx *sql.Tx, order store.PaymentOrder) (store.TokenKey, bool, error) {
 	if order.TokenKeyID != "" {
 		k, err := s.db.TokenKeys().GetOnTx(ctx, tx, order.TokenKeyID)
@@ -263,8 +263,9 @@ func (s *Server) tokenOrderKeyOnTx(ctx context.Context, tx *sql.Tx, order store.
 	// An order from the portal gateway checkout (Source portal, or empty on
 	// an order built in memory before the store defaults it) that knows one
 	// key per user tops up that key, as before keys were many. A balance
-	// order naming no key always asks for a new one.
-	if (order.Source == store.OrderSourcePortal || order.Source == "") && order.PayMethod != store.PayMethodBalance {
+	// order naming no key, and a checkout that asked for a new key, always
+	// make a new one.
+	if (order.Source == store.OrderSourcePortal || order.Source == "") && order.PayMethod != store.PayMethodBalance && !order.TokenNewKey {
 		keys, err := s.db.TokenKeys().ListBySubOnTx(ctx, tx, order.GoogleSub)
 		if err != nil {
 			return store.TokenKey{}, false, err

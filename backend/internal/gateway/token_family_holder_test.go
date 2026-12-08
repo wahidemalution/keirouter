@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -49,10 +50,12 @@ func TestDisabledFamilySoldOnlyToActiveHolders(t *testing.T) {
 	fam.Enabled = false
 	require.NoError(t, s.db.TokenFamilies().Update(ctx, fam))
 
+	n := 0
 	checkout := func() *httptest.ResponseRecorder {
+		n++
 		w := httptest.NewRecorder()
 		s.handlePortalCreateTokenOrder(w, portalReq(http.MethodPost, "/portal/api/token/orders",
-			`{"package_id":"tp-100m","terms_version":"`+tokenpkg.TermsVersion+`"}`, tok))
+			`{"package_id":"tp-100m","terms_version":"`+tokenpkg.TermsVersion+`","idempotency_key":"hold-`+strconv.Itoa(n)+`"}`, tok))
 		return w
 	}
 

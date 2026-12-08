@@ -127,15 +127,24 @@ func (s *Server) tokenFamilyViews(ctx context.Context, tenantID string, tk store
 
 // tokenKeyOrders returns the token orders of tk's owner that went to tk. An
 // order that names no key was settled before orders recorded their key, when
-// a user had only one token key, so it counts too.
+// a user had only one token key: it counts for the user's oldest key only,
+// so a later key never shows those purchases as its own.
 func (s *Server) tokenKeyOrders(ctx context.Context, tk store.TokenKey) ([]store.PaymentOrder, error) {
 	orders, err := s.db.PaymentOrders().ListTokenOrdersBySub(ctx, tk.GoogleSub)
 	if err != nil {
 		return nil, err
 	}
+	oldest := ""
 	out := orders[:0]
 	for _, o := range orders {
-		if o.TokenKeyID == "" || o.TokenKeyID == tk.KeyID {
+		if o.TokenKeyID == "" && oldest == "" {
+			first, err := s.oldestTokenKey(ctx, tk.GoogleSub)
+			if err != nil {
+				return nil, err
+			}
+			oldest = first.KeyID
+		}
+		if o.TokenKeyID == tk.KeyID || (o.TokenKeyID == "" && oldest == tk.KeyID) {
 			out = append(out, o)
 		}
 	}

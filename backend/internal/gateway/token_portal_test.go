@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -69,13 +70,36 @@ func createTokenOrder(t *testing.T, s *Server, tok, body string) *httptest.Respo
 	return rec
 }
 
+// tokenStatus is the token summary of the session user's oldest key, in the
+// shape the portal status had before keys were many: whether it exists, is
+// active or disabled, its expiry, display, family balances and the models of
+// its active families. Tests of the family figures read it.
 func tokenStatus(t *testing.T, s *Server, tok string) map[string]any {
 	t.Helper()
-	rec := httptest.NewRecorder()
-	s.handlePortalTokenStatus(rec, portalReq(http.MethodGet, "/portal/api/token", "", tok))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var out map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	ctx := t.Context()
+	sessionSub, ok := s.auth.SessionSubject(tok)
+	require.True(t, ok)
+	out := map[string]any{
+		"active": false, "exists": false, "disabled": false, "expires_at": "",
+		"families": []any{}, "key_display": "", "models": []any{},
+	}
+	tk, err := s.oldestTokenKey(ctx, portalGoogleSub(sessionSub))
+	if errors.Is(err, store.ErrNotFound) {
+		return out
+	}
+	require.NoError(t, err)
+	key, err := s.identity.Get(ctx, tk.KeyID)
+	require.NoError(t, err)
+	now := time.Now()
+	views, err := s.tokenFamilyViews(ctx, tenantOf(key), tk, now)
+	require.NoError(t, err)
+	raw, err := json.Marshal(map[string]any{
+		"exists": true, "active": now.Before(tk.ExpiresAt), "disabled": key.Disabled,
+		"expires_at": tk.ExpiresAt.UTC().Format(time.RFC3339), "key_display": key.Display,
+		"families": familyOuts(views), "models": activeFamilyModels(views),
+	})
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &out))
 	return out
 }
 
@@ -142,12 +166,15 @@ func TestPortalTokenOrderRejectsDaysWithoutActive(t *testing.T) {
 	applied, err := s.markTokenOrderPaid(t.Context(), paid, store.PaymentCompleted, "test", "")
 	require.NoError(t, err)
 	require.True(t, applied)
-	rec = createTokenOrder(t, s, tok, `{"terms_version":"`+tokenpkg.TermsVersion+`","package_id":"tp-days-15","idempotency_key":"d2"}`)
+	// Days top up an existing key, which the checkout must name.
+	held, err := tokenKeyBySub(t.Context(), s.db, "gsub")
+	require.NoError(t, err)
+	rec = createTokenOrder(t, s, tok, `{"terms_version":"`+tokenpkg.TermsVersion+`","package_id":"tp-days-15","idempotency_key":"d2","key_id":"`+held.KeyID+`"}`)
 	require.Equal(t, http.StatusCreated, rec.Code, "allowed while active: %s", rec.Body.String())
 	require.EqualValues(t, 1, calls.Load())
 
 	setTokenExpiryFor(t, s, "gsub", time.Now().Add(-time.Minute))
-	rec = createTokenOrder(t, s, tok, `{"terms_version":"`+tokenpkg.TermsVersion+`","package_id":"tp-days-15","idempotency_key":"d3"}`)
+	rec = createTokenOrder(t, s, tok, `{"terms_version":"`+tokenpkg.TermsVersion+`","package_id":"tp-days-15","idempotency_key":"d3","key_id":"`+held.KeyID+`"}`)
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	require.EqualValues(t, 1, calls.Load())
 }
@@ -229,8 +256,13 @@ func TestPortalTokenOrderCreatesPayment(t *testing.T) {
 	list := httptest.NewRecorder()
 	s.handlePortalListTokenOrders(list, portalReq(http.MethodGet, "/portal/api/token/orders", "", tok))
 	require.Equal(t, http.StatusOK, list.Code, list.Body.String())
-	var orders []map[string]any
-	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &orders))
+	var page struct {
+		Orders     []map[string]any `json:"orders"`
+		NextCursor string           `json:"next_cursor"`
+	}
+	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &page))
+	require.Empty(t, page.NextCursor)
+	orders := page.Orders
 	require.Len(t, orders, 2)
 	names := map[string]bool{}
 	for _, o := range orders {
@@ -252,10 +284,6 @@ func TestPortalTokenStatus(t *testing.T) {
 	require.Equal(t, "", st["expires_at"])
 	require.Empty(t, st["families"])
 	require.Equal(t, "", st["key_display"])
-
-	reveal := httptest.NewRecorder()
-	s.handlePortalTokenKeyReveal(reveal, portalReq(http.MethodPost, "/portal/api/token/key/reveal", "", tok))
-	require.Equal(t, http.StatusNotFound, reveal.Code, reveal.Body.String())
 
 	rec := createTokenOrder(t, s, tok, `{"terms_version":"`+tokenpkg.TermsVersion+`","package_id":"tp-100m","idempotency_key":"s1"}`)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
@@ -286,8 +314,9 @@ func TestPortalTokenStatus(t *testing.T) {
 	// models follow the active families, not the token plan.
 	require.Equal(t, fam["models"], st["models"])
 
-	reveal = httptest.NewRecorder()
-	s.handlePortalTokenKeyReveal(reveal, portalReq(http.MethodPost, "/portal/api/token/key/reveal", "", tok))
+	reveal := httptest.NewRecorder()
+	s.router = s.routes()
+	s.Handler().ServeHTTP(reveal, portalReq(http.MethodPost, "/portal/api/token/keys/"+sub.KeyID+"/reveal", "", tok))
 	require.Equal(t, http.StatusOK, reveal.Code, reveal.Body.String())
 	var rv map[string]string
 	require.NoError(t, json.Unmarshal(reveal.Body.Bytes(), &rv))

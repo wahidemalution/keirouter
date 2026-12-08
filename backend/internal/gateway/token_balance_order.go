@@ -124,6 +124,17 @@ const balanceOrderReason = "paid from the PAYG balance"
 // the purchase transaction; the client retries with the same key.
 var errBalanceChanged = newAPIErr(http.StatusConflict, "balance_changed", "the PAYG balance changed during the purchase; retry with the same idempotency key")
 
+var errIdempotencyKeyRequired = newAPIErr(http.StatusBadRequest, "idempotency_key_required", "an idempotency key is required")
+
+// checkIdempotencyKey refuses a client idempotency key that is too long or
+// is not clean text.
+func checkIdempotencyKey(key string) *apiErr {
+	if len(key) > maxIdempotencyKeyLen || !cleanClientText(key) {
+		return newAPIErr(http.StatusBadRequest, "invalid_idempotency_key", "the idempotency key is too long or holds characters it may not")
+	}
+	return nil
+}
+
 // balanceOrderRecoverTimeout bounds the reads that settle an unknown outcome
 // after the caller's context may be gone.
 const balanceOrderRecoverTimeout = 2 * time.Second
@@ -154,17 +165,22 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 		// A name only applies to a new key.
 		in.NewKeyName = ""
 	}
-	if utf8.RuneCountInString(in.NewKeyName) > maxTokenKeyNameLen {
-		return balanceOrderResult{}, newAPIErr(http.StatusBadRequest, "invalid_name", fmt.Sprintf("a key name has at most %d characters", maxTokenKeyNameLen))
+	if utf8.RuneCountInString(in.NewKeyName) > maxTokenKeyNameLen || !cleanClientText(in.NewKeyName) {
+		return balanceOrderResult{}, newAPIErr(http.StatusBadRequest, "invalid_name", fmt.Sprintf("a key name has at most %d characters, without control characters", maxTokenKeyNameLen))
 	}
+	if !validClientID(in.PackageID) {
+		return balanceOrderResult{}, errPackageNotFound
+	}
+	if in.TargetKeyID != "" && !validClientID(in.TargetKeyID) {
+		return balanceOrderResult{}, errKeyNotFound
+	}
+	// Both sources must send a key: a key made up here would turn a double
+	// click into two purchases.
 	if in.IdempotencyKey == "" {
-		if in.Source == store.OrderSourceAPI {
-			return balanceOrderResult{}, newAPIErr(http.StatusBadRequest, "idempotency_key_required", "an Idempotency-Key header is required")
-		}
-		in.IdempotencyKey = uuid.NewString()
+		return balanceOrderResult{}, errIdempotencyKeyRequired
 	}
-	if len(in.IdempotencyKey) > maxIdempotencyKeyLen {
-		return balanceOrderResult{}, newAPIErr(http.StatusBadRequest, "invalid_idempotency_key", "idempotency key is too long")
+	if aerr := checkIdempotencyKey(in.IdempotencyKey); aerr != nil {
+		return balanceOrderResult{}, aerr
 	}
 	idem := "tok:" + user.GoogleSub + ":" + in.IdempotencyKey
 

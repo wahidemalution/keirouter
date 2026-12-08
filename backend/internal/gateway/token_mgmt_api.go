@@ -110,22 +110,29 @@ func (s *Server) mountManagementAPI(r chi.Router) {
 }
 
 // mgmtAudit records a management API mutation, attributed to the
-// management key. details must never hold a key plaintext. Every value a
-// client could choose is cut to a bounded length, so the log cannot be
-// padded through a refused request.
+// management key. details must never hold a key plaintext.
 func (s *Server) mgmtAudit(r *http.Request, c mgmtCaller, action, resourceID string, status int, details map[string]string) {
+	resourceType := "token_keys"
+	if action == "token_api.order" {
+		resourceType = "token_orders"
+	}
+	s.recordTokenAudit(r, audit.ActorAPIKey, c.KeyID, c.User.GoogleSub, action, resourceType, resourceID, status, details)
+}
+
+// recordTokenAudit records a token key, order or management key mutation
+// made through the management API or the portal. Every value a client could
+// choose is cut to a bounded length, so the log cannot be padded through a
+// refused request. details must never hold a key plaintext.
+func (s *Server) recordTokenAudit(r *http.Request, actorType, actorID, sub, action, resourceType, resourceID string, status int, details map[string]string) {
 	if s.audit == nil {
 		return
 	}
 	ev := audit.Event{
-		TenantID: adminTenant, Action: action, ActorType: audit.ActorAPIKey, ActorID: c.KeyID,
+		TenantID: adminTenant, Action: action, ActorType: actorType, ActorID: actorID,
 		ClientIP: s.clientIP(r), UserAgent: truncateString(r.UserAgent(), 256), Method: r.Method,
 		Route: truncateString(r.URL.Path, 256), StatusCode: status, Outcome: audit.OutcomeForStatus(status),
-		ResourceType: "token_keys", ResourceID: truncateString(resourceID, maxClientIDLen),
-		RequestID: middleware.GetReqID(r.Context()), Details: map[string]string{"google_sub": c.User.GoogleSub},
-	}
-	if action == "token_api.order" {
-		ev.ResourceType = "token_orders"
+		ResourceType: resourceType, ResourceID: truncateString(resourceID, maxClientIDLen),
+		RequestID: middleware.GetReqID(r.Context()), Details: map[string]string{"google_sub": sub},
 	}
 	for k, v := range details {
 		ev.Details[k] = truncateString(v, maxClientIDLen)
@@ -160,7 +167,7 @@ func decodeMgmtJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 // one too long to be a key id, before any lookup or audit.
 func mgmtKeyID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := chi.URLParam(r, "id")
-	if id == "" || len(id) > maxClientIDLen {
+	if !validClientID(id) {
 		writeAPIErr(w, errKeyNotFound)
 		return "", false
 	}

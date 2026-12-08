@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -294,8 +295,10 @@ func TestCheckoutDisabledFamily(t *testing.T) {
 	fam.Enabled = false
 	require.NoError(t, s.db.TokenFamilies().Update(ctx, fam))
 
-	body := `{"package_id":"tp-100m","terms_version":"` + tokenpkg.TermsVersion + `"}`
+	n := 0
 	post := func() *httptest.ResponseRecorder {
+		n++
+		body := `{"package_id":"tp-100m","terms_version":"` + tokenpkg.TermsVersion + `","idempotency_key":"dis-` + strconv.Itoa(n) + `"}`
 		w := httptest.NewRecorder()
 		s.handlePortalCreateTokenOrder(w, portalReq(http.MethodPost, "/portal/api/token/orders", body, tok))
 		return w
@@ -334,7 +337,7 @@ func TestCheckoutPackageWithoutFamily(t *testing.T) {
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
 	s.handlePortalCreateTokenOrder(w, portalReq(http.MethodPost, "/portal/api/token/orders",
-		`{"package_id":"tp-100m","terms_version":"`+tokenpkg.TermsVersion+`"}`, tok))
+		`{"package_id":"tp-100m","terms_version":"`+tokenpkg.TermsVersion+`","idempotency_key":"nofam"}`, tok))
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "family_not_on_sale")
 }
@@ -345,12 +348,12 @@ func TestOpenTokenOrderRequiresSameFamily(t *testing.T) {
 	require.NoError(t, err)
 	o := store.PaymentOrder{
 		ID: "o-open", PaymentLinkURL: "https://pay/open", Product: store.ProductToken, TokenPackageID: pkg.ID, Status: store.PaymentPending,
-		AmountIDR: pkg.PriceIDR, TokenKind: string(pkg.Kind), TokenAmount: pkg.Tokens, TokenDays: pkg.Days,
-		TokenFamilyID: famClaude, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		AmountIDR: pkg.PriceIDR, BaseAmountIDR: pkg.PriceIDR, TokenKind: string(pkg.Kind), TokenAmount: pkg.Tokens, TokenDays: pkg.Days,
+		TokenFamilyID: famClaude, TokenNewKey: true, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 	}
-	_, found := s.openTokenOrder([]store.PaymentOrder{o}, pkg, time.Now())
+	_, found := s.openTokenOrder([]store.PaymentOrder{o}, tokenCheckout{pkg: pkg, payIDR: pkg.PriceIDR}, time.Now())
 	require.True(t, found)
 	pkg.FamilyID = famDeepseek
-	_, found = s.openTokenOrder([]store.PaymentOrder{o}, pkg, time.Now())
+	_, found = s.openTokenOrder([]store.PaymentOrder{o}, tokenCheckout{pkg: pkg, payIDR: pkg.PriceIDR}, time.Now())
 	require.False(t, found, "an order of another family is not reused")
 }
