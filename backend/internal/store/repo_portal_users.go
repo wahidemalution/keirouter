@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mydisha/keirouter/backend/internal/crypto"
@@ -103,6 +104,38 @@ func (r *PortalUserRepo) List(ctx context.Context) ([]PortalUser, error) {
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+// Search returns one page of bindings, newest first, plus the total count of
+// matches. A non-empty query matches email, Google subject or key id,
+// case-insensitively.
+func (r *PortalUserRepo) Search(ctx context.Context, query string, limit, offset int) ([]PortalUser, int, error) {
+	where := ""
+	var args []any
+	if query != "" {
+		like := "%" + escapeLike(strings.ToLower(query)) + "%"
+		where = ` WHERE LOWER(email) LIKE ? ESCAPE '\' OR LOWER(google_sub) LIKE ? ESCAPE '\' OR LOWER(key_id) LIKE ? ESCAPE '\'`
+		args = []any{like, like, like}
+	}
+	var total int
+	if err := r.db.sql.QueryRowContext(ctx, r.db.rebind(`SELECT COUNT(*) FROM portal_users`+where), args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("store: count portal users: %w", err)
+	}
+	q := r.db.rebind(`SELECT ` + portalUserCols + ` FROM portal_users` + where + ` ORDER BY created_at DESC, google_sub LIMIT ? OFFSET ?`)
+	rows, err := r.db.sql.QueryContext(ctx, q, append(args, limit, offset)...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: search portal users: %w", err)
+	}
+	defer rows.Close()
+	out := []PortalUser{}
+	for rows.Next() {
+		u, err := scanPortalUser(rows.Scan)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, u)
+	}
+	return out, total, rows.Err()
 }
 
 // SetPlanID updates the recorded plan for a binding (admin action).
