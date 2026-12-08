@@ -559,12 +559,8 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, version str
 		ImageGen:               imageGen,
 	})
 
-	// After migrations and the rollup, before any request is served. Token
-	// keys first: the family move reads them.
-	if err := gw.MigrateTokenKeys(ctx); err != nil {
-		log.Error("token keys: startup migration failed; retrying on next start", "err", err)
-	}
-	gw.MigrateTokenFamilies(ctx)
+	// After migrations and the rollup, before any request is served.
+	gw.MigrateTokenData(ctx)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr(),

@@ -22,3 +22,16 @@ func (s *Server) MigrateTokenKeys(ctx context.Context) error {
 	s.invalidateAllTokenSubs()
 	return nil
 }
+
+// MigrateTokenData runs the startup token data moves in order: token keys
+// first, then the family move, which reads them. When the token key heal
+// fails, the family move is skipped for this start, so it never runs on keys
+// that are not healed; both retry on the next start. Failures are logged and
+// the server keeps serving.
+func (s *Server) MigrateTokenData(ctx context.Context) {
+	if err := s.MigrateTokenKeys(ctx); err != nil {
+		s.log.Error("token keys: startup migration failed; token families skipped; both retry on next start", "err", err)
+		return
+	}
+	s.MigrateTokenFamilies(ctx)
+}

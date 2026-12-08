@@ -433,6 +433,29 @@ func (r *TokenFamilyBalanceRepo) DeleteByKeyOnTx(ctx context.Context, tx *sql.Tx
 	return bals, nil
 }
 
+// DeleteOwnerlessBySubOnTx deletes a user's balances that have no owner key
+// within a transaction and returns the deleted rows, so the caller can
+// remove their budgets.
+func (r *TokenFamilyBalanceRepo) DeleteOwnerlessBySubOnTx(ctx context.Context, tx *sql.Tx, sub string) ([]TokenFamilyBalance, error) {
+	all, err := r.listBySub(ctx, tx, sub)
+	if err != nil {
+		return nil, err
+	}
+	var out []TokenFamilyBalance
+	for _, b := range all {
+		if b.KeyID == "" {
+			out = append(out, b)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.ExecContext(ctx, r.db.rebind(`DELETE FROM token_family_balances WHERE google_sub = ? AND key_id = ''`), sub); err != nil {
+		return nil, fmt.Errorf("store: delete owner-less token family balances: %w", err)
+	}
+	return out, nil
+}
+
 // CreateOnTx inserts a balance within a transaction. A second balance for the
 // same token key and family returns ErrAlreadyExists.
 func (r *TokenFamilyBalanceRepo) CreateOnTx(ctx context.Context, tx *sql.Tx, b TokenFamilyBalance) error {

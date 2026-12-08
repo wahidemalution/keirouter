@@ -244,7 +244,9 @@ func (s *Server) fulfilTokenOrderOnTx(ctx context.Context, tx *sql.Tx, order sto
 
 // tokenOrderKeyOnTx returns the existing token key an order tops up, or
 // ok=false when the order makes a new key. A named key the order's user
-// does not own is a refund.
+// does not own is a refund. An order naming no key whose Source is portal or
+// empty (orders made before Source existed, or an in-memory order the store
+// has not defaulted yet) tops up the user's key when there is exactly one.
 func (s *Server) tokenOrderKeyOnTx(ctx context.Context, tx *sql.Tx, order store.PaymentOrder) (store.TokenKey, bool, error) {
 	if order.TokenKeyID != "" {
 		k, err := s.db.TokenKeys().GetOnTx(ctx, tx, order.TokenKeyID)
@@ -253,8 +255,9 @@ func (s *Server) tokenOrderKeyOnTx(ctx context.Context, tx *sql.Tx, order store.
 		}
 		return k, err == nil, err
 	}
-	// An order from the portal checkout that knows one key per user tops up
-	// that key, as before keys were many.
+	// An order from the portal checkout (Source portal, or empty on an order
+	// built in memory before the store defaults it) that knows one key per
+	// user tops up that key, as before keys were many.
 	if order.Source == store.OrderSourcePortal || order.Source == "" {
 		keys, err := s.db.TokenKeys().ListBySubOnTx(ctx, tx, order.GoogleSub)
 		if err != nil {

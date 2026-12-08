@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -78,4 +79,36 @@ func TestTokenOrderBalanceOwnedByKey(t *testing.T) {
 	require.NoError(t, err)
 	bal, _ := familyBalanceOf(t, s, tokenTestSub, tokenTestFamily)
 	require.Equal(t, sub.KeyID, bal.KeyID)
+}
+
+// A failing token key heal skips the family move for this start: it must
+// not run on keys that are not healed. The next start runs both.
+func TestMigrateTokenDataSkipsFamiliesWhenKeysFail(t *testing.T) {
+	f := newMigFix(t)
+	ctx := context.Background()
+	seedPortalUser(t, f.s, "sub-heal")
+	keyID := createSubscriptionOnlyKey(t, f.s, "sub-heal", time.Now().Add(48*time.Hour))
+	_, err := f.s.db.SQL().ExecContext(ctx, `CREATE TRIGGER fail_token_keys BEFORE INSERT ON token_keys
+		BEGIN SELECT RAISE(ABORT, 'forced'); END`)
+	require.NoError(t, err)
+
+	f.s.MigrateTokenData(ctx) // logs, does not panic
+	fams, err := f.s.db.TokenFamilies().List(ctx)
+	require.NoError(t, err)
+	require.Empty(t, fams, "the family move is skipped")
+	st, err := tokenpkg.Load(ctx, f.s.db.Settings())
+	require.NoError(t, err)
+	require.Empty(t, st.DefaultFamilyID)
+
+	_, err = f.s.db.SQL().ExecContext(ctx, `DROP TRIGGER fail_token_keys`)
+	require.NoError(t, err)
+	f.s.MigrateTokenData(ctx)
+	_, err = f.s.db.TokenKeys().Get(ctx, keyID)
+	require.NoError(t, err, "the heal ran")
+	st, err = tokenpkg.Load(ctx, f.s.db.Settings())
+	require.NoError(t, err)
+	require.Equal(t, gptFamilyID, st.DefaultFamilyID, "the family move ran")
+	bals, err := f.s.db.TokenFamilyBalances().ListByKey(ctx, keyID)
+	require.NoError(t, err)
+	require.Len(t, bals, 1, "the healed key got its family balance")
 }

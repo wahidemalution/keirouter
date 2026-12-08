@@ -788,7 +788,7 @@ func (s *Server) adminDeleteKey(w http.ResponseWriter, r *http.Request) {
 	}
 	// A token key goes with its family balances and their budgets.
 	if tk, err := s.db.TokenKeys().Get(r.Context(), id); err == nil {
-		if err := s.deleteTokenKeys(r.Context(), tk.GoogleSub, []string{id}); err != nil {
+		if err := s.deleteTokenKeys(r.Context(), tk.GoogleSub, []string{id}, false); err != nil {
 			writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 			return
 		}

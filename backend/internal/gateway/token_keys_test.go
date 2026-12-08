@@ -182,6 +182,15 @@ func TestDeleteTokenKeyDeletesBalancesAndBudgets(t *testing.T) {
 		a, b := twoTokenKeys(t, s, paygKey)
 		_, budA := familyBalanceOfKey(t, s, a.KeyID, tokenTestFamily)
 		_, budB := familyBalanceOfKey(t, s, b.KeyID, tokenTestFamily)
+		// An owner-less balance of the user goes too; another user's stays.
+		seedTokenFamily(t, s, "fam-x")
+		orphan := ownerlessBalance(t, s, "old-use", "fam-x", 1_000, 0, time.Now().Add(time.Hour))
+		other, err := s.identity.Create(ctx, store.DefaultTenantID, "", "other")
+		require.NoError(t, err)
+		require.NoError(t, s.db.PortalUsers().Upsert(ctx, store.PortalUser{
+			GoogleSub: "sub-other", Email: "o@example.com", KeyID: other.Record.ID, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		}))
+		kept := grantFamilyBalance(t, s.db, "sub-other", "", "fam-x", 1_000, time.Now().Add(time.Hour))
 
 		del := httptest.NewRecorder()
 		s.adminDeletePortalUser(del, withChiParam(httptest.NewRequest(http.MethodDelete, "/api/portal-users/"+tokenTestSub, nil), tokenTestSub))
@@ -191,10 +200,16 @@ func TestDeleteTokenKeyDeletesBalancesAndBudgets(t *testing.T) {
 			_, err := s.identity.Get(ctx, k)
 			require.ErrorIs(t, err, store.ErrNotFound)
 		}
-		for _, id := range []string{budA.ID, budB.ID} {
+		for _, id := range []string{budA.ID, budB.ID, orphan.BudgetID} {
 			_, err := s.budgets.Get(ctx, id)
 			require.ErrorIs(t, err, store.ErrNotFound)
 		}
+		_, err = s.budgets.Get(ctx, kept.BudgetID)
+		require.NoError(t, err, "another user's owner-less budget stays")
+		otherBals, err := s.db.TokenFamilyBalances().ListBySub(ctx, "sub-other")
+		require.NoError(t, err)
+		require.Len(t, otherBals, 1)
+		require.Equal(t, kept.ID, otherBals[0].ID)
 		all, err := s.db.TokenFamilyBalances().ListBySub(ctx, tokenTestSub)
 		require.NoError(t, err)
 		require.Empty(t, all)

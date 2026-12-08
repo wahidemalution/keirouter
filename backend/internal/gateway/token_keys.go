@@ -59,8 +59,10 @@ func (s *Server) createTokenKeyOnTx(ctx context.Context, tx *sql.Tx, sub, email,
 // deleteTokenKeys deletes token keys of the portal user sub with their
 // family balances and the balances' budgets, in one transaction under the
 // lock purchases take, so a purchase cannot land on a key being deleted.
-func (s *Server) deleteTokenKeys(ctx context.Context, sub string, keyIDs []string) error {
-	if len(keyIDs) == 0 {
+// withOwnerless also deletes the user's owner-less balances and their
+// budgets, for a user who is being deleted.
+func (s *Server) deleteTokenKeys(ctx context.Context, sub string, keyIDs []string, withOwnerless bool) error {
+	if len(keyIDs) == 0 && !withOwnerless {
 		return nil
 	}
 	tx, err := s.db.SQL().BeginTx(ctx, nil)
@@ -86,6 +88,18 @@ func (s *Server) deleteTokenKeys(ctx context.Context, sub string, keyIDs []strin
 		// The token_keys row goes with the api key.
 		if err := s.identity.Keys().DeleteOnTx(ctx, tx, keyID); err != nil {
 			return err
+		}
+	}
+	if withOwnerless {
+		bals, err := s.db.TokenFamilyBalances().DeleteOwnerlessBySubOnTx(ctx, tx, sub)
+		if err != nil {
+			return err
+		}
+		for _, b := range bals {
+			if err := s.budgets.DeleteOnTx(ctx, tx, b.BudgetID); err != nil {
+				return err
+			}
+			balanceIDs = append(balanceIDs, b.ID)
 		}
 	}
 	if err := tx.Commit(); err != nil {

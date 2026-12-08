@@ -155,7 +155,8 @@ func (r *TokenKeyRepo) update(ctx context.Context, ex sqlExec, what, set, keyID 
 // HealFromSubscriptions brings data from before token keys up to date, for
 // a database restored from an older backup or written by a build that still
 // kept token_subscriptions: it copies every token subscription that has no
-// token key, re-syncs the expiry, rate limits and sealed key of a token key
+// token key, re-syncs the expiry and rate limits (never the sealed key: a
+// stale row must not overwrite a rotated key's copy) of a token key
 // whose subscription was changed after it (token_subscriptions is no longer
 // written, so a subscription is newer only when an older build wrote it),
 // and gives every balance without an owner key its user's subscription key,
@@ -186,8 +187,6 @@ func (r *TokenKeyRepo) HealFromSubscriptions(ctx context.Context) (copied, synce
 		expires_at = `+fmt.Sprintf(fromSub, "expires_at")+`,
 		rpm_limit = `+fmt.Sprintf(fromSub, "rpm_limit")+`,
 		concurrency_limit = `+fmt.Sprintf(fromSub, "concurrency_limit")+`,
-		sealed_dek = `+fmt.Sprintf(fromSub, "sealed_dek")+`,
-		sealed_ct = `+fmt.Sprintf(fromSub, "sealed_ct")+`,
 		updated_at = `+fmt.Sprintf(fromSub, "updated_at")+`
 		WHERE EXISTS (SELECT 1 FROM token_subscriptions s
 			WHERE s.key_id = token_keys.key_id AND s.updated_at > token_keys.updated_at)`)

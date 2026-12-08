@@ -549,8 +549,8 @@ func TestTokenKeysHealSkipsBalanceCollision(t *testing.T) {
 }
 
 // A subscription written after its token key (by a build that still wrote
-// token_subscriptions) re-syncs the key's expiry, limits and sealed key once;
-// a key written after its subscription keeps its own values.
+// token_subscriptions) re-syncs the key's expiry and limits once, never its
+// sealed key; a key written after its subscription keeps its own values.
 func TestTokenKeysHealSyncsNewerSubscription(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
@@ -597,7 +597,7 @@ func TestTokenKeysHealSyncsNewerSubscription(t *testing.T) {
 	require.True(t, s.ExpiresAt.Equal(old.Add(48*time.Hour)))
 	require.Equal(t, int64p(9), s.RPMLimit)
 	require.Nil(t, s.ConcurrencyLimit)
-	require.Equal(t, crypto.Sealed{WrappedDEK: "d1", Ciphertext: "c1"}, s.SealedKey)
+	require.Equal(t, crypto.Sealed{WrappedDEK: "d0", Ciphertext: "c0"}, s.SealedKey, "a newer subscription never overwrites the sealed copy")
 	require.True(t, s.UpdatedAt.Equal(later))
 
 	k, err := db.TokenKeys().Get(ctx, "tok-k")

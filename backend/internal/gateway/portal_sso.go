@@ -503,7 +503,8 @@ func (s *Server) adminDeletePortalUser(w http.ResponseWriter, r *http.Request) {
 	}
 	// The token keys would outlive the binding: their token_keys rows
 	// cascade away with the portal user, leaving keys with no expiry. They
-	// go first, with their family balances and budgets.
+	// go first, with their family balances and budgets, and so do the
+	// user's owner-less balances and their budgets.
 	tkeys, err := s.db.TokenKeys().ListBySub(r.Context(), sub)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
@@ -513,7 +514,7 @@ func (s *Server) adminDeletePortalUser(w http.ResponseWriter, r *http.Request) {
 	for _, k := range tkeys {
 		ids = append(ids, k.KeyID)
 	}
-	if err := s.deleteTokenKeys(r.Context(), sub, ids); err != nil {
+	if err := s.deleteTokenKeys(r.Context(), sub, ids, true); err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
