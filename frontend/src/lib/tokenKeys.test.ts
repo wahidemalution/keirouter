@@ -5,6 +5,7 @@ import {
   discountedIDR,
   effectiveKeyLimit,
   formatMicrosUSD,
+  idrToMicrosUp,
   keyLabel,
   keyLimitError,
   keyLimitLabel,
@@ -63,6 +64,15 @@ test("key names are trimmed and capped at 80 characters", () => {
   assert.equal(keyNameError("  ", true), "Enter a name.");
   assert.equal(keyNameError("a".repeat(80), true), null);
   assert.match(keyNameError("a".repeat(81), true) ?? "", /80/);
+});
+
+test("IDR converts to USD micros the way the server quotes it", () => {
+  // Rp 16.300 per USD: Rp 100.000 is 6.134969 USD, rounded up.
+  assert.equal(idrToMicrosUp(100_000, 16_300_000_000), 6_134_970);
+  assert.equal(idrToMicrosUp(16_300, 16_300_000_000), 1_000_000, "exact amounts do not round");
+  assert.equal(idrToMicrosUp(0, 16_300_000_000), null);
+  assert.equal(idrToMicrosUp(100_000, 0), null, "no rate, no figure");
+  assert.equal(idrToMicrosUp(100_000, Number.NaN), null);
 });
 
 test("micros format as dollars with cents", () => {
