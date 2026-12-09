@@ -1,17 +1,17 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "KeiRouter public API",
+    "title": "Tokenizer public API",
     "version": "1.0.0",
-    "description": "The endpoints a KeiRouter customer calls with an API key: model inference (OpenAI, Anthropic and Gemini wire formats), model discovery, key usage and prices, plus the token package management API used with a management key.\n\nModels are KeiRouter chains. Call them by the names `GET /v1/models` returns; `provider/model` ids are not a supported path for customer keys.\n\nNot listed here: `/v1/embeddings`, `/v1/images/*`, `/v1/videos/*`, `/v1/audio/*`, `/v1/search` and `/v1/web/fetch` exist but answer 403 to every API key until they bill."
+    "description": "The endpoints a Tokenizer customer calls with an API key: model inference (OpenAI, Anthropic and Gemini wire formats), model discovery, key usage and prices, plus the token package management API used with a management key.\n\nCall models by the names `GET /v1/models` returns.\n\nNot listed here: `/v1/embeddings`, `/v1/images/*`, `/v1/videos/*`, `/v1/audio/*`, `/v1/search` and `/v1/web/fetch` exist but answer 403 to every API key until they bill."
   },
   "servers": [
     {
       "url": "{baseUrl}",
       "variables": {
         "baseUrl": {
-          "default": "https://your-keirouter-host",
-          "description": "Your KeiRouter deployment, without a trailing /v1."
+          "default": "https://your-tokenizer-host",
+          "description": "The API host, without a trailing /v1."
         }
       }
     }
@@ -55,8 +55,7 @@
                   "type": "object",
                   "properties": {
                     "name": {
-                      "type": "string",
-                      "example": "KeiRouter"
+                      "type": "string"
                     },
                     "version": {
                       "type": "string"
@@ -114,7 +113,7 @@
           "Inference"
         ],
         "summary": "Chat completion (OpenAI format)",
-        "description": "OpenAI Chat Completions request and response. Fields not listed are passed through to the chain.",
+        "description": "OpenAI Chat Completions request and response. Fields not listed are passed through to the model.",
         "security": [
           {
             "bearerAuth": []
@@ -184,13 +183,13 @@
             "$ref": "#/components/responses/RateLimited"
           },
           "502": {
-            "$ref": "#/components/responses/UpstreamError"
+            "$ref": "#/components/responses/ProviderError"
           },
           "503": {
             "$ref": "#/components/responses/Unavailable"
           },
           "504": {
-            "$ref": "#/components/responses/UpstreamTimeout"
+            "$ref": "#/components/responses/ProviderTimeout"
           }
         }
       }
@@ -272,13 +271,13 @@
             "$ref": "#/components/responses/RateLimited"
           },
           "502": {
-            "$ref": "#/components/responses/UpstreamError"
+            "$ref": "#/components/responses/ProviderError"
           },
           "503": {
             "$ref": "#/components/responses/Unavailable"
           },
           "504": {
-            "$ref": "#/components/responses/UpstreamTimeout"
+            "$ref": "#/components/responses/ProviderTimeout"
           }
         }
       }
@@ -290,7 +289,7 @@
           "Inference"
         ],
         "summary": "Count tokens (Anthropic format)",
-        "description": "Estimated input tokens for an Anthropic Messages body. Answered by KeiRouter, not billed.",
+        "description": "Estimated input tokens for an Anthropic Messages body. Answered by Tokenizer, not billed.",
         "security": [
           {
             "bearerAuth": []
@@ -418,13 +417,13 @@
             "$ref": "#/components/responses/RateLimited"
           },
           "502": {
-            "$ref": "#/components/responses/UpstreamError"
+            "$ref": "#/components/responses/ProviderError"
           },
           "503": {
             "$ref": "#/components/responses/Unavailable"
           },
           "504": {
-            "$ref": "#/components/responses/UpstreamTimeout"
+            "$ref": "#/components/responses/ProviderTimeout"
           }
         }
       }
@@ -454,7 +453,7 @@
               "type": "string",
               "pattern": "^[^:]+:(generateContent|streamGenerateContent)$"
             },
-            "example": "my-chain:generateContent",
+            "example": "my-model:generateContent",
             "description": "`{model}:generateContent` or `{model}:streamGenerateContent`."
           },
           {
@@ -542,13 +541,13 @@
             "$ref": "#/components/responses/RateLimited"
           },
           "502": {
-            "$ref": "#/components/responses/UpstreamError"
+            "$ref": "#/components/responses/ProviderError"
           },
           "503": {
             "$ref": "#/components/responses/Unavailable"
           },
           "504": {
-            "$ref": "#/components/responses/UpstreamTimeout"
+            "$ref": "#/components/responses/ProviderTimeout"
           }
         }
       }
@@ -560,7 +559,7 @@
           "Models and prices"
         ],
         "summary": "List models this key may call",
-        "description": "The chains this key may call, in the OpenAI list shape. Chains under maintenance and image-only chains are left out. A token package key sees only the chains its packages cover. Limited per key (default set by the operator).",
+        "description": "The models this key may call, in the OpenAI list shape. Models under maintenance are left out. A token package key sees only the models its packages cover. Rate limited per key.",
         "security": [
           {
             "bearerAuth": []
@@ -614,7 +613,7 @@
           "Models and prices"
         ],
         "summary": "Live prices for this key's models",
-        "description": "Live per-token prices, markup included, for the Surplus-priced chains this key may call. Never cached (`Cache-Control: no-store`). 30 requests per minute per key.",
+        "description": "Live per-token prices for the models this key may call. Never cached (`Cache-Control: no-store`). 30 requests per minute per key.",
         "security": [
           {
             "bearerAuth": []
@@ -1439,7 +1438,7 @@
           "Public"
         ],
         "summary": "Published prices",
-        "description": "Prices of the chains the operator published, with per-route detail. Off by default (404 until enabled). CORS open, cached for 5 seconds, 30 requests per minute per IP.",
+        "description": "Prices of the published models, with per-provider detail. Returns 404 while public pricing is off. CORS open, cached for 5 seconds, 30 requests per minute per IP.",
         "security": [],
         "parameters": [
           {
@@ -1507,7 +1506,7 @@
         "schema": {
           "type": "boolean"
         },
-        "description": "`true` turns off KeiRouter skill injection for this request."
+        "description": "`true` turns off prompt additions the gateway makes for this request."
       },
       "PricingModelFilter": {
         "name": "model",
@@ -1522,7 +1521,7 @@
           },
           "maxItems": 50
         },
-        "description": "Model names to return, repeated or comma separated, at most 50. A `chain:` prefix is ignored. Unknown names are skipped; naming only unknown models returns 404."
+        "description": "Model names to return, repeated or comma separated, at most 50. Unknown names are skipped; naming only unknown models returns 404."
       }
     },
     "headers": {
@@ -1530,7 +1529,7 @@
         "schema": {
           "type": "string"
         },
-        "description": "Public name of the channel that served the request."
+        "description": "Name of the provider that served the request."
       },
       "X-KeiRouter-Model": {
         "schema": {
@@ -1664,8 +1663,8 @@
           }
         }
       },
-      "UpstreamError": {
-        "description": "Every route of the chain failed.",
+      "ProviderError": {
+        "description": "Every provider for the model failed.",
         "content": {
           "application/json": {
             "schema": {
@@ -1684,8 +1683,8 @@
           }
         }
       },
-      "UpstreamTimeout": {
-        "description": "The upstream did not answer in time.",
+      "ProviderTimeout": {
+        "description": "The provider did not answer in time.",
         "content": {
           "application/json": {
             "schema": {
@@ -1954,7 +1953,7 @@
       },
       "Price": {
         "type": "object",
-        "description": "USD per 1M tokens, markup included. Null when unknown.",
+        "description": "USD per 1M tokens, the price you pay. Null when unknown.",
         "properties": {
           "model": {
             "type": "string"
@@ -1992,7 +1991,7 @@
               "number",
               "null"
             ],
-            "description": "Highest rate if the chain fails over to a pricier seller."
+            "description": "Highest rate a request can be billed if it falls back to a pricier provider."
           },
           "max_output_per_m": {
             "type": [
