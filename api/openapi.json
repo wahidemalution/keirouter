@@ -1,0 +1,2796 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "KeiRouter public API",
+    "version": "1.0.0",
+    "description": "The endpoints a KeiRouter customer calls with an API key: model inference (OpenAI, Anthropic and Gemini wire formats), model discovery, key usage and prices, plus the token package management API used with a management key.\n\nModels are KeiRouter chains. Call them by the names `GET /v1/models` returns; `provider/model` ids are not a supported path for customer keys.\n\nNot listed here: `/v1/embeddings`, `/v1/images/*`, `/v1/videos/*`, `/v1/audio/*`, `/v1/search` and `/v1/web/fetch` exist but answer 403 to every API key until they bill."
+  },
+  "servers": [
+    {
+      "url": "{baseUrl}",
+      "variables": {
+        "baseUrl": {
+          "default": "https://your-keirouter-host",
+          "description": "Your KeiRouter deployment, without a trailing /v1."
+        }
+      }
+    }
+  ],
+  "tags": [
+    {
+      "name": "Inference",
+      "description": "Model calls. Billed per token to the calling key."
+    },
+    {
+      "name": "Models and prices",
+      "description": "What the key may call and what it costs."
+    },
+    {
+      "name": "Key usage"
+    },
+    {
+      "name": "Token package management",
+      "description": "Buy and manage token keys from the PAYG balance. Management keys only; 60 requests per minute per management key. Every mutation is audited."
+    },
+    {
+      "name": "Public",
+      "description": "No authentication. Limited per IP."
+    }
+  ],
+  "paths": {
+    "/v1": {
+      "get": {
+        "operationId": "getInfo",
+        "tags": [
+          "Public"
+        ],
+        "summary": "Gateway name and version",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Gateway info.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "example": "KeiRouter"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "example": "ok"
+                    },
+                    "endpoints": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "healthz",
+        "tags": [
+          "Public"
+        ],
+        "summary": "Liveness check",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Gateway is up.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "example": "ok"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "operationId": "createChatCompletion",
+        "tags": [
+          "Inference"
+        ],
+        "summary": "Chat completion (OpenAI format)",
+        "description": "OpenAI Chat Completions request and response. Fields not listed are passed through to the chain.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SkipSkills"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatCompletionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The model's answer. With `stream: true` the body is a server-sent event stream.",
+            "headers": {
+              "X-KeiRouter-Provider": {
+                "$ref": "#/components/headers/X-KeiRouter-Provider"
+              },
+              "X-KeiRouter-Model": {
+                "$ref": "#/components/headers/X-KeiRouter-Model"
+              },
+              "X-KeiRouter-Cache": {
+                "$ref": "#/components/headers/X-KeiRouter-Cache"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatCompletionResponse"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "402": {
+            "$ref": "#/components/responses/PaymentRequired"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/UpstreamTimeout"
+          }
+        }
+      }
+    },
+    "/v1/messages": {
+      "post": {
+        "operationId": "createMessage",
+        "tags": [
+          "Inference"
+        ],
+        "summary": "Message (Anthropic format)",
+        "description": "Anthropic Messages request and response, as used by Claude Code and the Anthropic SDKs. `x-api-key` and `Authorization: Bearer` are both accepted.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SkipSkills"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnthropicMessageRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The model's answer. With `stream: true` the body is a server-sent event stream.",
+            "headers": {
+              "X-KeiRouter-Provider": {
+                "$ref": "#/components/headers/X-KeiRouter-Provider"
+              },
+              "X-KeiRouter-Model": {
+                "$ref": "#/components/headers/X-KeiRouter-Model"
+              },
+              "X-KeiRouter-Cache": {
+                "$ref": "#/components/headers/X-KeiRouter-Cache"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicMessageResponse"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "402": {
+            "$ref": "#/components/responses/PaymentRequired"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/UpstreamTimeout"
+          }
+        }
+      }
+    },
+    "/v1/messages/count_tokens": {
+      "post": {
+        "operationId": "countMessageTokens",
+        "tags": [
+          "Inference"
+        ],
+        "summary": "Count tokens (Anthropic format)",
+        "description": "Estimated input tokens for an Anthropic Messages body. Answered by KeiRouter, not billed.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnthropicMessageRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "input_tokens"
+                  ],
+                  "properties": {
+                    "input_tokens": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/responses": {
+      "post": {
+        "operationId": "createResponse",
+        "tags": [
+          "Inference"
+        ],
+        "summary": "Response (OpenAI Responses format)",
+        "description": "OpenAI Responses API request and response, for Codex and Responses-native clients.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SkipSkills"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResponsesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The model's answer. With `stream: true` the body is a server-sent event stream.",
+            "headers": {
+              "X-KeiRouter-Provider": {
+                "$ref": "#/components/headers/X-KeiRouter-Provider"
+              },
+              "X-KeiRouter-Model": {
+                "$ref": "#/components/headers/X-KeiRouter-Model"
+              },
+              "X-KeiRouter-Cache": {
+                "$ref": "#/components/headers/X-KeiRouter-Cache"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "402": {
+            "$ref": "#/components/responses/PaymentRequired"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/UpstreamTimeout"
+          }
+        }
+      }
+    },
+    "/v1beta/models/{modelAction}": {
+      "post": {
+        "operationId": "geminiGenerateContent",
+        "tags": [
+          "Inference"
+        ],
+        "summary": "Generate content (Gemini format)",
+        "description": "Google Gemini `generateContent` and `streamGenerateContent`. The model and action share one path segment.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "modelAction",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[^:]+:(generateContent|streamGenerateContent)$"
+            },
+            "example": "my-chain:generateContent",
+            "description": "`{model}:generateContent` or `{model}:streamGenerateContent`."
+          },
+          {
+            "$ref": "#/components/parameters/SkipSkills"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "contents"
+                ],
+                "additionalProperties": true,
+                "properties": {
+                  "contents": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  },
+                  "systemInstruction": {
+                    "type": "object"
+                  },
+                  "generationConfig": {
+                    "type": "object"
+                  },
+                  "tools": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Gemini response, or an event stream for `streamGenerateContent`.",
+            "headers": {
+              "X-KeiRouter-Provider": {
+                "$ref": "#/components/headers/X-KeiRouter-Provider"
+              },
+              "X-KeiRouter-Model": {
+                "$ref": "#/components/headers/X-KeiRouter-Model"
+              },
+              "X-KeiRouter-Cache": {
+                "$ref": "#/components/headers/X-KeiRouter-Cache"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "402": {
+            "$ref": "#/components/responses/PaymentRequired"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/UpstreamTimeout"
+          }
+        }
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "operationId": "listModels",
+        "tags": [
+          "Models and prices"
+        ],
+        "summary": "List models this key may call",
+        "description": "The chains this key may call, in the OpenAI list shape. Chains under maintenance and image-only chains are left out. A token package key sees only the chains its packages cover. Limited per key (default set by the operator).",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Model list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "object",
+                    "data"
+                  ],
+                  "properties": {
+                    "object": {
+                      "const": "list"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Model"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/pricing": {
+      "get": {
+        "operationId": "getPricing",
+        "tags": [
+          "Models and prices"
+        ],
+        "summary": "Live prices for this key's models",
+        "description": "Live per-token prices, markup included, for the Surplus-priced chains this key may call. Never cached (`Cache-Control: no-store`). 30 requests per minute per key.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PricingModelFilter"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Price list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "None of the requested models is available to this key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/keys/me/usage": {
+      "get": {
+        "operationId": "getKeyUsage",
+        "tags": [
+          "Key usage"
+        ],
+        "summary": "Usage and balance of the calling key",
+        "description": "Budgets, balance, allowed models and the last 30 days of usage for the key that sends the request. For a token package key every USD and cost field is removed and `token_families` is added. An expired token key may still call this endpoint.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Key usage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyUsage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/balance": {
+      "get": {
+        "operationId": "getBalance",
+        "tags": [
+          "Token package management"
+        ],
+        "summary": "PAYG balance",
+        "description": "The management key owner's PAYG balance in USD, with IDR at today's rate when a rate is known.",
+        "security": [
+          {
+            "managementKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Balance"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ManagementForbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/token-orders/quote": {
+      "get": {
+        "operationId": "quoteTokenOrder",
+        "tags": [
+          "Token package management"
+        ],
+        "summary": "Price a package for this user",
+        "description": "Normal price, this user's discount, the IDR and USD to pay, and the balance after purchase.",
+        "security": [
+          {
+            "managementKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Quote"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/PackageNotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ManagementForbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "package_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/token-orders": {
+      "post": {
+        "operationId": "createTokenOrder",
+        "tags": [
+          "Token package management"
+        ],
+        "summary": "Buy a token package from the balance",
+        "description": "Debits the PAYG balance and credits a token key. Omit `key_id` to create a new key; its plaintext is in `key` and is returned only by the request that created it. Replaying the same `Idempotency-Key` with the same body returns the first result with status 200 and no `key`; the same key with another body returns 409 `idempotency_conflict`.\n\nSend `expected_pay_micros` (the `pay_micros` from the quote) to refuse with 409 `price_changed` if the price moved; that error body carries the fresh `quote`.",
+        "security": [
+          {
+            "managementKey": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderCreated"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Idempotent replay of an earlier purchase. `key` is absent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "402": {
+            "description": "`insufficient_balance`: the PAYG balance does not cover the price.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`package_not_found` or `key_not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`price_changed` (body has `quote`), `idempotency_conflict`, `token_key_limit`, `token_key_disabled`, `family_not_on_sale`, `balance_changed`, `payg_key_disabled`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceChangedError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`not_on_sale` or `rate_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ManagementForbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "description": "Unique per purchase, scoped to the user."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderCreateRequest"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "listTokenOrders",
+        "tags": [
+          "Token package management"
+        ],
+        "summary": "List orders",
+        "description": "The user's token orders, newest first.",
+        "security": [
+          {
+            "managementKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ManagementForbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "`next_cursor` from the previous page."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "description": "Page size. Values above 100 are lowered to 100."
+          }
+        ]
+      }
+    },
+    "/v1/token-keys": {
+      "get": {
+        "operationId": "listTokenKeys",
+        "tags": [
+          "Token package management"
+        ],
+        "summary": "List token keys",
+        "description": "The user's token keys, newest first. Never includes plaintext.",
+        "security": [
+          {
+            "managementKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenKeyPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ManagementForbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "`next_cursor` from the previous page."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "description": "Page size. Values above 100 are lowered to 100."
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Filter by key name."
+          }
+        ]
+      }
+    },
+    "/v1/token-keys/{id}": {
+      "get": {
+        "operationId": "getTokenKey",
+        "tags": [
+          "Token package management"
+        ],
+        "summary": "Get a token key",
+        "description": "One key with its families, tokens left per family, expiry and limits.",
+        "security": [
+          {
+            "managementKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenKey"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/KeyNotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ManagementForbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Token key id. An id the caller does not own returns 404 `key_not_found`."
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "renameTokenKey",
+        "tags": [
+          "Token package management"
+        ],
+        "summary": "Rename a token key",
+        "description": "Sets the key's display name.",
+        "security": [
+          {
+            "managementKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/KeyNotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ManagementForbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Token key id. An id the caller does not own returns 404 `key_not_found`."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 80
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteTokenKey",
+        "tags": [
+          "Token package management"
+        ],
+        "summary": "Delete a token key",
+        "description": "Deletes the key. Its remaining tokens are forfeited.",
+        "security": [
+          {
+            "managementKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "deleted": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/KeyNotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ManagementForbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Token key id. An id the caller does not own returns 404 `key_not_found`."
+          }
+        ]
+      }
+    },
+    "/v1/token-keys/{id}/enable": {
+      "post": {
+        "operationId": "enableTokenKey",
+        "tags": [
+          "Token package management"
+        ],
+        "summary": "Enable a token key",
+        "description": "Lets the key call models again. A key disabled by an admin stays disabled (403 `disabled_by_admin`).",
+        "security": [
+          {
+            "managementKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenKey"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/KeyNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ManagementForbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Token key id. An id the caller does not own returns 404 `key_not_found`."
+          }
+        ]
+      }
+    },
+    "/v1/token-keys/{id}/disable": {
+      "post": {
+        "operationId": "disableTokenKey",
+        "tags": [
+          "Token package management"
+        ],
+        "summary": "Disable a token key",
+        "description": "Stops the key from calling models. Tokens are kept.",
+        "security": [
+          {
+            "managementKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenKey"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/KeyNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ManagementForbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Token key id. An id the caller does not own returns 404 `key_not_found`."
+          }
+        ]
+      }
+    },
+    "/v1/token-keys/{id}/rotate": {
+      "post": {
+        "operationId": "rotateTokenKey",
+        "tags": [
+          "Token package management"
+        ],
+        "summary": "Rotate a token key",
+        "description": "Replaces the key's secret. The old secret stops working; the new plaintext is returned once.",
+        "security": [
+          {
+            "managementKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "key"
+                  ],
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/KeyNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ManagementForbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Token key id. An id the caller does not own returns 404 `key_not_found`."
+          }
+        ]
+      }
+    },
+    "/v1/token-packages": {
+      "get": {
+        "operationId": "listTokenPackages",
+        "tags": [
+          "Public",
+          "Token package management"
+        ],
+        "summary": "Token packages on sale",
+        "description": "Packages at normal price, the models they cover and the current `terms_version` to send with a purchase.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Package list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageList"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/public/pricing": {
+      "get": {
+        "operationId": "getPublicPricing",
+        "tags": [
+          "Public"
+        ],
+        "summary": "Published prices",
+        "description": "Prices of the chains the operator published, with per-route detail. Off by default (404 until enabled). CORS open, cached for 5 seconds, 30 requests per minute per IP.",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PricingModelFilter"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published price list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicPriceList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "description": "Public pricing is off, or no requested model is published.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "`Authorization: Bearer <api key>`. PAYG and token package keys."
+      },
+      "apiKeyHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-api-key",
+        "description": "Same key, Anthropic style."
+      },
+      "managementKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "`Authorization: Bearer <management key>`. Any other key gets 403 `management_key_required`."
+      }
+    },
+    "parameters": {
+      "SkipSkills": {
+        "name": "X-KeiRouter-Skip-Skills",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "boolean"
+        },
+        "description": "`true` turns off KeiRouter skill injection for this request."
+      },
+      "PricingModelFilter": {
+        "name": "model",
+        "in": "query",
+        "required": false,
+        "style": "form",
+        "explode": true,
+        "schema": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50
+        },
+        "description": "Model names to return, repeated or comma separated, at most 50. A `chain:` prefix is ignored. Unknown names are skipped; naming only unknown models returns 404."
+      }
+    },
+    "headers": {
+      "X-KeiRouter-Provider": {
+        "schema": {
+          "type": "string"
+        },
+        "description": "Public name of the channel that served the request."
+      },
+      "X-KeiRouter-Model": {
+        "schema": {
+          "type": "string"
+        },
+        "description": "The model name the request asked for."
+      },
+      "X-KeiRouter-Cache": {
+        "schema": {
+          "const": "hit"
+        },
+        "description": "Present when the answer came from the response cache."
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Malformed request. Management endpoints set `code`: `invalid_json`, `invalid_limit`, `invalid_cursor`, `invalid_name`, `idempotency_key_required`, `terms_not_accepted` and others.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing or invalid key (`authentication_error`). Repeated invalid keys from one IP are throttled.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "PaymentRequired": {
+        "description": "The key's balance or token quota is used up.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The key is disabled, expired, or not allowed this model.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ManagementForbidden": {
+        "description": "`management_key_required` (not a management key) or `disabled_by_admin`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "KeyNotFound": {
+        "description": "`key_not_found`: no such key for this user.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "PackageNotFound": {
+        "description": "`package_not_found`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "The key's state does not allow this, such as `token_key_disabled`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "Request body over the gateway limit.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "Rate limit hit (`rate_limit_error`).",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Seconds to wait."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "Server error. The message never carries internal detail.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UpstreamError": {
+        "description": "Every route of the chain failed.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "Gateway at capacity, or the feature is not available right now.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UpstreamTimeout": {
+        "description": "The upstream did not answer in time.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "message",
+              "type"
+            ],
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "authentication_error",
+                  "rate_limit_error",
+                  "invalid_request_error",
+                  "api_error"
+                ]
+              },
+              "code": {
+                "type": "string",
+                "description": "Stable machine code. Always set on management endpoints; usually absent on inference endpoints."
+              }
+            }
+          }
+        }
+      },
+      "PriceChangedError": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "quote": {
+                "$ref": "#/components/schemas/Quote",
+                "description": "Present only with `price_changed`."
+              }
+            }
+          }
+        ]
+      },
+      "ChatCompletionRequest": {
+        "type": "object",
+        "required": [
+          "model",
+          "messages"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "A name from `GET /v1/models`."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "role"
+              ],
+              "additionalProperties": true,
+              "properties": {
+                "role": {
+                  "type": "string"
+                },
+                "content": {}
+              }
+            }
+          },
+          "stream": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_tokens": {
+            "type": "integer"
+          },
+          "temperature": {
+            "type": "number"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "ChatCompletionResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "const": "chat.completion"
+          },
+          "model": {
+            "type": "string"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "prompt_tokens": {
+                "type": "integer"
+              },
+              "completion_tokens": {
+                "type": "integer"
+              },
+              "total_tokens": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "AnthropicMessageRequest": {
+        "type": "object",
+        "required": [
+          "model",
+          "messages"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "system": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "max_tokens": {
+            "type": "integer"
+          },
+          "stream": {
+            "type": "boolean"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "AnthropicMessageResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "const": "message"
+          },
+          "role": {
+            "const": "assistant"
+          },
+          "model": {
+            "type": "string"
+          },
+          "content": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "stop_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "input_tokens": {
+                "type": "integer"
+              },
+              "output_tokens": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "ResponsesRequest": {
+        "type": "object",
+        "required": [
+          "model"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "input": {},
+          "instructions": {
+            "type": "string"
+          },
+          "stream": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Model": {
+        "type": "object",
+        "required": [
+          "id",
+          "object"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "const": "model"
+          },
+          "kind": {
+            "type": "string",
+            "example": "llm"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Price": {
+        "type": "object",
+        "description": "USD per 1M tokens, markup included. Null when unknown.",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "available": {
+            "type": "boolean",
+            "description": "False when no live quote exists (sold out)."
+          },
+          "input_per_m": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "output_per_m": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "cached_input_per_m": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "cache_write_per_m": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max_input_per_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Highest rate if the chain fails over to a pricier seller."
+          },
+          "max_output_per_m": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "official_input_per_m": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "official_output_per_m": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "discount_pct": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "7-day average billed discount; null until there is enough traffic."
+          },
+          "avg_input_per_m": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "avg_output_per_m": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "avg_window_days": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "avg_sample_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "PriceList": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "const": "USD"
+          },
+          "unit": {
+            "const": "per_1m_tokens"
+          },
+          "as_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Price"
+            }
+          }
+        }
+      },
+      "PublicPrice": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Price"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "price_type": {
+                "type": "string",
+                "enum": [
+                  "fixed",
+                  "variable"
+                ]
+              },
+              "max_guaranteed": {
+                "type": "boolean",
+                "description": "True only when billing cannot exceed the max."
+              },
+              "min_request_cost": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Highest per-request minimum charge, USD."
+              },
+              "providers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "input_per_m": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "output_per_m": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "cached_input_per_m": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "discount_pct": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "latency_p50_ms": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "final_fallback": {
+                      "type": "boolean"
+                    },
+                    "prices": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "input_per_m": {
+                            "type": "number"
+                          },
+                          "output_per_m": {
+                            "type": "number"
+                          },
+                          "offers": {
+                            "type": "integer"
+                          },
+                          "discount_pct": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          },
+                          "tag": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "PublicPriceList": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "const": "USD"
+          },
+          "unit": {
+            "const": "per_1m_tokens"
+          },
+          "as_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicPrice"
+            }
+          }
+        }
+      },
+      "KeyUsage": {
+        "type": "object",
+        "properties": {
+          "key_id": {
+            "type": "string"
+          },
+          "key_name": {
+            "type": "string"
+          },
+          "budgets": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "period": {
+                  "type": "string"
+                },
+                "limit_tokens": {
+                  "type": "integer"
+                },
+                "tokens_used": {
+                  "type": "integer"
+                },
+                "tokens_remaining": {
+                  "type": "integer"
+                },
+                "tokens_pct_used": {
+                  "type": "number"
+                },
+                "limit_usd": {
+                  "type": "number"
+                },
+                "spent_usd": {
+                  "type": "number"
+                },
+                "usd_remaining": {
+                  "type": "number"
+                },
+                "usd_pct_used": {
+                  "type": "number"
+                },
+                "alert": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "allowed_models": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "models_source": {
+            "type": "string"
+          },
+          "current_period": {
+            "type": "object",
+            "properties": {
+              "prompt_tokens": {
+                "type": "integer"
+              },
+              "completion_tokens": {
+                "type": "integer"
+              },
+              "total_requests": {
+                "type": "integer"
+              },
+              "cost_usd": {
+                "type": "number"
+              }
+            }
+          },
+          "daily": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "date": {
+                  "type": "string"
+                },
+                "requests": {
+                  "type": "integer"
+                },
+                "prompt_tokens": {
+                  "type": "integer"
+                },
+                "completion_tokens": {
+                  "type": "integer"
+                },
+                "cost_usd": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "models": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "total_requests": {
+                  "type": "integer"
+                },
+                "prompt_tokens": {
+                  "type": "integer"
+                },
+                "completion_tokens": {
+                  "type": "integer"
+                },
+                "cost_usd": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "balance": {
+            "oneOf": [
+              {
+                "type": "object",
+                "title": "PAYG",
+                "properties": {
+                  "type": {
+                    "const": "payg"
+                  },
+                  "usd_limit": {
+                    "type": "number"
+                  },
+                  "usd_spent": {
+                    "type": "number"
+                  },
+                  "usd_remaining": {
+                    "type": "number"
+                  },
+                  "alert": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "title": "Token package",
+                "properties": {
+                  "type": {
+                    "const": "token_package"
+                  },
+                  "active": {
+                    "type": "boolean"
+                  },
+                  "expires_at": {
+                    "type": "string"
+                  },
+                  "days_remaining": {
+                    "type": "integer"
+                  },
+                  "tokens_limit": {
+                    "type": "integer"
+                  },
+                  "tokens_used": {
+                    "type": "integer"
+                  },
+                  "tokens_remaining": {
+                    "type": "integer"
+                  },
+                  "rpm_limit": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "concurrency_limit": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "token_families": {
+            "type": "array",
+            "description": "Token package keys only.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "active": {
+                  "type": "boolean"
+                },
+                "expires_at": {
+                  "type": "string"
+                },
+                "tokens_remaining": {
+                  "type": "integer"
+                },
+                "tokens_used": {
+                  "type": "integer"
+                },
+                "period_tokens": {
+                  "type": "integer"
+                },
+                "models": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "Balance": {
+        "type": "object",
+        "properties": {
+          "balance_micros": {
+            "type": "integer",
+            "description": "USD × 1,000,000, in-flight requests counted."
+          },
+          "balance_usd": {
+            "type": "number"
+          },
+          "balance_idr": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "rate_idr": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "IDR per USD used for `balance_idr`."
+          },
+          "discount_pct": {
+            "type": "integer",
+            "description": "This user's token package discount."
+          },
+          "token_keys": {
+            "type": "integer"
+          },
+          "token_key_limit": {
+            "type": "integer"
+          }
+        }
+      },
+      "Quote": {
+        "type": "object",
+        "properties": {
+          "package_id": {
+            "type": "string"
+          },
+          "normal_idr": {
+            "type": "integer"
+          },
+          "pay_idr": {
+            "type": "integer"
+          },
+          "discount_pct": {
+            "type": "integer"
+          },
+          "pay_micros": {
+            "type": "integer",
+            "description": "USD micros debited. Send back as `expected_pay_micros`."
+          },
+          "rate_micros": {
+            "type": "integer"
+          },
+          "balance_micros": {
+            "type": "integer"
+          },
+          "balance_after_micros": {
+            "type": "integer"
+          },
+          "gateway_allowed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "OrderCreateRequest": {
+        "type": "object",
+        "required": [
+          "package_id",
+          "terms_version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "package_id": {
+            "type": "string"
+          },
+          "key_id": {
+            "type": "string",
+            "description": "Top up this existing token key. Omit to create a new key."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "Name for a new key."
+          },
+          "terms_version": {
+            "type": "string",
+            "description": "The `terms_version` from `GET /v1/token-packages`."
+          },
+          "expected_pay_micros": {
+            "type": "integer",
+            "description": "The quoted `pay_micros`; another price refuses with `price_changed`."
+          }
+        }
+      },
+      "Order": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "package_id": {
+            "type": "string"
+          },
+          "package_name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "pay_method": {
+            "type": "string"
+          },
+          "normal_idr": {
+            "type": "integer"
+          },
+          "discount_pct": {
+            "type": "integer"
+          },
+          "amount_idr": {
+            "type": "integer"
+          },
+          "balance_usd": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string"
+          },
+          "token_key_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "paid_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "OrderCreated": {
+        "type": "object",
+        "required": [
+          "order",
+          "key_id"
+        ],
+        "properties": {
+          "order": {
+            "$ref": "#/components/schemas/Order"
+          },
+          "key_id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "description": "New key plaintext. Only on the first response for a new key; store it."
+          }
+        }
+      },
+      "OrderPage": {
+        "type": "object",
+        "properties": {
+          "orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Order"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "Empty on the last page."
+          }
+        }
+      },
+      "TokenKey": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "display": {
+            "type": "string",
+            "description": "Masked key for display."
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "admin_disabled": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "Latest expiry over the families; empty without a balance."
+          },
+          "active": {
+            "type": "boolean",
+            "description": "At least one family has not expired."
+          },
+          "families": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "tokens_left": {
+                  "type": "integer"
+                },
+                "tokens_total": {
+                  "type": "integer"
+                },
+                "expires_at": {
+                  "type": "string"
+                },
+                "active": {
+                  "type": "boolean"
+                },
+                "models": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "rpm_limit": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "concurrency_limit": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "TokenKeyPage": {
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenKey"
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        }
+      },
+      "PackageList": {
+        "type": "object",
+        "properties": {
+          "on_sale": {
+            "type": "boolean"
+          },
+          "terms_version": {
+            "type": "string"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rpm_limit": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "concurrency_limit": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "packages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "tokens": {
+                  "type": "integer"
+                },
+                "days": {
+                  "type": "integer"
+                },
+                "price_idr": {
+                  "type": "integer"
+                },
+                "featured": {
+                  "type": "boolean"
+                },
+                "rpm_limit": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "concurrency_limit": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "family": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
