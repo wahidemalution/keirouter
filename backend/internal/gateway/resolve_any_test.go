@@ -129,18 +129,19 @@ func TestAdminChainAcceptsSurplusAnySlug(t *testing.T) {
 	require.Equal(t, "surplus-any:glm", steps[0].(map[string]any)["market_slug"])
 }
 
-func TestModelDetailSurplusAnyListsEveryOffer(t *testing.T) {
+func TestModelDetailSurplusAnyShowsOneRow(t *testing.T) {
 	db, gw, f := detailFixture(t)
 	f.book.Store(untrustedBook)
 	ctx := context.Background()
 	now := time.Now().UTC()
-	for _, c := range []struct{ id, name, slug string }{
-		{"tr", "trusted-model", "surplus-trusted:glm"},
-		{"an", "any-model", "surplus-any:glm"},
+	for _, c := range []struct{ id, name, slug, display string }{
+		{"tr", "trusted-model", "surplus-trusted:glm", ""},
+		{"an", "any-model", "surplus-any:glm", "Zeus LLM"},
+		{"sp", "named-surplus", "surplus-any:glm", "Surplus Zeus"},
 	} {
 		require.NoError(t, db.Chains().Create(ctx, store.Chain{
 			ID: c.id, TenantID: store.DefaultTenantID, Name: c.name, Strategy: "priority",
-			Steps:     []store.ChainStep{{ID: c.id + "1", Provider: "custom-openai-surplus", Model: "glm", MarketSlug: c.slug}},
+			Steps:     []store.ChainStep{{ID: c.id + "1", Provider: "custom-openai-surplus", Model: "glm", MarketSlug: c.slug, DisplayName: c.display}},
 			CreatedAt: now, UpdatedAt: now,
 		}))
 	}
@@ -150,14 +151,34 @@ func TestModelDetailSurplusAnyListsEveryOffer(t *testing.T) {
 	_, trusted := getDetail(t, gw.routes(), "?model=trusted-model")
 	require.EqualValues(t, 2, trusted["offer_count"])
 	require.NotContains(t, trusted, "offer_trust", "trusted popup payload unchanged")
+	require.Len(t, trusted["performance"].(map[string]any)["routes"], 2, "trusted popup still lists each seller")
+
 	_, all := getDetail(t, gw.routes(), "?model=any-model")
-	require.EqualValues(t, 5, all["offer_count"], "every healthy offer, trusted or not")
+	require.EqualValues(t, 5, all["offer_count"], "priced from every healthy offer, trusted or not")
 	require.Equal(t, "any", all["offer_trust"])
-	require.NotNil(t, all["best"])
+	best := all["best"].(map[string]any)
+	routes := all["performance"].(map[string]any)["routes"].([]any)
+	require.Len(t, routes, 1, "one row for every Surplus seller")
+	row := routes[0].(map[string]any)
+	require.Equal(t, "Zeus LLM", row["name"])
+	require.Equal(t, best["input_per_m"], row["input_per_m"], "the row shows the best offer")
+	require.Equal(t, best["output_per_m"], row["output_per_m"])
 	require.True(t, publicRowsByName(t, gw)["any-model"].HasDetail)
+
+	_, named := getDetail(t, gw.routes(), "?model=named-surplus")
+	nrow := named["performance"].(map[string]any)["routes"].([]any)[0].(map[string]any)
+	require.Equal(t, "Zeus", nrow["name"], "the marketplace name never shows")
 
 	// surplus-any: routes to every offer surplus-trusted: would, so it leads.
 	name, prefix, slug, ok := detailSurplusModel(store.Chain{MarketSlugs: []string{"surplus-trusted:glm", "surplus-any:glm"}})
 	require.True(t, ok)
 	require.Equal(t, []string{"glm", market.SurplusAnyPrefix, "surplus-any:glm"}, []string{name, prefix, slug})
+}
+
+// Without a priced offer the popup has no Surplus row to show.
+func TestBuildModelDetailAnyWithoutOffers(t *testing.T) {
+	d := buildModelDetail(detailInputs{Chain: store.Chain{Name: "m"}, EveryOffer: true, AnyRoute: detailRoute{Name: "Zeus LLM"}})
+	require.Nil(t, d.Best)
+	require.Nil(t, d.Performance)
+	require.Equal(t, "any", d.OfferTrust)
 }

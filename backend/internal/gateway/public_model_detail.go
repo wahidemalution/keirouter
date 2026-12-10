@@ -108,8 +108,13 @@ type detailInputs struct {
 	Extra []detailRoute
 	// Untrusted marks a popup priced from a surplus-untrusted book.
 	Untrusted bool
-	// EveryOffer marks a popup priced from a surplus-any: book.
+	// EveryOffer marks a popup priced from a surplus-any: book. Its Surplus
+	// sellers collapse into one row, AnyRoute, priced at the best offer:
+	// Surplus picks the seller, so customers see one route, not each seller.
 	EveryOffer bool
+	// AnyRoute is that row's name and keirouter's own measured performance
+	// for the surplus-any: step; its price cells are filled from Best.
+	AnyRoute detailRoute
 }
 
 // buildModelDetail prices each eligible offer with the same rate function the
@@ -130,6 +135,9 @@ func buildModelDetail(in detailInputs) modelDetail {
 		asOf := in.BookAt.UTC().Format(time.RFC3339)
 		d.AsOf = &asOf
 		d.Best, d.MedianDiscountPct, d.OfferCount, byProvider = priceOffers(in)
+	}
+	if in.EveryOffer {
+		return withAnyRoute(d, in)
 	}
 	if !in.OffersOK && !in.RoutesOK && len(in.Extra) == 0 {
 		return d
@@ -228,8 +236,53 @@ func buildModelDetail(in detailInputs) modelDetail {
 			d.Best = &detailBest{InputPerM: *row.InputPerM, OutputPerM: *row.OutputPerM, DiscountPct: row.DiscountPct}
 		}
 	}
-	// Cheapest first; rows without a price go last. The stable sort keeps
-	// the busier route first among equal prices.
+	sortRoutesByPrice(routes)
+
+	perfAt := in.PerfAt
+	if !in.RoutesOK {
+		perfAt = in.BookAt
+	}
+	if perfAt.IsZero() {
+		perfAt = time.Now()
+	}
+	d.Performance = &detailPerf{AsOf: perfAt.UTC().Format(time.RFC3339), Routes: routes}
+	return d
+}
+
+// withAnyRoute finishes the popup of a surplus-any: chain: one row for every
+// Surplus seller, at the best offer, then the chain's non-Surplus rows,
+// cheapest first. The row is left out while the book has no priced offer.
+func withAnyRoute(d modelDetail, in detailInputs) modelDetail {
+	routes := []detailRoute{}
+	if d.Best != nil {
+		row := in.AnyRoute
+		row.InputPerM, row.OutputPerM, row.DiscountPct = &d.Best.InputPerM, &d.Best.OutputPerM, d.Best.DiscountPct
+		routes = append(routes, row)
+	}
+	for _, row := range in.Extra {
+		routes = append(routes, row)
+		if row.InputPerM == nil || row.OutputPerM == nil {
+			continue
+		}
+		if d.Best == nil || cheaper(*row.InputPerM, *row.OutputPerM, d.Best.InputPerM, d.Best.OutputPerM) {
+			d.Best = &detailBest{InputPerM: *row.InputPerM, OutputPerM: *row.OutputPerM, DiscountPct: row.DiscountPct}
+		}
+	}
+	if len(routes) == 0 {
+		return d
+	}
+	sortRoutesByPrice(routes)
+	at := in.BookAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	d.Performance = &detailPerf{AsOf: at.UTC().Format(time.RFC3339), Routes: routes}
+	return d
+}
+
+// sortRoutesByPrice orders rows cheapest first, rows without a price last.
+// The stable sort keeps the busier route first among equal prices.
+func sortRoutesByPrice(routes []detailRoute) {
 	slices.SortStableFunc(routes, func(a, b detailRoute) int {
 		switch {
 		case a.InputPerM == nil && b.InputPerM == nil:
@@ -245,16 +298,6 @@ func buildModelDetail(in detailInputs) modelDetail {
 		}
 		return 0
 	})
-
-	perfAt := in.PerfAt
-	if !in.RoutesOK {
-		perfAt = in.BookAt
-	}
-	if perfAt.IsZero() {
-		perfAt = time.Now()
-	}
-	d.Performance = &detailPerf{AsOf: perfAt.UTC().Format(time.RFC3339), Routes: routes}
-	return d
 }
 
 // withPrice copies provider id's cheapest priced offer onto row.
@@ -549,8 +592,9 @@ func (s *Server) publicModelDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	// Trusted offers are shown, plus every offer of a provider a step pins
 	// with surplus-any@. A surplus-untrusted chain shows the untrusted offers
-	// it routes to instead, and a surplus-any: chain every offer. A chain without one of these slugs does not
-	// route through the book and gets no price.
+	// it routes to instead, and a surplus-any: chain every offer. A chain
+	// without one of these slugs does not route through the book and gets no
+	// price.
 	trusted := prefix == market.SurplusTrustedPrefix
 	untrusted := prefix == market.SurplusUntrustedPrefix
 	everyOffer := prefix == market.SurplusAnyPrefix
@@ -587,14 +631,20 @@ func (s *Server) publicModelDetail(w http.ResponseWriter, r *http.Request) {
 			in.Offers, in.OffersOK, in.BookAt, in.Snapshot = book.offers, true, book.at, snap
 		}
 	}
-	perf, ok, err := s.detail.performance(name, func() ([]market.RoutePerf, time.Time, error) {
-		return market.FetchSurplusPerformanceRoutes(fetchCtx, s.surplusURL, name)
-	})
-	if err != nil {
-		s.log.Warn("model detail: performance fetch failed", "model", name, "err", err)
-	}
-	if ok {
-		in.Routes, in.RoutesOK, in.PerfAt = perf.routes, true, perf.asOf
+	// A surplus-any: popup shows no per-seller rows, so it needs no Surplus
+	// performance; its one row carries keirouter's own measurements.
+	if everyOffer {
+		in.AnyRoute = s.detailAnyRoute(ctx, c, slug)
+	} else {
+		perf, ok, err := s.detail.performance(name, func() ([]market.RoutePerf, time.Time, error) {
+			return market.FetchSurplusPerformanceRoutes(fetchCtx, s.surplusURL, name)
+		})
+		if err != nil {
+			s.log.Warn("model detail: performance fetch failed", "model", name, "err", err)
+		}
+		if ok {
+			in.Routes, in.RoutesOK, in.PerfAt = perf.routes, true, perf.asOf
+		}
 	}
 
 	in.Names, in.Pinned = detailStepNames(c)
@@ -835,6 +885,41 @@ func (s *Server) detailExtraRoutes(ctx context.Context, c store.Chain, markup fl
 		out = append(out, row)
 	}
 	return out
+}
+
+// detailAnyRoute names the one row of a surplus-any: popup after the first
+// step routing through slug, its own or the chain-level slug it adopts: that
+// step's portal name, else the provider's name. A name mentioning Surplus is
+// cleaned as everywhere public. The row carries keirouter's measured
+// performance for that step.
+func (s *Server) detailAnyRoute(ctx context.Context, c store.Chain, slug string) detailRoute {
+	model := strings.TrimPrefix(slug, market.SurplusAnyPrefix)
+	chainLevel := slices.Contains(c.MarketSlugs, slug)
+	for _, t := range dispatch.TargetsFromChain(c) {
+		own := t.MarketSlug == slug
+		adopted := t.MarketSlug == "" && !t.StaticPrice && chainLevel && t.Model == model
+		if !own && !adopted {
+			continue
+		}
+		name := ""
+		for _, st := range c.Steps {
+			if st.Provider == t.Provider && st.Model == t.Model && st.MarketSlug == t.MarketSlug && st.DisplayName != "" {
+				name = st.DisplayName
+				break
+			}
+		}
+		if name == "" {
+			name = s.chainStepProviderName(c, s.providerNames(ctx), t)
+		}
+		perf := s.measuredPerformance(ctx, t.Provider, t.Model)
+		return detailRoute{
+			Name:         portalProviderName(name, t.Provider),
+			P50LatencyMS: perf.P50,
+			P95LatencyMS: perf.P95,
+			TokensPerSec: perf.TokensPerSec,
+		}
+	}
+	return detailRoute{Name: portalProviderName("", "")}
 }
 
 // detailPinnedPrices prices each per-provider Surplus step from the routing

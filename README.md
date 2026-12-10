@@ -468,7 +468,7 @@ A step's market slug picks which Surplus offers it may use:
 | `surplus-untrusted:<model>` | untrusted offers, from sellers with no trusted offer |
 | `surplus-any:<model>` | every offer, trusted or not, from any seller |
 
-For example `surplus-any:glm-5.3` puts all sellers of `glm-5.3` behind one step. The step's provider is your unpinned Surplus endpoint. All three are billed Surplus's reported cost plus markup, and the model popup lists the offers the slug routes to.
+For example `surplus-any:glm-5.3` puts all sellers of `glm-5.3` behind one step, and Surplus picks the seller. The step's provider is your unpinned Surplus endpoint. All three are billed Surplus's reported cost plus markup. The model popup lists each seller for the first two; for `surplus-any:` it shows one row, named after the step's **Provider name in portal**, at the cheapest offer.
 
 The allow-list sent to Surplus names every seller in the quote, so the blocked-provider list under **Settings → Market pricing** is the way to keep a seller out of a `surplus-any:` step. If Surplus serves one of these steps from a seller outside its allow-list, KeiRouter logs a warning and counts it in `keirouter_surplus_allow_list_misses_total`.
 
