@@ -98,11 +98,44 @@ func TestFetchSurplusUntrustedSkipsPinnedBindings(t *testing.T) {
 	a := newSyncTestApp(t, newSyncTestDB(t))
 	books := map[string][]byte{"glm-5.3": []byte(untrustedSyncBook)}
 	bound := []trustedBinding{{name: "glm-5.3", provider: "inferhub", kind: market.PinAny}}
-	if got := a.fetchSurplusTrusted(context.Background(), bound, books, true); len(got) != 0 {
+	if got := a.fetchSurplusTrusted(context.Background(), bound, books, market.SurplusUntrustedPrefix); len(got) != 0 {
 		t.Fatalf("pinned binding quoted on the untrusted path: %+v", got)
 	}
 	plain := []trustedBinding{{name: "glm-5.3"}}
-	if got := a.fetchSurplusTrusted(context.Background(), plain, books, true); len(got) != 1 || got[0].Slug != "surplus-untrusted:glm-5.3" {
+	if got := a.fetchSurplusTrusted(context.Background(), plain, books, market.SurplusUntrustedPrefix); len(got) != 1 || got[0].Slug != "surplus-untrusted:glm-5.3" {
 		t.Fatalf("plain binding = %+v", got)
+	}
+}
+
+// A surplus-any: binding is quoted from the whole book, while a trusted slug
+// on the same book keeps its trusted-only allow-list.
+func TestSyncQuotesUnpinnedSurplusAnyBinding(t *testing.T) {
+	bySlug := syncUntrustedModels(t, map[string]string{"glm-5.3": untrustedSyncBook}, store.Chain{
+		ID: "c1", TenantID: store.DefaultTenantID, Name: "glm", Strategy: "priority",
+		MarketSlugs: []string{"surplus-any:glm-4.7"},
+		Steps: []store.ChainStep{
+			{ID: "s1", ChainID: "c1", Position: 0, Provider: "p", Model: "glm-5.3", MarketSlug: "surplus-any:glm-5.3"},
+			{ID: "s2", ChainID: "c1", Position: 1, Provider: "p", Model: "glm-5.3", MarketSlug: "surplus-trusted:glm-5.3"},
+		},
+	})
+	m, ok := bySlug["surplus-any:glm-5.3"]
+	if !ok || !reflect.DeepEqual(m.Providers, []string{"chutes", "inferhub", "mixed", "zai"}) || m.MinAskIn != 0.05 {
+		t.Fatalf("any key = %+v ok=%v, want allow-list [chutes inferhub mixed zai] at 0.05", m, ok)
+	}
+	tr, ok := bySlug["surplus-trusted:glm-5.3"]
+	if !ok || !reflect.DeepEqual(tr.Providers, []string{"mixed", "zai"}) {
+		t.Fatalf("trusted key = %+v ok=%v, want allow-list [mixed zai]", tr, ok)
+	}
+	if _, ok := bySlug["surplus-any:glm-4.7"]; ok {
+		t.Fatal("any slug without a book was quoted")
+	}
+}
+
+func TestFetchSurplusAnySkipsPinnedBindings(t *testing.T) {
+	a := newSyncTestApp(t, newSyncTestDB(t))
+	books := map[string][]byte{"glm-5.3": []byte(untrustedSyncBook)}
+	bound := []trustedBinding{{name: "glm-5.3", provider: "inferhub", kind: market.PinAny}}
+	if got := a.fetchSurplusTrusted(context.Background(), bound, books, market.SurplusAnyPrefix); len(got) != 0 {
+		t.Fatalf("pinned binding quoted on the any path: %+v", got)
 	}
 }

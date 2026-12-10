@@ -431,14 +431,15 @@ func stampMarketRate(t *dispatch.Target, r market.Rate, mult float64) {
 	t.UpstreamReasoningRate = r.ReasoningPerM
 }
 
-// stampSurplusTrusted marks every surplus-trusted, surplus-untrusted and
-// surplus-any step for upstream-cost billing. A step without its own slug
+// stampSurplusTrusted marks every surplus-trusted, surplus-untrusted,
+// surplus-any: and surplus-any@ step for upstream-cost billing. A step without its own slug
 // adopts a chain-level slug of either kind naming the same model. The
 // Market*/Upstream* rates carry the X-Min-Discount ceiling price (the most
 // Surplus can charge), used only when a response reports no cost, so the
 // fallback bill can never undercut a Surplus failover.
 // Each step also carries its quote's provider allow-list (trusted sellers for
-// surplus-trusted, untrusted ones for surplus-untrusted); a step with no live
+// surplus-trusted, untrusted ones for surplus-untrusted, every seller for
+// surplus-any:); a step with no live
 // quote is dropped, since without that list Surplus could route the request
 // to any seller. A step on the removed surplus-fast family (its own slug, or
 // a chain-level one it would have adopted) is dropped for the same reason.
@@ -488,7 +489,9 @@ func stampSurplusTrusted(steps []dispatch.Target, chainSlugs []string, cache *ma
 			continue
 		}
 		// An old untrusted allow-list may name a seller that has since turned
-		// trusted; skip the step until the market sync catches up.
+		// trusted; skip the step until the market sync catches up. A
+		// surplus-any: list admits both kinds, so a trust change cannot
+		// widen it.
 		if strings.HasPrefix(slug, market.SurplusUntrustedPrefix) && cache.UntrustedStale() {
 			continue
 		}

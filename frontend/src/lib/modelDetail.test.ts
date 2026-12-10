@@ -76,7 +76,8 @@ test("fmtPricePair shows input and output per 1M token", () => {
   assert.equal(fmtPricePair(0.0003, null), "–");
 });
 
-test("noOffersText: neutral for an untrusted chain, trusted otherwise", () => {
+test("noOffersText: neutral for an untrusted or any chain, trusted otherwise", () => {
   assert.equal(noOffersText(base), "Belum ada penawaran trusted saat ini");
   assert.equal(noOffersText({ ...base, offer_trust: "untrusted" }), "Belum ada penawaran saat ini");
+  assert.equal(noOffersText({ ...base, offer_trust: "any" }), "Belum ada penawaran saat ini");
 });

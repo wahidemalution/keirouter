@@ -14,12 +14,14 @@ import (
 const surplusProviderHeader = "X-Si-Provider-Family"
 
 // watchUntrustedAttempt checks the Surplus provider that served a
-// surplus-untrusted attempt against the step's allow-list and warns (and
-// counts) when Surplus routed outside it. Detection only: the response is
-// already on its way. Other attempts get ctx back unchanged.
+// surplus-untrusted or surplus-any: attempt against the step's allow-list and
+// warns (and counts) when Surplus routed outside it. Both families accept
+// untrusted sellers, and the allow-list is what keeps blocked ones out.
+// Detection only: the response is already on its way. Other attempts get ctx
+// back unchanged.
 func (p *Pipeline) watchUntrustedAttempt(ctx context.Context, t dispatch.Target, requestID string) context.Context {
-	model, ok := strings.CutPrefix(t.MarketSlug, market.SurplusUntrustedPrefix)
-	if !ok || model == "" || t.UpstreamProviders == "" {
+	family, model := watchedSurplusSlug(t.MarketSlug)
+	if model == "" || t.UpstreamProviders == "" {
 		return ctx
 	}
 	allowed := map[string]bool{}
@@ -31,10 +33,21 @@ func (p *Pipeline) watchUntrustedAttempt(ctx context.Context, t dispatch.Target,
 		if served == "" || served == "unknown" || allowed[served] {
 			return
 		}
-		p.log.Warn("surplus-untrusted served outside its allow-list", "request_id", requestID, "model", model,
+		p.log.Warn(family+" served outside its allow-list", "request_id", requestID, "model", model,
 			"surplus_provider", served, "allow_list", t.UpstreamProviders)
 		if p.metrics != nil {
 			p.metrics.RecordSurplusAllowListMiss(model, served)
 		}
 	})
+}
+
+// watchedSurplusSlug splits a surplus-untrusted: or surplus-any: slug into its
+// family name and model; model is "" for any other slug.
+func watchedSurplusSlug(slug string) (family, model string) {
+	for _, prefix := range []string{market.SurplusUntrustedPrefix, market.SurplusAnyPrefix} {
+		if m, ok := strings.CutPrefix(slug, prefix); ok {
+			return strings.TrimSuffix(prefix, ":"), m
+		}
+	}
+	return "", ""
 }

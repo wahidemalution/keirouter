@@ -555,7 +555,7 @@ export function ChainEditorPage() {
 
           <Panel title="Market slugs" titleId="chain-market-heading" icon={Store} subtitle="Price this chain from the market.">
             <div className="space-y-3 p-4">
-              <p className="text-[12px] leading-5 text-fg-muted">One slug per line. Use an inferhub.dev slug (e.g. <span className="font-mono text-fg">cbcn/deepseek-v4.1-flash</span>) or a Surplus Intelligence model as <span className="font-mono text-fg">surplus:&lt;model&gt;</span>. Use <span className="font-mono text-fg">surplus-trusted:&lt;model&gt;</span> to price only from trusted, available, healthy Surplus offers, or <span className="font-mono text-fg">surplus-untrusted:&lt;model&gt;</span> to price and route only from untrusted ones (a seller with any trusted offer is left out). Requests on any of these are billed Surplus's reported cost plus markup. KeiRouter prices this chain from the cheapest of these plus markup. Leave empty to set the price manually.</p>
+              <p className="text-[12px] leading-5 text-fg-muted">One slug per line. Use an inferhub.dev slug (e.g. <span className="font-mono text-fg">cbcn/deepseek-v4.1-flash</span>) or a Surplus Intelligence model as <span className="font-mono text-fg">surplus:&lt;model&gt;</span>. Use <span className="font-mono text-fg">surplus-trusted:&lt;model&gt;</span> to price only from trusted, available, healthy Surplus offers, <span className="font-mono text-fg">surplus-untrusted:&lt;model&gt;</span> to price and route only from untrusted ones (a seller with any trusted offer is left out), or <span className="font-mono text-fg">surplus-any:&lt;model&gt;</span> to use every available, healthy offer, trusted or not. Requests on any of these are billed Surplus's reported cost plus markup. KeiRouter prices this chain from the cheapest of these plus markup. Leave empty to set the price manually.</p>
               <Field
                 label="Slugs"
                 hint={<>To pin one Surplus provider, set <span className="font-mono text-fg">surplus-trusted@&lt;provider&gt;:&lt;model&gt;</span> on a step's market slug, or <span className="font-mono text-fg">surplus-any@&lt;provider&gt;:&lt;model&gt;</span> to also accept that provider's untrusted offers. A chain-level slug cannot pin a provider.</>}
@@ -565,7 +565,7 @@ export function ChainEditorPage() {
                   onChange={(event) => { setMarketSlugs(event.target.value); setDirty(true); }}
                   rows={4}
                   spellCheck={false}
-                  placeholder={"cbcn/deepseek-v4.1-flash\nali/deepseek-v4.1-flash\nsurplus:deepseek-v4.1-flash\nsurplus-trusted:deepseek-v4.1-flash"}
+                  placeholder={"cbcn/deepseek-v4.1-flash\nali/deepseek-v4.1-flash\nsurplus-trusted:deepseek-v4.1-flash\nsurplus-any:deepseek-v4.1-flash"}
                   className="font-mono"
                 />
               </Field>

@@ -38,10 +38,11 @@ func (c *capturingConnector) Stream(_ context.Context, req *core.ChatRequest, cr
 	), nil
 }
 
-// A surplus-untrusted step reaches Surplus exactly like a trusted one: the
-// allow-list as the body field provider and the ceiling as X-Min-Discount.
+// A surplus-untrusted or surplus-any: step reaches Surplus exactly like a
+// trusted one: the allow-list as the body field provider and the ceiling as
+// X-Min-Discount.
 func TestSurplusUpstreamRequestCarriesAllowListAndCeiling(t *testing.T) {
-	for _, slug := range []string{"surplus-untrusted:glm", "surplus-trusted:glm"} {
+	for _, slug := range []string{"surplus-untrusted:glm", "surplus-trusted:glm", "surplus-any:glm"} {
 		t.Run(slug, func(t *testing.T) {
 			conn := &capturingConnector{}
 			d := newPlannerDispatcherWithConnector(t, conn, "acc-1")
@@ -99,6 +100,8 @@ func TestSurplusUntrustedWarnsWhenServedOutsideAllowList(t *testing.T) {
 		{"inside", "surplus-untrusted:glm", "InferHub", false},
 		{"unknown", "surplus-untrusted:glm", "unknown", false},
 		{"trusted slug untouched", "surplus-trusted:glm", "zai", false},
+		{"any outside", "surplus-any:glm", "blocked-seller", true},
+		{"any inside", "surplus-any:glm", "chutes", false},
 	}
 	for _, tc := range cases {
 		for _, stream := range []bool{true, false} {
@@ -132,10 +135,11 @@ func TestSurplusUntrustedWarnsWhenServedOutsideAllowList(t *testing.T) {
 					require.Zero(t, miss)
 					return
 				}
-				require.Contains(t, out, "outside its allow-list")
+				family, _, _ := strings.Cut(tc.slug, ":")
+				require.Contains(t, out, family+" served outside its allow-list")
 				require.Contains(t, out, "request_id=req-42")
 				require.Contains(t, out, "model=glm")
-				require.Contains(t, out, "surplus_provider=zai")
+				require.Contains(t, out, "surplus_provider="+tc.served)
 				require.Equal(t, 1.0, miss)
 			})
 		}

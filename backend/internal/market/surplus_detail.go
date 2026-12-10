@@ -142,6 +142,17 @@ func FetchSurplusDetailAny(ctx context.Context, marketsURL, model string, floorP
 	return kept, nil
 }
 
+// FetchSurplusDetailAll downloads one model's order book and returns the
+// offers a surplus-any: quote routes to: every available, healthy offer,
+// trusted or not.
+func FetchSurplusDetailAll(ctx context.Context, marketsURL, model string, floorPct int, blocked []string) ([]TrustedOffer, error) {
+	data, _, err := getCapped(ctx, SurplusBookURL(marketsURL, model), false)
+	if err != nil {
+		return nil, err
+	}
+	return eligibleTrustedOffers(bytes.NewReader(data), floorPct, blocked, "", AnyTrust)
+}
+
 // FetchSurplusDetailUntrusted downloads one model's order book and returns the
 // offers a surplus-untrusted quote routes to.
 func FetchSurplusDetailUntrusted(ctx context.Context, marketsURL, model string, floorPct int, blocked []string) ([]TrustedOffer, error) {

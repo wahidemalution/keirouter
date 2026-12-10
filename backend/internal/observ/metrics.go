@@ -26,8 +26,9 @@ type Metrics struct {
 	CacheLatency     *prometheus.HistogramVec
 	CacheSize        prometheus.Gauge
 	UpstreamErrors   *prometheus.CounterVec
-	// SurplusAllowListMisses counts surplus-untrusted responses Surplus
-	// reported serving from a provider outside the step's allow-list.
+	// SurplusAllowListMisses counts surplus-untrusted and surplus-any:
+	// responses Surplus reported serving from a provider outside the step's
+	// allow-list.
 	SurplusAllowListMisses *prometheus.CounterVec
 
 	// Token-saving analytics.
@@ -98,7 +99,7 @@ func New() *Metrics {
 		}, []string{"provider", "kind"}),
 		SurplusAllowListMisses: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "keirouter_surplus_allow_list_misses_total",
-			Help: "surplus-untrusted responses served by a provider outside the step's allow-list, by model and provider.",
+			Help: "surplus-untrusted and surplus-any: responses served by a provider outside the step's allow-list, by model and provider.",
 		}, []string{"model", "provider"}),
 		SlimBytesSaved: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "keirouter_slim_bytes_saved_total",
@@ -162,8 +163,8 @@ func (m *Metrics) RecordUpstreamError(provider, kind string) {
 	m.UpstreamErrors.WithLabelValues(provider, kind).Inc()
 }
 
-// RecordSurplusAllowListMiss counts a surplus-untrusted response served by a
-// provider outside the step's allow-list.
+// RecordSurplusAllowListMiss counts a surplus-untrusted or surplus-any:
+// response served by a provider outside the step's allow-list.
 func (m *Metrics) RecordSurplusAllowListMiss(model, provider string) {
 	m.SurplusAllowListMisses.WithLabelValues(model, provider).Inc()
 }

@@ -212,8 +212,8 @@ export interface PublicModelDetail {
   offer_count: number | null;
   requests_24h: number;
   performance: { as_of: string; routes: PublicModelDetailRoute[] } | null;
-  /** "untrusted" when the offers come from untrusted sellers only; absent for the trusted book. */
-  offer_trust?: "untrusted";
+  /** "untrusted" when the offers come from untrusted sellers only, "any" when trusted and untrusted are mixed; absent for the trusted book. */
+  offer_trust?: "untrusted" | "any";
 }
 
 /** Resolves to null on 404: the model has no market detail. */

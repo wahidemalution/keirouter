@@ -42,7 +42,8 @@ type modelDetail struct {
 	Requests24h        int64       `json:"requests_24h"`
 	Performance        *detailPerf `json:"performance"`
 	// OfferTrust is "untrusted" when the offers come from a surplus-untrusted
-	// slug; empty (omitted) for the trusted book.
+	// slug, "any" when they come from a surplus-any: slug (trusted and
+	// untrusted together); empty (omitted) for the trusted book.
 	OfferTrust string `json:"offer_trust,omitempty"`
 }
 
@@ -107,14 +108,19 @@ type detailInputs struct {
 	Extra []detailRoute
 	// Untrusted marks a popup priced from a surplus-untrusted book.
 	Untrusted bool
+	// EveryOffer marks a popup priced from a surplus-any: book.
+	EveryOffer bool
 }
 
 // buildModelDetail prices each eligible offer with the same rate function the
 // market sync uses, then shapes the public payload.
 func buildModelDetail(in detailInputs) modelDetail {
 	d := modelDetail{Model: in.Chain.Name, Requests24h: in.Requests}
-	if in.Untrusted {
+	switch {
+	case in.Untrusted:
 		d.OfferTrust = "untrusted"
+	case in.EveryOffer:
+		d.OfferTrust = "any"
 	}
 	if in.Official != nil {
 		d.OfficialInputPerM, d.OfficialOutputPerM = price(in.Official.InputPerM), price(in.Official.OutputPerM)
@@ -537,18 +543,19 @@ func (s *Server) publicModelDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	in := detailInputs{Chain: c, Settings: settings, Requests: reqs[c.ID], Untrusted: prefix == market.SurplusUntrustedPrefix}
+	in := detailInputs{Chain: c, Settings: settings, Requests: reqs[c.ID], Untrusted: prefix == market.SurplusUntrustedPrefix, EveryOffer: prefix == market.SurplusAnyPrefix}
 	if ref, ok := s.chainOfficialPrice(c); ok {
 		in.Official = &ref
 	}
 	// Trusted offers are shown, plus every offer of a provider a step pins
-	// with surplus-any. A surplus-untrusted chain shows the untrusted offers
-	// it routes to instead. A chain without one of these slugs does not
+	// with surplus-any@. A surplus-untrusted chain shows the untrusted offers
+	// it routes to instead, and a surplus-any: chain every offer. A chain without one of these slugs does not
 	// route through the book and gets no price.
 	trusted := prefix == market.SurplusTrustedPrefix
 	untrusted := prefix == market.SurplusUntrustedPrefix
+	everyOffer := prefix == market.SurplusAnyPrefix
 	anyProviders := detailAnyProviders(c, name)
-	if snap, ok := s.detailSnapshot(c, slug); (trusted || untrusted) && ok {
+	if snap, ok := s.detailSnapshot(c, slug); (trusted || untrusted || everyOffer) && ok {
 		blocked := slices.Clone(settings.SurplusBlockedProviders)
 		slices.Sort(blocked)
 		// Chains sharing a Surplus model with different floors get their own
@@ -558,6 +565,8 @@ func (s *Server) publicModelDetail(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case untrusted:
 			slot += "|untrusted"
+		case everyOffer:
+			slot += "|all"
 		case len(anyProviders) > 0:
 			slot += "|any:" + strings.Join(anyProviders, ",")
 		}
@@ -565,6 +574,9 @@ func (s *Server) publicModelDetail(w http.ResponseWriter, r *http.Request) {
 		book, ok, err := s.detail.book(slot, key, func() ([]market.TrustedOffer, error) {
 			if untrusted {
 				return market.FetchSurplusDetailUntrusted(fetchCtx, s.surplusURL, name, floor, blocked)
+			}
+			if everyOffer {
+				return market.FetchSurplusDetailAll(fetchCtx, s.surplusURL, name, floor, blocked)
 			}
 			return market.FetchSurplusDetailAny(fetchCtx, s.surplusURL, name, floor, blocked, anyProviders)
 		})
@@ -610,13 +622,19 @@ func (s *Server) writeChannelDetail(ctx context.Context, w http.ResponseWriter, 
 }
 
 // detailSurplusModel picks the Surplus model the popup reads: the chain's
-// first surplus-trusted: slug, else its first surplus-trusted@<p>:<m> slug,
-// else its first surplus-untrusted: slug, else its first surplus: slug. Both
-// pinned forms report the
-// surplus-trusted: prefix. slug is the snapshot key the popup prices from:
+// first surplus-any: slug, which routes to every offer a surplus-trusted:
+// slug would, else its first surplus-trusted: slug, else its first
+// surplus-trusted@<p>:<m> slug, else its first surplus-untrusted: slug, else
+// its first surplus: slug. Both pinned forms report the surplus-trusted:
+// prefix. slug is the snapshot key the popup prices from:
 // the canonical per-provider slug for the @ form, prefix+name otherwise.
 func detailSurplusModel(c store.Chain) (name, prefix, slug string, ok bool) {
 	slugs := surplusSlugs(c)
+	for _, s := range slugs {
+		if n, found := strings.CutPrefix(s, market.SurplusAnyPrefix); found && n != "" {
+			return n, market.SurplusAnyPrefix, s, true
+		}
+	}
 	for _, s := range slugs {
 		if n, found := strings.CutPrefix(s, market.SurplusTrustedPrefix); found && n != "" {
 			return n, market.SurplusTrustedPrefix, s, true

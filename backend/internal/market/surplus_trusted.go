@@ -23,6 +23,10 @@ const (
 	// untrusted, available and healthy offers. Billing works as for
 	// SurplusTrustedPrefix.
 	SurplusUntrustedPrefix = "surplus-untrusted:"
+	// SurplusAnyPrefix keys Surplus models priced and routed from every
+	// available and healthy offer of the book, trusted or not, from any
+	// provider. Billing works as for SurplusTrustedPrefix.
+	SurplusAnyPrefix = "surplus-any:"
 	// DefaultSurplusFallbackDepth is how many distinct price levels Surplus may
 	// fail over across before the X-Min-Discount ceiling refuses the request.
 	DefaultSurplusFallbackDepth = 3
@@ -40,7 +44,8 @@ type TrustMode int
 const (
 	// TrustedOnly keeps trusted offers (surplus-trusted).
 	TrustedOnly TrustMode = iota
-	// AnyTrust keeps trusted and untrusted offers (surplus-any).
+	// AnyTrust keeps trusted and untrusted offers (surplus-any: and
+	// surplus-any@).
 	AnyTrust
 	// UntrustedOnly keeps untrusted offers of providers that sell no trusted
 	// offer anywhere in the book (surplus-untrusted). The allow-list names
@@ -95,6 +100,11 @@ func (q TrustedQuote) Model(name string) Model {
 // surplus-untrusted:<name>.
 func (q TrustedQuote) UntrustedModel(name string) Model {
 	return q.model(SurplusUntrustedPrefix + name)
+}
+
+// AnyModel converts the quote into a snapshot model keyed surplus-any:<name>.
+func (q TrustedQuote) AnyModel(name string) Model {
+	return q.model(SurplusAnyPrefix + name)
 }
 
 // ProviderModel converts the quote into a snapshot model keyed

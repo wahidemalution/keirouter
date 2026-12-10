@@ -54,15 +54,17 @@ func (a *App) fetchMergedModels(ctx context.Context) ([]market.Model, error) {
 		defer wg.Done()
 		trustedBound := a.boundTrustedSurplusModels(ctx, market.SurplusTrustedPrefix)
 		untrustedBound := a.boundTrustedSurplusModels(ctx, market.SurplusUntrustedPrefix)
-		names := make([]string, 0, len(trustedBound)+len(untrustedBound))
-		for _, bound := range [][]trustedBinding{trustedBound, untrustedBound} {
+		anyBound := a.boundTrustedSurplusModels(ctx, market.SurplusAnyPrefix)
+		names := make([]string, 0, len(trustedBound)+len(untrustedBound)+len(anyBound))
+		for _, bound := range [][]trustedBinding{trustedBound, untrustedBound, anyBound} {
 			for _, b := range bound {
 				names = append(names, b.name)
 			}
 		}
 		books := a.fetchSurplusBooks(ctx, names)
-		trusted = a.fetchSurplusTrusted(ctx, trustedBound, books, false)
-		trusted = append(trusted, a.fetchSurplusTrusted(ctx, untrustedBound, books, true)...)
+		trusted = a.fetchSurplusTrusted(ctx, trustedBound, books, market.SurplusTrustedPrefix)
+		trusted = append(trusted, a.fetchSurplusTrusted(ctx, untrustedBound, books, market.SurplusUntrustedPrefix)...)
+		trusted = append(trusted, a.fetchSurplusTrusted(ctx, anyBound, books, market.SurplusAnyPrefix)...)
 	}()
 	wg.Wait()
 
@@ -82,7 +84,7 @@ func (a *App) fetchMergedModels(ctx context.Context) ([]market.Model, error) {
 	return out, nil
 }
 
-// trustedBinding is one surplus-trusted or surplus-untrusted model referenced
+// trustedBinding is one surplus-trusted, surplus-untrusted or surplus-any model referenced
 // by the chains, with the /min{N} floor of the provider base URL serving it.
 // provider is the pinned Surplus provider of a surplus-trusted@ step, "" for
 // the plain forms.
@@ -136,7 +138,7 @@ func (a *App) warnRetiredSurplusSlugs(chains []store.Chain) {
 		return
 	}
 	retiredSlugWarn.Do(func() {
-		a.log.Warn("chains still use the removed surplus-fast slug; those steps are skipped, switch them to surplus-trusted or surplus-untrusted", "chains", names)
+		a.log.Warn("chains still use the removed surplus-fast slug; those steps are skipped, switch them to surplus-trusted, surplus-untrusted or surplus-any", "chains", names)
 	})
 }
 
@@ -225,9 +227,10 @@ func (a *App) fetchSurplusBooks(ctx context.Context, models []string) map[string
 // provider's /min{N} floor. A provider binding quotes only that Surplus
 // provider's offers. A missing or empty book drops that slug from the
 // snapshot so routing never prices against stale trusted offers.
-// untrusted quotes the plain bindings of surplus-untrusted: instead, from
-// untrusted offers only, keyed surplus-untrusted:<model>.
-func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, books map[string][]byte, untrusted bool) []market.Model {
+// family is the prefix the bindings came from. surplus-untrusted: quotes them
+// from untrusted offers only and surplus-any: from every offer, each keyed
+// family+model; neither has a provider-pinned form.
+func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, books map[string][]byte, family string) []market.Model {
 	if len(bound) == 0 {
 		return nil
 	}
@@ -239,10 +242,9 @@ func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, b
 	}
 	var models []market.Model
 	for _, b := range bound {
-		// surplus-untrusted has no provider-pinned form and BindTrustedSurplus
-		// never pins under its prefix; skip a pinned binding rather than quote
-		// it under the plain untrusted key.
-		if untrusted && b.provider != "" {
+		// BindTrustedSurplus pins only under surplus-trusted:; skip a pinned
+		// binding on another family rather than quote it under the plain key.
+		if family != market.SurplusTrustedPrefix && b.provider != "" {
 			continue
 		}
 		book, ok := books[b.name]
@@ -250,8 +252,11 @@ func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, b
 			continue
 		}
 		mode := b.kind.Trust()
-		if untrusted {
+		switch family {
+		case market.SurplusUntrustedPrefix:
 			mode = market.UntrustedOnly
+		case market.SurplusAnyPrefix:
+			mode = market.AnyTrust
 		}
 		q, err := market.ParseSurplusTrustedBookFor(bytes.NewReader(book), depth, b.floorPct, blocked, b.provider, mode)
 		if err != nil || !q.Found {
@@ -269,8 +274,10 @@ func (a *App) fetchSurplusTrusted(ctx context.Context, bound []trustedBinding, b
 			}
 		}
 		switch {
-		case untrusted:
+		case family == market.SurplusUntrustedPrefix:
 			models = append(models, q.UntrustedModel(b.name))
+		case family == market.SurplusAnyPrefix:
+			models = append(models, q.AnyModel(b.name))
 		case b.provider != "":
 			models = append(models, q.PinnedModel(b.kind, b.provider, b.name))
 		default:

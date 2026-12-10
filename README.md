@@ -458,6 +458,20 @@ Each chain picks a **routing strategy**:
 
 Add an optional **final fallback** that's tried after every step fails, and watch the live route preview while you edit. Inside a provider, multiple accounts can also rotate round-robin or fill in priority order (**Settings → Routing**).
 
+### Route a step through every Surplus seller
+
+A step's market slug picks which Surplus offers it may use:
+
+| Slug | Offers |
+|---|---|
+| `surplus-trusted:<model>` | trusted offers from any seller |
+| `surplus-untrusted:<model>` | untrusted offers, from sellers with no trusted offer |
+| `surplus-any:<model>` | every offer, trusted or not, from any seller |
+
+For example `surplus-any:glm-5.3` puts all sellers of `glm-5.3` behind one step. The step's provider is your unpinned Surplus endpoint. All three are billed Surplus's reported cost plus markup, and the model popup lists the offers the slug routes to.
+
+The allow-list sent to Surplus names every seller in the quote, so the blocked-provider list under **Settings → Market pricing** is the way to keep a seller out of a `surplus-any:` step. If Surplus serves one of these steps from a seller outside its allow-list, KeiRouter logs a warning and counts it in `keirouter_surplus_allow_list_misses_total`.
+
 ### Pin a Surplus provider per step
 
 A step can route a model through one Surplus seller with the market slug `surplus-trusted@<provider>:<model>`, for example `surplus-trusted@dashscope-cn:kimi-k3`. Customers then switch each provider on or off per model in the portal's **Model Settings**.

@@ -38,9 +38,9 @@ export function agoLabel(asOf: string | null, now: number): string | null {
   return `Diperbarui ${Math.floor(mins / 60)} jam lalu`;
 }
 
-/** The empty-book notice; an untrusted chain never had trusted offers to miss. */
+/** The empty-book notice; only a trusted-only chain is missing trusted offers in particular. */
 export function noOffersText(d: PublicModelDetail): string {
-  return d.offer_trust === "untrusted" ? "Belum ada penawaran saat ini" : "Belum ada penawaran trusted saat ini";
+  return d.offer_trust ? "Belum ada penawaran saat ini" : "Belum ada penawaran trusted saat ini";
 }
 
 export function detailState(d: PublicModelDetail): "unavailable" | "no-offers" | "ok" {

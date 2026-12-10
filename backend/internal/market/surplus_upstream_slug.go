@@ -19,12 +19,12 @@ func IsRetiredSurplusSlug(slug string) bool {
 
 // CutUpstreamCostSlug returns the Surplus model name of a slug billed from the
 // upstream's reported cost (surplus-trusted:, surplus-trusted@<provider>:,
-// surplus-any@<provider>: or surplus-untrusted:).
+// surplus-any:, surplus-any@<provider>: or surplus-untrusted:).
 func CutUpstreamCostSlug(slug string) (string, bool) {
 	if _, name, ok := ParseProviderSlug(slug); ok {
 		return name, true
 	}
-	for _, prefix := range []string{SurplusTrustedPrefix, SurplusUntrustedPrefix} {
+	for _, prefix := range []string{SurplusTrustedPrefix, SurplusUntrustedPrefix, SurplusAnyPrefix} {
 		if name, ok := strings.CutPrefix(slug, prefix); ok && name != "" {
 			return name, true
 		}
@@ -33,8 +33,8 @@ func CutUpstreamCostSlug(slug string) (string, bool) {
 }
 
 // IsUpstreamCostSlug reports whether slug is a surplus-trusted:,
-// surplus-trusted@<provider>:, surplus-any@<provider>: or surplus-untrusted:
-// slug.
+// surplus-trusted@<provider>:, surplus-any:, surplus-any@<provider>: or
+// surplus-untrusted: slug.
 func IsUpstreamCostSlug(slug string) bool {
 	_, ok := CutUpstreamCostSlug(slug)
 	return ok
