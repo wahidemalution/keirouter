@@ -1,20 +1,25 @@
-import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { AlertTriangle, Ban, Copy, Eye, EyeOff, MoreHorizontal, Pencil, Plus, Power, PowerOff, RotateCcw, Search, Trash2, X } from "lucide-react";
+import { AlertTriangle, Ban, ChevronDown, Copy, Eye, EyeOff, MoreHorizontal, Pencil, Plus, Power, PowerOff, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { api, type Chain, type HealthChainRow, type Provider } from "../lib/api";
 import { dashboard } from "../lib/dashboardRoutes";
 import { PageHeader } from "../components/Layout";
 import { useToast } from "../components/Toast";
-import { Badge, Button, EmptyState, ErrorBanner, SectionTitle, Select, Skeleton } from "../components/ui";
+import { Badge, Button, EmptyState, ErrorBanner, Select, Skeleton } from "../components/ui";
 import { ICONS } from "../lib/icons";
 import { useConfirm } from "../components/ui/confirm-dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
 import { ChainRoutePreview } from "../components/chains/ChainRoutePreview";
 import { strategyIcon, strategyLabel } from "../components/chains/chainUtils";
 import { fmtRate } from "../components/ModelCatalog";
 import { chainVendor } from "../lib/chainVendor";
+
+// Editing opens in a new tab so the list, its filters and scroll stay put.
+const editPath = (chain: Pick<Chain, "id">) => dashboard(`/chains/${chain.id}/edit`);
+const openEditor = (chain: Pick<Chain, "id">) => { window.open(editPath(chain), "_blank", "noopener"); };
+
 
 type StrategyFilter = "all" | "priority" | "round_robin" | "latency" | "cost";
 type HealthFilter = "all" | "healthy" | "degraded" | "unhealthy" | "unknown";
@@ -137,22 +142,29 @@ const statusDot = (status?: HealthChainRow["status"]) => {
   }
 };
 
-const statusBadge = (status?: HealthChainRow["status"]) => {
+const statusText = (status?: HealthChainRow["status"]) => {
   switch (status) {
-    case "healthy": return "success" as const;
-    case "degraded": return "warning" as const;
-    case "unhealthy": return "danger" as const;
-    default: return "neutral" as const;
+    case "degraded": return "text-warn";
+    case "unhealthy": return "text-bad";
+    case "healthy": return "text-fg";
+    default: return "text-fg-muted";
   }
 };
 
 const statusLabel = (status?: HealthChainRow["status"]) =>
   status ? status.charAt(0).toUpperCase() + status.slice(1) : "No data";
 
+// NoValue marks a cell with nothing to show, in words rather than a dash so
+// "no data" never reads as zero.
+function NoValue({ children }: { children: ReactNode }) {
+  return <span className="text-[12px] text-fg-faint">{children}</span>;
+}
+
 // FilterGroup is a compact segmented radiogroup with roving focus: Tab enters
 // the selected option, arrow keys move and select.
-function FilterGroup<T extends string>({ label, value, onChange, options }: {
-  label: string;
+function FilterGroup<T extends string>({ label, labelledBy, value, onChange, options }: {
+  label?: string;
+  labelledBy?: string;
   value: T;
   onChange: (next: T) => void;
   options: { value: T; label: string; count?: number; dot?: string }[];
@@ -171,8 +183,8 @@ function FilterGroup<T extends string>({ label, value, onChange, options }: {
   return (
     // Below sm the group is one horizontally scrollable row that bleeds to the
     // page edges instead of wrapping into a tall block.
-    <div className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:overflow-visible sm:px-0">
-      <div role="radiogroup" aria-label={label} onKeyDown={onKeyDown} className="inline-flex flex-nowrap rounded-xl border border-line bg-subtle p-0.5 sm:max-w-full sm:flex-wrap">
+    <div className="-mx-4 min-w-0 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:overflow-visible sm:px-0">
+      <div role="radiogroup" aria-label={label} aria-labelledby={labelledBy} onKeyDown={onKeyDown} className="inline-flex flex-nowrap rounded-xl border border-line bg-subtle p-0.5 sm:max-w-full sm:flex-wrap">
         {options.map((option) => {
           const active = option.value === value;
           return (
@@ -184,7 +196,7 @@ function FilterGroup<T extends string>({ label, value, onChange, options }: {
               tabIndex={active ? 0 : -1}
               onClick={() => onChange(option.value)}
               className={cn(
-                "inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium sm:h-7 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500",
+                "inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[12.5px] font-medium sm:h-8 sm:px-2.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500",
                 active ? "bg-surface text-fg ring-1 ring-line-strong" : "text-fg-muted hover:text-fg",
               )}
             >
@@ -203,18 +215,157 @@ function FilterGroup<T extends string>({ label, value, onChange, options }: {
   );
 }
 
+const vendorTabClass = (active: boolean) => cn(
+  "-mb-px inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-[13px] font-medium transition-colors",
+  "focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-500",
+  active ? "border-tone text-fg" : "border-transparent text-fg-muted hover:text-fg",
+);
+
+function VendorCount({ count, active }: { count: number; active: boolean }) {
+  return (
+    <span className={cn("rounded-md px-1.5 text-[12px] tabular-nums", active ? "bg-tone-soft text-tone" : "bg-subtle text-fg-muted")}>
+      <span className="sr-only">, </span>{count}
+    </span>
+  );
+}
+
+// VendorTabs filters the table by model vendor. The tabs that fit stay in one
+// row; the rest go into a More menu, which names the vendor when the active
+// one is inside it. The tabs are a radiogroup: every option shows the same
+// table, only filtered.
+function VendorTabs({ value, onChange, options }: {
+  value: string;
+  onChange: (next: string) => void;
+  options: { id: string; name: string; count: number }[];
+}) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState(options.length);
+  const activeIndex = options.findIndex((option) => option.id === value);
+
+  // The hidden measuring row holds every tab plus the widest More label, so
+  // the visible row can be cut without rendering it twice.
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    const measure = measureRef.current;
+    if (!row || !measure) return;
+    const compute = () => {
+      const items = [...measure.children] as HTMLElement[];
+      const widths = items.slice(0, options.length).map((item) => item.offsetWidth);
+      const plainMore = items[options.length]?.offsetWidth ?? 0;
+      const activeMore = items[options.length + 1]?.offsetWidth ?? plainMore;
+      const styles = getComputedStyle(row);
+      const room = row.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight);
+      const total = widths.reduce((sum, width) => sum + width, 0);
+      if (total <= room) { setFit(options.length); return; }
+      const fitWith = (moreWidth: number) => {
+        let used = moreWidth;
+        let count = 0;
+        while (count < widths.length && used + widths[count] <= room) { used += widths[count]; count += 1; }
+        return Math.max(1, count);
+      };
+      // The More tab is wider when it carries the active vendor's name.
+      const plainFit = fitWith(plainMore);
+      setFit(activeIndex >= plainFit ? fitWith(activeMore) : plainFit);
+    };
+    compute();
+    const observer = new ResizeObserver(compute);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [options, activeIndex]);
+
+  const visible = options.slice(0, fit);
+  const hidden = options.slice(fit);
+  const activeHidden = activeIndex >= fit;
+  const activeOption = options[activeIndex];
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const current = Math.max(0, visible.findIndex((option) => option.id === value));
+    const next = event.key === "Home" ? 0
+      : event.key === "End" ? visible.length - 1
+        : event.key === "ArrowRight" ? (current + 1) % visible.length
+          : (current - 1 + visible.length) % visible.length;
+    onChange(visible[next].id);
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+  };
+
+  return (
+    <div className="relative">
+      <div ref={measureRef} aria-hidden="true" className="pointer-events-none invisible absolute left-0 top-0 flex h-0 overflow-hidden">
+        {options.map((option) => (
+          <span key={option.id} className={vendorTabClass(false)}>{option.name}<VendorCount count={option.count} active={false} /></span>
+        ))}
+        <span className={vendorTabClass(false)}>More<VendorCount count={options.length} active={false} /><ChevronDown className="h-4 w-4" /></span>
+        <span className={vendorTabClass(true)}>More: {activeOption?.name}<VendorCount count={activeOption?.count ?? 0} active /><ChevronDown className="h-4 w-4" /></span>
+      </div>
+      <div ref={rowRef} className="flex items-stretch border-b border-line px-2">
+        <div role="radiogroup" aria-label="Model vendor" onKeyDown={onKeyDown} className="flex min-w-0">
+          {visible.map((option, index) => {
+            const active = option.id === value;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                tabIndex={active || (activeHidden && index === 0) ? 0 : -1}
+                onClick={() => onChange(option.id)}
+                className={vendorTabClass(active)}
+              >
+                {option.name}
+                <VendorCount count={option.count} active={active} />
+              </button>
+            );
+          })}
+        </div>
+        {hidden.length > 0 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              aria-label={activeHidden && activeOption ? `More vendors, ${activeOption.name} selected` : `More vendors, ${hidden.length} more`}
+              className={vendorTabClass(activeHidden)}
+            >
+              {activeHidden && activeOption ? <>More: {activeOption.name}<VendorCount count={activeOption.count} active /></> : <>More<VendorCount count={hidden.length} active={false} /></>}
+              <ChevronDown className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="max-h-[60vh] overflow-y-auto">
+              <DropdownMenuRadioGroup value={value} onValueChange={onChange}>
+                {hidden.map((option) => (
+                  <DropdownMenuRadioItem key={option.id} value={option.id}>
+                    <span className="flex-1">{option.name}</span>
+                    <span className="pl-4 tabular-nums text-fg-muted">{option.count}</span>
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ChainListSkeleton() {
   return (
-    <div className="space-y-3" aria-busy="true" aria-label="Loading chains">
-      <Skeleton className="h-9 w-full max-w-2xl" />
+    <div className="space-y-4" aria-busy="true" aria-label="Loading chains">
+      <div className="space-y-3 rounded-2xl border border-line bg-surface p-4">
+        <div className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-9 w-full" />
+        </div>
+        <Skeleton className="h-8 w-full max-w-xl" />
+      </div>
       <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-[var(--shadow-card)]">
-        <div className="h-8 border-b border-line bg-subtle" />
+        <div className="flex gap-4 border-b border-line px-4 py-3">{[0, 1, 2, 3, 4].map((index) => <Skeleton key={index} className="h-5 w-20" />)}</div>
+        <div className="h-12 border-b border-line" />
+        <div className="h-14 border-b border-line bg-subtle" />
         <div className="divide-y divide-line">
-          {[0, 1, 2, 3].map((index) => (
-            <div key={index} className="flex items-center gap-6 px-4 py-3">
-              <div className="w-56 space-y-1.5"><Skeleton className="h-3.5 w-32" /><Skeleton className="h-3 w-44" /></div>
-              <Skeleton className="h-5 w-16 rounded-md" />
-              <Skeleton className="h-5 w-28 rounded-md" />
+          {[0, 1, 2, 3, 4].map((index) => (
+            <div key={index} className="flex items-center gap-6 px-4 py-3.5">
+              <div className="w-52 space-y-1.5"><Skeleton className="h-3.5 w-36" /><Skeleton className="h-3 w-20" /></div>
+              <div className="w-40 space-y-1.5"><Skeleton className="h-3 w-24" /><Skeleton className="h-5 w-32 rounded-md" /></div>
+              <Skeleton className="h-3.5 w-64" />
               <Skeleton className="ml-auto h-3.5 w-24" />
             </div>
           ))}
@@ -228,6 +379,7 @@ type ChainRowProps = {
   chain: Chain;
   providers: Provider[];
   health?: HealthChainRow;
+  vendor?: string;
   selected: boolean;
   onSelect: () => void;
   onOpen: () => void;
@@ -245,14 +397,14 @@ function ChainActionsMenu({ chain, onOpen, onCopy, onDelete, onToggleSale, onTog
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label={`Actions for ${chain.name}`}
-        className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-hover hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500", className)}
+        className={cn(rowIconButton, className)}
       >
         <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={onOpen}>
           <Pencil aria-hidden="true" />
-          Edit chain
+          Edit chain in new tab
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={onCopy}>
           <Copy aria-hidden="true" />
@@ -280,156 +432,211 @@ function ChainActionsMenu({ chain, onOpen, onCopy, onDelete, onToggleSale, onTog
   );
 }
 
+const rowIconButton = "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-hover hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 lg:h-8 lg:w-8";
+
+// RowActions puts Edit in reach next to the menu; the menu keeps every action.
+function RowActions(props: Pick<ChainRowProps, "chain" | "onOpen" | "onCopy" | "onDelete" | "onToggleSale" | "onToggleMaintenance" | "onToggleHidden">) {
+  return (
+    <div className="flex items-center justify-end gap-0.5">
+      <Link to={editPath(props.chain)} target="_blank" rel="noopener" onClick={(event) => event.stopPropagation()} className={rowIconButton} aria-label={`Edit ${props.chain.name} (opens in a new tab)`} title="Edit chain in a new tab">
+        <Pencil className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+      </Link>
+      <ChainActionsMenu {...props} />
+    </div>
+  );
+}
+
 // VisibilityBadge marks a chain that is disabled for maintenance or hidden.
 // Both keep it out of the portal and catalog; only maintenance refuses calls.
 function VisibilityBadge({ chain }: { chain: Chain }) {
   if (chain.maintenance) {
     return (
-      <span className="mt-1 inline-flex" title="Disabled for maintenance. Requests get a temporarily disabled error, and the model is left out of the portal and catalog.">
-        <Badge tone="danger"><PowerOff className="h-3 w-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />Disabled</Badge>
+      <span className="inline-flex" title="Disabled for maintenance. Requests get a temporarily disabled error, and the model is left out of the portal and catalog.">
+        <Badge tone="danger"><PowerOff className="h-3 w-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />Maintenance</Badge>
       </span>
     );
   }
   if (!chain.hidden) return null;
   return (
-    <span className="mt-1 inline-flex" title="Left out of the portal and catalog. Keys allowed to call it still can.">
-      <Badge tone="secondary"><EyeOff className="h-3 w-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />Hidden</Badge>
+    <span className="inline-flex" title="Left out of the portal and catalog. Keys allowed to call it still can.">
+      <Badge tone="neutral"><EyeOff className="h-3 w-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />Hidden</Badge>
     </span>
   );
 }
 
-function HealthBadge({ health }: { health?: HealthChainRow }) {
-  return (
-    <span className="inline-flex shrink-0" title={health?.main_issue || undefined}>
-      <Badge tone={statusBadge(health?.status)}>
-        <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", statusDot(health?.status))} aria-hidden="true" />
-        {statusLabel(health?.status)}
-      </Badge>
-    </span>
-  );
-}
-
-// ChainPricing shows the chain's billed $/M rates, or a Sold out badge (with
-// the last stored price) when the operator took it off sale or no market
-// offer currently clears its floor.
-function ChainPricing({ chain }: { chain: Chain }) {
-  if (chain.sold_out || chain.disabled) {
-    return (
-      <div className="flex flex-col items-start gap-1">
-        <span
-          className="inline-flex"
-          title={chain.disabled
-            ? "Marked sold out by an admin; requests are refused with 503 until it is put back on sale."
-            : "No market offer currently meets this chain's price floor; requests are refused with 503 until one does."}
-        >
-          <Badge tone="danger">Sold out</Badge>
-        </span>
-        <span className="text-[12px] tabular-nums text-fg-muted">
-          {chain.disabled ? "Set manually · " : ""}Last price {fmtRate(chain.input_per_m)} / {fmtRate(chain.output_per_m)}
-        </span>
-      </div>
-    );
-  }
-  const hasPricing = chain.input_per_m > 0 || chain.output_per_m > 0 || chain.cache_write_per_m > 0 || chain.cache_read_per_m > 0;
-  if (!hasPricing) return <><span className="text-fg-muted" aria-hidden="true">—</span><span className="sr-only">No price set</span></>;
-  return (
-    <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-[12px] tabular-nums text-fg-muted">
-      <span className="truncate">In <span className="font-medium text-fg">{fmtRate(chain.input_per_m)}</span></span>
-      <span className="truncate">Out <span className="font-medium text-fg">{fmtRate(chain.output_per_m)}</span></span>
-      <span className="truncate">CW <span className="font-medium text-fg">{fmtRate(chain.cache_write_per_m)}</span></span>
-      <span className="truncate">CR <span className="font-medium text-fg">{fmtRate(chain.cache_read_per_m)}</span></span>
-    </div>
-  );
-}
-
-// ChainCard is the below-md rendering of a chain row: identity + health on
-// the first line, the route on the second, key facts and the menu last.
-function ChainCard({ chain, providers, health, selected, onSelect, onOpen, onCopy, onDelete, onToggleSale, onToggleMaintenance, onToggleHidden }: ChainRowProps) {
+// HealthStatus is a labelled dot: quiet when healthy, coloured text when the
+// chain needs attention, and "No data" when the 24h window has no record.
+function HealthStatus({ health, issue = true }: { health?: HealthChainRow; issue?: boolean }) {
   const hasIssue = health?.status === "degraded" || health?.status === "unhealthy";
-  const facts = [
-    strategyLabel(chain.strategy),
-    `${chain.steps.length} step${chain.steps.length === 1 ? "" : "s"}`,
-    health ? `${health.requests.toLocaleString()} requests` : null,
-    health ? `${health.fallback_rate.toFixed(1)}% fallback` : null,
-  ].filter(Boolean).join(" · ");
   return (
-    <li className={cn("space-y-2 px-4 py-3", selected && "bg-subtle")}>
-      <div className="flex items-start justify-between gap-3">
-        <SelectBox checked={selected} onChange={onSelect} label={`Select ${chain.name}`} />
+    <span className="block min-w-0">
+      <span className={cn("inline-flex items-center gap-1.5 text-[12.5px] font-medium", statusText(health?.status))}>
+        <span className={cn("h-2 w-2 shrink-0 rounded-full", statusDot(health?.status))} aria-hidden="true" />
+        {statusLabel(health?.status)}
+      </span>
+      {issue && hasIssue && health?.main_issue && (
+        <span className="mt-0.5 block truncate text-[12px] text-fg-muted" title={health.main_issue}>{health.main_issue}</span>
+      )}
+    </span>
+  );
+}
+
+// chainPriceState reads which of the three pricing displays applies: sold out
+// (by the operator or the market) with the last stored price, no price set,
+// or the four billed rates.
+const chainPriceState = (chain: Chain): "sold_out" | "none" | "rates" => {
+  if (chain.sold_out || chain.disabled) return "sold_out";
+  const hasPricing = chain.input_per_m > 0 || chain.output_per_m > 0 || chain.cache_write_per_m > 0 || chain.cache_read_per_m > 0;
+  return hasPricing ? "rates" : "none";
+};
+
+function SoldOut({ chain }: { chain: Chain }) {
+  return (
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <span
+        className="inline-flex"
+        title={chain.disabled
+          ? "Marked sold out by an admin; requests are refused with 503 until it is put back on sale."
+          : "No market offer currently meets this chain's price floor; requests are refused with 503 until one does."}
+      >
+        <Badge tone="danger">Sold out</Badge>
+      </span>
+      <span className="text-[12px] tabular-nums text-fg-muted">
+        {chain.disabled ? "Set manually · " : ""}Last price {fmtRate(chain.input_per_m)} / {fmtRate(chain.output_per_m)}
+      </span>
+    </span>
+  );
+}
+
+// The four rates in display order. Cache read comes before cache write here,
+// unlike the old 2x2 grid; each value still reads its own field.
+const RATE_COLUMNS: { label: string; value: (chain: Chain) => number }[] = [
+  { label: "Input", value: (chain) => chain.input_per_m },
+  { label: "Output", value: (chain) => chain.output_per_m },
+  { label: "Cache read", value: (chain) => chain.cache_read_per_m },
+  { label: "Cache write", value: (chain) => chain.cache_write_per_m },
+];
+
+// ChainCard is the below-lg rendering of a chain row: identity + health on
+// the first line, the route on the second, prices and activity after.
+function ChainCard({ chain, providers, health, vendor, selected, onSelect, onOpen, onCopy, onDelete, onToggleSale, onToggleMaintenance, onToggleHidden }: ChainRowProps) {
+  const StrategyIcon = strategyIcon(chain.strategy);
+  const price = chainPriceState(chain);
+  return (
+    <li className={cn("space-y-3 px-4 py-3", selected && "bg-tone-soft")}>
+      <div className="flex items-start gap-3">
+        <SelectBox checked={selected} onChange={onSelect} label={`Select ${chain.name}`} className="mt-0.5" />
         <div className="min-w-0 flex-1">
           <Link
-            to={dashboard(`/chains/${chain.id}/edit`)}
-            className="block truncate rounded-sm text-[13px] leading-6 font-medium text-fg hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
-            title={chain.name}
+            to={editPath(chain)}
+            target="_blank"
+            rel="noopener"
+            className="block break-all rounded-sm text-[13.5px] leading-6 font-medium text-fg hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
           >
-            {chain.name}
+            {chain.name}<span className="sr-only"> (opens in a new tab)</span>
           </Link>
-          <span className="block truncate font-mono text-[12px] text-fg-muted" title={`chain:${chain.name}`}>chain:{chain.name}</span>
-          <VisibilityBadge chain={chain} />
+          <span className="mt-0.5 flex flex-wrap items-center gap-1.5">
+            {vendor && <span className="text-[12px] text-fg-muted">{vendor}</span>}
+            <VisibilityBadge chain={chain} />
+          </span>
         </div>
-        <HealthBadge health={health} />
+        <RowActions chain={chain} onOpen={onOpen} onCopy={onCopy} onDelete={onDelete} onToggleSale={onToggleSale} onToggleMaintenance={onToggleMaintenance} onToggleHidden={onToggleHidden} />
       </div>
-      <ChainRoutePreview chain={chain} providers={providers} compact />
+      <div className="space-y-1.5">
+        <p className="flex items-center gap-1.5 text-[12px] text-fg-muted">
+          <StrategyIcon className="h-3.5 w-3.5 shrink-0 text-fg-faint" strokeWidth={1.75} aria-hidden="true" />
+          {strategyLabel(chain.strategy)} · {chain.steps.length} step{chain.steps.length === 1 ? "" : "s"}
+        </p>
+        <ChainRoutePreview chain={chain} providers={providers} compact />
+      </div>
       <div>
-        <p className="mb-0.5 text-[11.5px] font-medium text-fg-muted">Pricing $/M</p>
-        <ChainPricing chain={chain} />
+        <p className="mb-1 text-[12px] font-medium text-fg-muted">Pricing · USD / 1M tokens</p>
+        {price === "sold_out" ? (
+          <SoldOut chain={chain} />
+        ) : price === "none" ? (
+          <NoValue>No price set</NoValue>
+        ) : (
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-[12.5px] tabular-nums">
+            {RATE_COLUMNS.map((column) => (
+              <div key={column.label} className="flex items-baseline justify-between gap-2">
+                <dt className="text-fg-muted">{column.label}</dt>
+                <dd className="font-mono text-fg">{fmtRate(column.value(chain))}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
       </div>
-      {hasIssue && health?.main_issue && <p className="line-clamp-2 text-[12px] text-fg-muted">{health.main_issue}</p>}
-      <div className="flex items-center justify-between gap-3">
-        <p className="min-w-0 text-[12px] tabular-nums text-fg-muted">{facts}</p>
-        <ChainActionsMenu chain={chain} onOpen={onOpen} onCopy={onCopy} onDelete={onDelete} onToggleSale={onToggleSale} onToggleMaintenance={onToggleMaintenance} onToggleHidden={onToggleHidden} className="h-9 w-9" />
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 border-t border-line pt-2.5">
+        <div className="min-w-0 flex-1">
+          <p className="mb-0.5 text-[12px] text-fg-muted">Health (24h)</p>
+          <HealthStatus health={health} />
+        </div>
+        <dl className="flex gap-4 text-right text-[12.5px] tabular-nums">
+          <div>
+            <dt className="text-[12px] text-fg-muted">Requests</dt>
+            <dd className="text-fg">{health ? health.requests.toLocaleString() : <NoValue>No data</NoValue>}</dd>
+          </div>
+          <div>
+            <dt className="text-[12px] text-fg-muted">Fallback rate</dt>
+            <dd className="text-fg">{health ? `${health.fallback_rate.toFixed(1)}%` : <NoValue>No data</NoValue>}</dd>
+          </div>
+        </dl>
       </div>
     </li>
   );
 }
 
-function ChainRow({ chain, providers, health, selected, onSelect, onOpen, onCopy, onDelete, onToggleSale, onToggleMaintenance, onToggleHidden }: ChainRowProps) {
-  const hasIssue = health?.status === "degraded" || health?.status === "unhealthy";
+const cell = "border-b border-line px-2.5 py-3 align-middle";
+// While the table scrolls sideways, Edit and the menu stay pinned to the right.
+const pinnedActions = "sticky right-0 shadow-[inset_1px_0_0_var(--color-line)] @min-[1110px]:static @min-[1110px]:shadow-none";
+
+function ChainRow({ chain, providers, health, vendor, selected, onSelect, onOpen, onCopy, onDelete, onToggleSale, onToggleMaintenance, onToggleHidden }: ChainRowProps) {
   const StrategyIcon = strategyIcon(chain.strategy);
   const stop = (event: MouseEvent) => event.stopPropagation();
+  const price = chainPriceState(chain);
   return (
-    <tr className={cn("cursor-pointer transition-colors hover:bg-hover", selected && "bg-subtle")} onClick={onOpen}>
-      <td className="w-10 py-2.5 pl-3 pr-0" onClick={stop}>
+    <tr className={cn("group cursor-pointer transition-colors", selected ? "bg-tone-soft" : "hover:bg-hover")} onClick={onOpen}>
+      <td className={cn(cell, "w-10 pl-3 pr-0")} onClick={stop}>
         <SelectBox checked={selected} onChange={onSelect} label={`Select ${chain.name}`} />
       </td>
-      <td className="max-w-[260px] px-4 py-2.5">
+      <td className={cn(cell, "w-[200px] max-w-[200px] pl-3")}>
         <Link
-          to={dashboard(`/chains/${chain.id}/edit`)}
+          to={editPath(chain)}
+          target="_blank"
+          rel="noopener"
           onClick={stop}
-          className="block truncate rounded-sm leading-6 font-medium text-fg hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
-          title={chain.name}
+          className="block truncate rounded-sm text-[13.5px] leading-6 font-medium text-fg hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+          title={`${chain.name} (opens in a new tab)`}
         >
-          {chain.name}
+          {chain.name}<span className="sr-only"> (opens in a new tab)</span>
         </Link>
-        <button
-          type="button"
-          onClick={(event) => { stop(event); onCopy(); }}
-          className="group mt-0.5 inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-md font-mono text-[12px] text-fg-muted transition-colors hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
-          title="Copy model target"
-          aria-label={`Copy model target chain:${chain.name}`}
-        >
-          <span className="truncate">chain:{chain.name}</span>
-          <Copy className="h-3.5 w-3.5 shrink-0 text-fg-faint transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-visible:opacity-100" strokeWidth={1.75} aria-hidden="true" />
-        </button>
-        <div><VisibilityBadge chain={chain} /></div>
+        <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5">
+          {vendor && <span className="truncate text-[12px] text-fg-muted">{vendor}</span>}
+          <VisibilityBadge chain={chain} />
+        </span>
       </td>
-      <td className="px-4 py-2.5">
-        <Badge tone="secondary">
-          <StrategyIcon className="h-3 w-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+      <td className={cell}>
+        <span className="mb-1 flex items-center gap-1.5 whitespace-nowrap text-[12.5px] text-fg">
+          <StrategyIcon className="h-3.5 w-3.5 shrink-0 text-fg-faint" strokeWidth={1.75} aria-hidden="true" />
           {strategyLabel(chain.strategy)}
-        </Badge>
-        <span className="mt-1 block text-[12px] tabular-nums text-fg-muted">{chain.steps.length} step{chain.steps.length === 1 ? "" : "s"}</span>
+          <span className="text-fg-muted">· {chain.steps.length} step{chain.steps.length === 1 ? "" : "s"}</span>
+        </span>
+        <ChainRoutePreview chain={chain} providers={providers} compact />
       </td>
-      <td className="px-4 py-2.5"><ChainRoutePreview chain={chain} providers={providers} compact /></td>
-      <td className="px-4 py-2.5"><ChainPricing chain={chain} /></td>
-      <td className="max-w-[220px] px-4 py-2.5">
-        <HealthBadge health={health} />
-        {hasIssue && health?.main_issue && <p className="mt-0.5 truncate text-[12px] text-fg-muted" title={health.main_issue}>{health.main_issue}</p>}
-      </td>
-      <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-fg">{health ? health.requests.toLocaleString() : <><span className="text-fg-muted" aria-hidden="true">—</span><span className="sr-only">No data</span></>}</td>
-      <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-fg">{health ? `${health.fallback_rate.toFixed(1)}%` : <><span className="text-fg-muted" aria-hidden="true">—</span><span className="sr-only">No data</span></>}</td>
-      <td className="px-2 py-2.5" onClick={stop}>
-        <ChainActionsMenu chain={chain} onOpen={onOpen} onCopy={onCopy} onDelete={onDelete} onToggleSale={onToggleSale} onToggleMaintenance={onToggleMaintenance} onToggleHidden={onToggleHidden} />
+      {price === "rates" ? (
+        RATE_COLUMNS.map((column) => (
+          <td key={column.label} className={cn(cell, "whitespace-nowrap text-right font-mono text-[12.5px] tabular-nums text-fg")}>{fmtRate(column.value(chain))}</td>
+        ))
+      ) : (
+        <td colSpan={4} className={cell}>
+          {price === "sold_out" ? <SoldOut chain={chain} /> : <NoValue>No price set</NoValue>}
+        </td>
+      )}
+      <td className={cn(cell, "w-[150px] max-w-[150px]")}><HealthStatus health={health} /></td>
+      <td className={cn(cell, "whitespace-nowrap text-right tabular-nums text-fg")}>{health ? health.requests.toLocaleString() : <NoValue>No data</NoValue>}</td>
+      <td className={cn(cell, "whitespace-nowrap text-right tabular-nums text-fg")}>{health ? `${health.fallback_rate.toFixed(1)}%` : <NoValue>No data</NoValue>}</td>
+      <td className={cn(cell, pinnedActions, "pl-0 pr-2", selected ? "bg-tone-soft" : "bg-surface group-hover:bg-hover")} onClick={stop}>
+        <RowActions chain={chain} onOpen={onOpen} onCopy={onCopy} onDelete={onDelete} onToggleSale={onToggleSale} onToggleMaintenance={onToggleMaintenance} onToggleHidden={onToggleHidden} />
       </td>
     </tr>
   );
@@ -519,6 +726,8 @@ export function ChainsPage() {
     }
     return [...options.values()].sort((a, b) => Number(a.id === "other") - Number(b.id === "other") || a.name.localeCompare(b.name));
   }, [vendorByID]);
+
+  const vendorTabOptions = useMemo(() => [{ id: "all", name: "All", count: allChains.length }, ...providerOptions], [allChains.length, providerOptions]);
 
   // Selection follows the filters: a chain filtered out of view is dropped
   // from the selection, so a bulk action never touches rows you can't see.
@@ -652,6 +861,21 @@ export function ChainsPage() {
     setProviderFilter("all");
   };
 
+  const bulkOptions = BULK_ORDER
+    .map((action) => ({ action, spec: BULK_ACTIONS[action], count: selectedChains.filter(BULK_ACTIONS[action].needs).length }))
+    .filter((option) => option.count > 0);
+  const rowHandlers = (chain: Chain) => ({
+    onSelect: () => toggleSelected(chain.id),
+    onOpen: () => openEditor(chain),
+    onCopy: () => copyTarget(chain),
+    onDelete: () => deleteChain(chain),
+    onToggleSale: () => toggleSale(chain),
+    onToggleMaintenance: () => toggleMaintenance(chain),
+    onToggleHidden: () => toggleHidden(chain),
+  });
+  const fieldLabel = "mb-1.5 block text-[12.5px] font-medium text-fg";
+  const headCell = "border-b border-line bg-subtle px-2.5 font-medium";
+
   return (
     <>
       <PageHeader
@@ -679,54 +903,63 @@ export function ChainsPage() {
         />
       ) : (
         <div className="space-y-4">
-          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-            <div className="relative w-full sm:w-64">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-faint" strokeWidth={1.75} aria-hidden="true" />
-              <input
-                type="search"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search chains or models"
-                aria-label="Search chains, models or providers"
-                className="h-9 w-full rounded-lg border border-input bg-surface pl-9 pr-9 text-[13px] text-fg placeholder:text-fg-faint hover:border-fg-faint focus:border-accent-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery("")}
-                  className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-fg-muted hover:bg-hover hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
-                  aria-label="Clear search"
+          <section aria-label="Filter chains" className="rounded-2xl border border-line bg-surface p-4 shadow-[var(--shadow-card)]">
+            <div className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+              <div className="min-w-0">
+                <label htmlFor="chains-search" className={fieldLabel}>Find a chain</label>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-faint" strokeWidth={1.75} aria-hidden="true" />
+                  <input
+                    id="chains-search"
+                    type="search"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder="Chain, model or provider"
+                    className="h-11 w-full rounded-lg border border-input bg-surface pl-9 pr-10 text-[13px] text-fg placeholder:text-fg-faint hover:border-fg-faint focus:border-accent-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 sm:h-9"
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => setQuery("")}
+                      className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-fg-muted hover:bg-hover hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 sm:right-1.5 sm:h-6 sm:w-6"
+                      aria-label="Clear search"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <label className="min-w-0">
+                <span className={fieldLabel}>Routing strategy</span>
+                <Select
+                  value={strategy}
+                  onChange={(event) => setStrategy(event.target.value as StrategyFilter)}
+                  className="h-11 min-h-11 py-0 pl-2.5 pr-7 text-[13px] sm:h-9 sm:min-h-9"
                 >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
+                  {STRATEGY_FILTERS.map((f) => (
+                    <option key={f.value} value={f.value}>{f.value === "all" ? "All strategies" : f.label} ({strategyCounts[f.value]})</option>
+                  ))}
+                </Select>
+              </label>
+            </div>
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3">
+              <span id="chains-health-label" className="shrink-0 text-[12.5px] font-medium text-fg">
+                Health (24h)<span className="sr-only">, counts cover every chain</span>
+              </span>
+              <FilterGroup
+                labelledBy="chains-health-label"
+                value={healthFilter}
+                onChange={setHealthFilter}
+                options={HEALTH_FILTERS.map((f) => ({ ...f, count: healthCounts[f.value], dot: f.value === "all" ? undefined : statusDot(f.value) }))}
+              />
+              {filtersActive && (
+                <Button variant="ghost" type="button" onClick={clearFilters} className="self-start sm:ml-auto sm:self-auto">
+                  <X aria-hidden="true" />
+                  Clear filters
+                </Button>
               )}
             </div>
-            <label className="flex items-center gap-2 sm:w-auto">
-              <span className="shrink-0 text-[12px] font-medium text-fg-muted">Provider</span>
-              <Select
-                value={providerFilter}
-                onChange={(event) => setProviderFilter(event.target.value)}
-                className="h-9 min-h-9 py-0 pl-2.5 pr-7 text-[12.5px] sm:w-56"
-              >
-                <option value="all">All providers</option>
-                {providerOptions.map((option) => (
-                  <option key={option.id} value={option.id}>{option.name} ({option.count})</option>
-                ))}
-              </Select>
-            </label>
-            <FilterGroup
-              label="Filter by strategy"
-              value={strategy}
-              onChange={setStrategy}
-              options={STRATEGY_FILTERS.map((f) => ({ ...f, count: strategyCounts[f.value] }))}
-            />
-            <FilterGroup
-              label="Filter by health, last 24 hours"
-              value={healthFilter}
-              onChange={setHealthFilter}
-              options={HEALTH_FILTERS.map((f) => ({ ...f, count: f.value === "all" ? undefined : healthCounts[f.value], dot: f.value === "all" ? undefined : statusDot(f.value) }))}
-            />
-          </div>
+          </section>
 
           {healthQuery.isError && (
             <div role="status" className="flex items-start gap-2.5 rounded-lg border border-warn/30 bg-warn/5 px-3 py-2 text-[12.5px] leading-5 text-fg">
@@ -735,66 +968,71 @@ export function ChainsPage() {
             </div>
           )}
 
-          <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-[var(--shadow-card)]">
-            <div className="border-b border-line px-4 py-3">
-              <SectionTitle
-                icon={ICONS.chains}
-                title={(
-                  <>
-                    All chains
-                    <span className="ml-2 text-[12px] font-normal tabular-nums text-fg-muted">
-                      {filtersActive ? `${chains.length} of ${allChains.length}` : allChains.length}
-                    </span>
-                  </>
-                )}
-                action={filtersActive ? (
-                  <button type="button" onClick={clearFilters} className="min-h-6 rounded-md text-[12.5px] font-medium text-link hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500">
-                    Clear filters
+          {/* The header sticks to the page scroller only when the table fits its
+              container; narrower, the table scrolls sideways in its own box. */}
+          <div className="@container">
+          <section aria-labelledby="chains-table-heading" className="overflow-hidden rounded-2xl border border-line bg-surface shadow-[var(--shadow-card)] @min-[1110px]:overflow-visible">
+            <VendorTabs
+              value={providerFilter}
+              onChange={setProviderFilter}
+              options={vendorTabOptions}
+            />
+            <div className="flex min-h-[52px] flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-2">
+              {selectedChains.length > 0 ? (
+                <div role="group" aria-label="Bulk actions" aria-busy={bulkRunning !== null} className="flex w-full flex-wrap items-center gap-2 text-[12.5px]">
+                  <span role="status" className="mr-1 font-medium tabular-nums text-fg">
+                    {selectedChains.length} selected{bulkRunning ? ", updating…" : ""}
+                  </span>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      disabled={bulkRunning !== null || bulkOptions.length === 0}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 text-[13px] font-medium text-fg transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-9"
+                    >
+                      Apply to selected
+                      <ChevronDown className="h-4 w-4 text-fg-muted" strokeWidth={1.75} aria-hidden="true" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      {bulkOptions.map(({ action, spec, count }) => {
+                        const Icon = spec.icon;
+                        return (
+                          <DropdownMenuItem key={action} onSelect={() => { void runBulk(action); }}>
+                            <Icon strokeWidth={1.75} aria-hidden="true" />
+                            {spec.label}
+                            {count !== selectedChains.length && <span className="ml-auto pl-3 tabular-nums text-fg-muted">{count}</span>}
+                          </DropdownMenuItem>
+                        );
+                      })}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <button
+                    type="button"
+                    onClick={() => setSelected(new Set())}
+                    disabled={bulkRunning !== null}
+                    className="inline-flex min-h-11 items-center rounded-lg px-2 text-fg-muted transition-colors hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-9"
+                  >
+                    Clear selection
                   </button>
-                ) : undefined}
-              />
+                </div>
+              ) : (
+                <>
+                  <h2 id="chains-table-heading" className="flex items-baseline gap-2 text-[14px] font-semibold text-fg">
+                    Chains
+                    <span className="text-[12.5px] font-normal tabular-nums text-fg-muted">
+                      {filtersActive ? `${chains.length} of ${allChains.length} shown` : `${allChains.length} total`}
+                    </span>
+                  </h2>
+                  <span className="ml-auto hidden text-[12px] text-fg-muted lg:block">Health, requests and fallback: last 24h</span>
+                </>
+              )}
+              {selectedChains.length > 0 && <h2 id="chains-table-heading" className="sr-only">Chains</h2>}
               <span className="sr-only" role="status">{filtersActive ? `${chains.length} of ${allChains.length} chains shown` : ""}</span>
             </div>
-            {selectedChains.length > 0 && (
-              <div role="group" aria-label="Bulk actions" aria-busy={bulkRunning !== null} className="flex flex-wrap items-center gap-2 border-b border-line bg-subtle px-4 py-2 text-[12.5px]">
-                <span role="status" className="w-full font-medium tabular-nums text-fg sm:mr-1 sm:w-auto">
-                  {selectedChains.length} selected{bulkRunning ? ", updating…" : ""}
-                </span>
-                {BULK_ORDER.map((action) => {
-                  const spec = BULK_ACTIONS[action];
-                  const count = selectedChains.filter(spec.needs).length;
-                  if (count === 0) return null;
-                  const Icon = spec.icon;
-                  return (
-                    <Button
-                      key={action}
-                      variant="secondary"
-                      className="h-8 min-h-8 text-[12.5px]"
-                      disabled={bulkRunning !== null}
-                      onClick={() => runBulk(action)}
-                    >
-                      <Icon strokeWidth={1.75} aria-hidden="true" />
-                      {spec.label}
-                      {count !== selectedChains.length && <span className="tabular-nums text-fg-muted">{count}</span>}
-                    </Button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => setSelected(new Set())}
-                  disabled={bulkRunning !== null}
-                  className="inline-flex h-8 items-center rounded-lg px-2 text-fg-muted transition-colors hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 disabled:opacity-50"
-                >
-                  Clear selection
-                </button>
-              </div>
-            )}
             {chains.length === 0 ? (
               <EmptyState icon={Search} title="No chains match" hint="Clear the search or a filter to see every chain." />
             ) : (
               <>
-                {/* Phones have no table header, so select-all lives here. */}
-                <div className="flex items-center border-b border-line px-4 py-1.5 md:hidden">
+                {/* Below lg there is no table header, so select-all lives here. */}
+                <div className="flex items-center border-b border-line px-4 py-1.5 lg:hidden">
                   <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-[12.5px] text-fg-muted">
                     <span className="inline-flex h-6 w-6 items-center justify-center">
                       <input
@@ -808,30 +1046,25 @@ export function ChainsPage() {
                     {filtersActive ? "Select all shown chains" : "Select all chains"}
                   </label>
                 </div>
-                <ul className="divide-y divide-line md:hidden" aria-label="Chains">
+                <ul className="divide-y divide-line lg:hidden" aria-label="Chains">
                   {chains.map((chain) => (
                     <ChainCard
                       key={chain.id}
                       chain={chain}
                       providers={providers}
                       health={healthByID.get(chain.id)}
+                      vendor={vendorByID.get(chain.id)?.label}
                       selected={selected.has(chain.id)}
-                      onSelect={() => toggleSelected(chain.id)}
-                      onOpen={() => navigate(dashboard(`/chains/${chain.id}/edit`))}
-                      onCopy={() => copyTarget(chain)}
-                      onDelete={() => deleteChain(chain)}
-                      onToggleSale={() => toggleSale(chain)}
-                      onToggleMaintenance={() => toggleMaintenance(chain)}
-                      onToggleHidden={() => toggleHidden(chain)}
+                      {...rowHandlers(chain)}
                     />
                   ))}
                 </ul>
-                <div className="hidden overflow-x-auto md:block">
-                  <table className="w-full min-w-[1020px] text-[13px]">
-                    <caption className="sr-only">Chains, with health for the last 24 hours</caption>
-                    <thead>
-                      <tr className="border-b border-line bg-subtle text-left text-[12px] text-fg-muted">
-                        <th scope="col" className="w-10 py-1 pl-3 pr-0">
+                <div className="hidden overflow-x-auto lg:block @min-[1110px]:overflow-visible">
+                  <table className="w-full min-w-[1110px] border-separate border-spacing-0 text-[13px]">
+                    <caption className="sr-only">Chains, with prices in USD per 1M tokens and health for the last 24 hours</caption>
+                    <thead className="text-left text-[12px] text-fg-muted @min-[1110px]:sticky @min-[1110px]:top-0 @min-[1110px]:z-10">
+                      <tr>
+                        <th scope="col" rowSpan={2} className={cn(headCell, "w-10 py-1 pl-3 pr-0")}>
                           <SelectBox
                             checked={allSelected}
                             indeterminate={someSelected}
@@ -839,31 +1072,32 @@ export function ChainsPage() {
                             label={filtersActive ? "Select all shown chains" : "Select all chains"}
                           />
                         </th>
-                        <th scope="col" className="px-4 py-2 font-medium">Chain</th>
-                        <th scope="col" className="px-4 py-2 font-medium">Strategy</th>
-                        <th scope="col" className="px-4 py-2 font-medium">Route</th>
-                        <th scope="col" className="px-4 py-2 font-medium">Pricing $/M</th>
-                        <th scope="col" className="px-4 py-2 font-medium">Health (24h)</th>
-                        <th scope="col" className="px-4 py-2 text-right font-medium">Requests</th>
-                        <th scope="col" className="px-4 py-2 text-right font-medium">Fallback rate</th>
-                        <th scope="col" className="w-10 px-2 py-2"><span className="sr-only">Actions</span></th>
+                        <th scope="col" rowSpan={2} className={cn(headCell, "py-2 pl-3")}>Chain</th>
+                        <th scope="col" rowSpan={2} className={cn(headCell, "py-2")}>Routing</th>
+                        <th scope="colgroup" colSpan={4} className="bg-subtle px-2.5 pb-0.5 pt-2 text-center font-medium">
+                          <span className="block border-b border-line pb-1">Pricing · USD / 1M tokens</span>
+                        </th>
+                        <th scope="col" rowSpan={2} className={cn(headCell, "py-2")}>Health (24h)</th>
+                        <th scope="col" rowSpan={2} className={cn(headCell, "py-2 text-right")}>Requests</th>
+                        <th scope="col" rowSpan={2} className={cn(headCell, "py-2 text-right")}>Fallback rate</th>
+                        <th scope="col" rowSpan={2} className={cn(headCell, pinnedActions, "w-[76px] py-2")}><span className="sr-only">Actions</span></th>
+                      </tr>
+                      <tr>
+                        {RATE_COLUMNS.map((column) => (
+                          <th key={column.label} scope="col" className={cn(headCell, "whitespace-nowrap pb-2 pt-1 text-right")}>{column.label}</th>
+                        ))}
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-line">
+                    <tbody>
                       {chains.map((chain) => (
                         <ChainRow
                           key={chain.id}
                           chain={chain}
                           providers={providers}
                           health={healthByID.get(chain.id)}
+                          vendor={vendorByID.get(chain.id)?.label}
                           selected={selected.has(chain.id)}
-                          onSelect={() => toggleSelected(chain.id)}
-                          onOpen={() => navigate(dashboard(`/chains/${chain.id}/edit`))}
-                          onCopy={() => copyTarget(chain)}
-                          onDelete={() => deleteChain(chain)}
-                          onToggleSale={() => toggleSale(chain)}
-                          onToggleMaintenance={() => toggleMaintenance(chain)}
-                          onToggleHidden={() => toggleHidden(chain)}
+                          {...rowHandlers(chain)}
                         />
                       ))}
                     </tbody>
@@ -871,6 +1105,7 @@ export function ChainsPage() {
                 </div>
               </>
             )}
+          </section>
           </div>
         </div>
       )}

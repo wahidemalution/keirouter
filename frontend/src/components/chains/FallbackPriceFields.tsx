@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { Field, Input } from "../ui";
 import { FieldMessage } from "./FieldMessage";
+import { RateGroup } from "./RateGroup";
 import { CACHE_WRITE_FACTOR, type FallbackPriceDraft, type FallbackPricePreview } from "./chainUtils";
 
 const usd = (v: number) => `$${Number(v.toFixed(6)).toString()}`;
@@ -31,23 +32,23 @@ export function FallbackPriceFields({
 
   return (
     <div className="space-y-2">
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <Field label="Input per 1M (USD)" optional>
+      <RateGroup legend="Price per 1M (USD)">
+        <Field label="Input" optional>
           <Input inputMode="decimal" value={draft.inputPerM} onChange={(event) => onChange({ inputPerM: event.target.value })} placeholder="empty: models.dev" aria-invalid={invalid || undefined} aria-describedby={previewId} />
         </Field>
-        <Field label="Output per 1M (USD)" optional>
+        <Field label="Output" optional>
           <Input inputMode="decimal" value={draft.outputPerM} onChange={(event) => onChange({ outputPerM: event.target.value })} placeholder="empty: models.dev" aria-invalid={invalid || undefined} aria-describedby={previewId} />
         </Field>
-        <Field label="Cache read per 1M (USD)" optional>
+        <Field label="Cache read" optional>
           <Input inputMode="decimal" value={draft.cacheReadPerM} onChange={(event) => onChange({ cacheReadPerM: event.target.value })} placeholder="empty: input price" aria-describedby={previewId} />
         </Field>
-        <Field label="Cache write per 1M (USD)" optional>
+        <Field label="Cache write" optional>
           <Input inputMode="decimal" value={draft.cacheWritePerM} onChange={(event) => onChange({ cacheWritePerM: event.target.value })} placeholder={scaledHint(draft.inputPerM, CACHE_WRITE_FACTOR, "auto")} aria-describedby={previewId} />
         </Field>
-        <Field label="Markup %" optional>
-          <Input inputMode="decimal" value={draft.markup} onChange={(event) => onChange({ markup: event.target.value })} placeholder="0 (no markup)" aria-describedby={previewId} />
-        </Field>
-      </div>
+      </RateGroup>
+      <Field label="Markup %" optional>
+        <Input inputMode="decimal" value={draft.markup} onChange={(event) => onChange({ markup: event.target.value })} placeholder="0 (no markup)" aria-describedby={previewId} />
+      </Field>
       <div id={previewId} aria-live="polite" className="rounded-lg border border-line bg-surface px-3 py-2">
         {!preview.ok ? (
           <FieldMessage>{preview.error}</FieldMessage>

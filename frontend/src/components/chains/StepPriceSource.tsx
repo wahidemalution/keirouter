@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import { Field, Input, Select } from "../ui";
 import { DiscountPriceFields } from "./DiscountPriceFields";
 import { FieldMessage } from "./FieldMessage";
+import { RateGroup, SyntaxHelp } from "./RateGroup";
 import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, checkImageCost, formatImagePrice, imageFamily, imageSellPrice, imageStepProblem, showsImagePrice, type DraftChainStep, type StepPriceSource as Source, staticStepPreview, cnyDraftToUSD } from "./chainUtils";
 
 const focusRing = "peer-focus-visible:ring-2 peer-focus-visible:ring-accent-500";
@@ -78,7 +79,7 @@ export function StepPriceSource({
   const sell = imageOn ? imageSellPrice(image.cost ?? 0, stepMarkup ?? null, inheritedMarkup ?? 0) : 0;
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       <fieldset>
         <legend className="mb-1.5 text-[12.5px] font-medium text-fg">Step {stepNumber} price source</legend>
         <div className="inline-flex flex-wrap rounded-xl border border-line bg-subtle p-0.5">
@@ -111,7 +112,7 @@ export function StepPriceSource({
 
       {step.priceSource === "market" ? (
         <div>
-          <Field label="Market slug" hint={<>Market slug for this step (optional): an inferhub slug, surplus:, surplus-trusted:, surplus-untrusted: or <span className="font-mono text-fg">surplus-any:&lt;model&gt;</span> for every seller, trusted or not. Per provider: <span className="font-mono text-fg">surplus-trusted@&lt;provider&gt;:&lt;model&gt;</span>, for example <span className="font-mono text-fg">surplus-trusted@openrouter:deepseek-v4.1-flash</span>. For a provider's untrusted offers too, use <span className="font-mono text-fg">surplus-any@&lt;provider&gt;:&lt;model&gt;</span>.</>}>
+          <Field label="Market slug" optional>
             <Input value={step.marketSlug} onChange={(event) => onChange({ marketSlug: event.target.value })} placeholder="e.g. cbcn/deepseek-v4.1-flash" className="font-mono" />
           </Field>
           {suggestedSlug && step.marketSlug.trim() !== suggestedSlug && !isAnyFormOf(step.marketSlug, suggestedSlug) && (
@@ -123,24 +124,29 @@ export function StepPriceSource({
               Use <span className="truncate font-mono">{suggestedSlug}</span>
             </button>
           )}
+          <SyntaxHelp summary="Market slug syntax">
+            An inferhub slug, surplus:, surplus-trusted:, surplus-untrusted: or <span className="font-mono text-fg">surplus-any:&lt;model&gt;</span> for every seller, trusted or not. Per provider: <span className="font-mono text-fg">surplus-trusted@&lt;provider&gt;:&lt;model&gt;</span>, for example <span className="font-mono text-fg">surplus-trusted@openrouter:deepseek-v4.1-flash</span>. For a provider's untrusted offers too, use <span className="font-mono text-fg">surplus-any@&lt;provider&gt;:&lt;model&gt;</span>.
+          </SyntaxHelp>
         </div>
       ) : step.priceSource === "discount" ? (
         <DiscountPriceFields step={step} onChange={onChange} />
       ) : (
         <div className="space-y-2">
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <Field label={`Input per 1M (${cur})`}>
+          <RateGroup legend={`Price per 1M (${cur})`}>
+            <Field label="Input">
               <Input inputMode="decimal" value={step.staticInputPerM} onChange={(event) => onChange({ staticInputPerM: event.target.value })} placeholder="0.5" aria-invalid={invalid || undefined} aria-describedby={previewId} />
             </Field>
-            <Field label={`Output per 1M (${cur})`}>
+            <Field label="Output">
               <Input inputMode="decimal" value={step.staticOutputPerM} onChange={(event) => onChange({ staticOutputPerM: event.target.value })} placeholder="2" aria-invalid={invalid || undefined} aria-describedby={previewId} />
             </Field>
-            <Field label={`Cache read per 1M (${cur})`} optional>
+            <Field label="Cache read" optional>
               <Input inputMode="decimal" value={step.staticCacheReadPerM} onChange={(event) => onChange({ staticCacheReadPerM: event.target.value })} placeholder={autoHint(step.staticInputPerM, CACHE_READ_FACTOR)} aria-describedby={previewId} />
             </Field>
-            <Field label={`Cache write per 1M (${cur})`} optional>
+            <Field label="Cache write" optional>
               <Input inputMode="decimal" value={step.staticCacheWritePerM} onChange={(event) => onChange({ staticCacheWritePerM: event.target.value })} placeholder={autoHint(step.staticInputPerM, CACHE_WRITE_FACTOR)} aria-describedby={previewId} />
             </Field>
+          </RateGroup>
+          <div>
             <Field label="Markup %" optional>
               <Input
                 inputMode="decimal"
@@ -216,6 +222,8 @@ export function StepPriceSource({
         </FieldMessage>
       )}
 
+      <section aria-labelledby={`${uid}-provider-settings`} className="space-y-2 border-t border-line pt-3">
+      <h3 id={`${uid}-provider-settings`} className="text-[12.5px] font-medium text-fg">Provider settings</h3>
       {(accounts.length > 1 || step.accountId !== "") && (
         <Field
           label="API key"
@@ -246,6 +254,7 @@ export function StepPriceSource({
           placeholder="e.g. Fast Lane"
         />
       </Field>
+      </section>
     </div>
   );
 }
