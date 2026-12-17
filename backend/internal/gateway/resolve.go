@@ -28,10 +28,16 @@ type resolveResult struct {
 	PlanOpts dispatch.PlanOptions
 	// MaxDiscountPct is the highest minimum discount the chain can guarantee
 	// (see chainMaxGuaranteedDiscount): 100 with a surplus-trusted step, else
-	// the best static discount. It comes from the chain definition, not the
+	// the best static discount. Server.resolveTargets raises it to the best
+	// markup-step estimate (chainMaxDiscount). It comes from the chain definition, not the
 	// live market, so a trusted chain whose quote is momentarily missing still
 	// enforces the customer's minimum instead of routing without it.
 	MaxDiscountPct int
+	// chain and chainMarkup (its effective markup) are set when a chain
+	// resolved, so the Server can estimate the discount of static markup
+	// steps against the chain's official price.
+	chain       *store.Chain
+	chainMarkup float64
 }
 
 // ChainSource resolves a named chain for a tenant.
@@ -83,6 +89,12 @@ func (s *Server) resolveTargets(ctx context.Context, tenantID, model string) (re
 	}
 	if res, err = s.priceResolvedFallback(res, model); err != nil {
 		return res, err
+	}
+	if res.chain != nil {
+		if official, ok := s.chainOfficialPrice(*res.chain); ok {
+			res.Targets, _ = stampMarkupDiscounts(res.Targets, official)
+		}
+		res.MaxDiscountPct = s.chainMaxDiscount(*res.chain, res.chainMarkup)
 	}
 	// The customer's minimum discount (per model, else the key default)
 	// narrows the route to steps that can guarantee it. Models that cannot
@@ -239,7 +251,8 @@ func chainResultWith(ctx context.Context, chains ChainSource, latency LatencyRea
 				targets = append(targets, chainFallbackTarget(c, fallbackExempt))
 				opts.PinnedTail = 1
 			}
-			return resolveResult{Targets: targets, PlanOpts: opts, MaxDiscountPct: chainMaxGuaranteedDiscount(c)}, nil
+			return resolveResult{Targets: targets, PlanOpts: opts, MaxDiscountPct: chainMaxGuaranteedDiscount(c),
+				chain: &c, chainMarkup: markupPercent}, nil
 		}
 	}
 	return resolveResult{}, errBadModel("no chain named " + name)

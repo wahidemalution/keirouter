@@ -77,3 +77,14 @@ func TestSettleBreakdownSumsToTotal(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, s.CostNanos, s.OutputCostNanos)
 }
+
+// A step with an explicit markup of 0 bills its provisional cost at exactly
+// the provisional upstream cost. When the logged cost lands above that, the
+// customer pays the real cost, never less.
+func TestSettleZeroMarkupNeverBelowCost(t *testing.T) {
+	s, ok := Settle(provisional(20000, 20000), 17, 0)
+	require.True(t, ok)
+	require.Equal(t, int64(34000), s.UpstreamCostNanos)
+	require.Equal(t, s.UpstreamCostNanos, s.CostNanos)
+	require.Equal(t, "over_ceiling", s.Status)
+}

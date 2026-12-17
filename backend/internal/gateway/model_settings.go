@@ -112,7 +112,7 @@ func (s *Server) buildModelSettings(ctx context.Context, key store.APIKey, chain
 }
 
 func (s *Server) modelSettingsRow(key store.APIKey, c store.Chain, markup float64, names map[string]string, latency map[string]map[string]*float64) modelSettingsRow {
-	maxDiscount := chainMaxGuaranteedDiscount(c)
+	maxDiscount := s.chainMaxDiscount(c, markup)
 	row := modelSettingsRow{
 		Model:     c.Name,
 		Supported: maxDiscount > 0,
