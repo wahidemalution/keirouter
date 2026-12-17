@@ -12,6 +12,7 @@ import {
   type RowSettingsSource,
   MODEL_SETTINGS_POLL_MS,
 } from "../../components/modelSettings/ProviderControls";
+import { minDiscountBaseline, minDiscountDirty } from "../../lib/modelDiscount";
 import { modelGroup } from "../../lib/modelGroup";
 import { portal } from "../../lib/portalRoutes";
 import {
@@ -139,7 +140,7 @@ function DiscountEditor({
   const queryClient = useQueryClient();
   const inputId = useId();
   const helpId = `${inputId}-help`;
-  const [value, setValue] = useState(String(row.override_pct ?? row.effective_pct));
+  const [value, setValue] = useState(String(minDiscountBaseline(row)));
   const done = () => queryClient.invalidateQueries({ queryKey: QUERY_KEY });
   const save = useMutation({ mutationFn: (pct: number) => setPortalModelDiscount(row.model, pct), onSuccess: done });
   const reset = useMutation({
@@ -162,7 +163,7 @@ function DiscountEditor({
 
   const parsed = parsePct(value, max);
   const own = row.override_pct !== null;
-  const dirty = parsed !== null && (own ? parsed !== row.override_pct : parsed !== defaultPct);
+  const dirty = minDiscountDirty(row, parsed);
   const error = save.error ?? reset.error;
 
   return (
@@ -233,7 +234,7 @@ interface RowProps {
 }
 
 function discountKey(row: PortalModelSettingsRow, defaultPct: number) {
-  return `${row.model}-${row.override_pct ?? "d"}-${defaultPct}`;
+  return `${row.model}-${row.override_pct ?? "d"}-${row.effective_pct}-${defaultPct}`;
 }
 
 function ModelTableRow({ row, defaultPct, max, open, onToggle }: RowProps) {

@@ -15,3 +15,23 @@ export function modelDiscount(model: Priced): number {
 export function bestDiscount(models: (Priced & Pick<PublicModel, "sold_out">)[]): number {
   return Math.max(0, ...models.filter((m) => !m.sold_out).map(modelDiscount));
 }
+
+type MinDiscountRow = { override_pct: number | null; effective_pct: number };
+
+/**
+ * The value a model's minimum discount editor starts from: the model's own
+ * setting, else what it runs at now. That is the key default, or 0 for a
+ * model whose estimate is below the default and so is exempt from it.
+ */
+export function minDiscountBaseline(row: MinDiscountRow): number {
+  return row.override_pct ?? row.effective_pct;
+}
+
+/**
+ * True when the editor holds a valid value (parsed not null) that differs
+ * from its starting point, so saving would change something. Comparing with
+ * the key default instead would arm save on an exempt row and pin a 0.
+ */
+export function minDiscountDirty(row: MinDiscountRow, parsed: number | null): boolean {
+  return parsed !== null && parsed !== minDiscountBaseline(row);
+}

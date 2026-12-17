@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bestDiscount, modelDiscount } from "./modelDiscount.ts";
+import { bestDiscount, minDiscountBaseline, minDiscountDirty, modelDiscount } from "./modelDiscount.ts";
 
 test("a market price shows its best case, a fixed price its exact discount", () => {
   assert.equal(modelDiscount({ price_basis: "live", discount_up_to_pct: 90, discount_pct: 40 }), 90);
@@ -20,4 +20,21 @@ test("the best discount skips sold-out models", () => {
     80,
   );
   assert.equal(bestDiscount([]), 0);
+});
+
+test("a model's minimum discount editor starts from its own setting, else what it runs at", () => {
+  assert.equal(minDiscountBaseline({ override_pct: 40, effective_pct: 40 }), 40);
+  assert.equal(minDiscountBaseline({ override_pct: null, effective_pct: 30 }), 30);
+  // An estimate-only model exempt from the key default runs at 0.
+  assert.equal(minDiscountBaseline({ override_pct: null, effective_pct: 0 }), 0);
+});
+
+test("the minimum discount editor is dirty only when the value moves off its starting point", () => {
+  const exempt = { override_pct: null, effective_pct: 0 };
+  assert.equal(minDiscountDirty(exempt, 0), false, "an exempt row loads clean even when the key default is 30");
+  assert.equal(minDiscountDirty(exempt, 30), true);
+  assert.equal(minDiscountDirty(exempt, null), false, "an invalid value never arms save");
+  assert.equal(minDiscountDirty({ override_pct: 40, effective_pct: 40 }, 40), false);
+  assert.equal(minDiscountDirty({ override_pct: 40, effective_pct: 40 }, 30), true);
+  assert.equal(minDiscountDirty({ override_pct: null, effective_pct: 30 }, 30), false);
 });
