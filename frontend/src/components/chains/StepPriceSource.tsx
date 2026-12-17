@@ -63,8 +63,8 @@ function EstimateFill({ model, cnyRate, onFill }: {
     setFilled("");
   }, [model]);
   const fetchPrice = useMutation({
-    mutationFn: (m: string) => api.modelReference(m),
-    onSuccess: (ref, m) => {
+    mutationFn: ({ model: m }: { model: string; pct: number }) => api.modelReference(m),
+    onSuccess: (ref, { model: m, pct }) => {
       if (m !== latest.current) return;
       onFill(estimateFromOfficial(ref, pct * (cny && cnyRate ? cnyRate : 1)));
       const from = ref.provider ? `${m} (${ref.provider} listing)` : m;
@@ -73,21 +73,21 @@ function EstimateFill({ model, cnyRate, onFill }: {
   });
   // A result or error belongs to the model it was fetched for; once the step's
   // model changes it no longer describes the rates.
-  const current = fetchPrice.variables === model;
+  const current = fetchPrice.variables?.model === model;
   const blocked = !model ? "Pick a model first." : cny && !cnyRate ? "This provider has no CNY rate yet, so the USD price cannot be converted." : !pctOk && percent.trim() !== "" ? "Enter a percent above 0, up to 100." : "";
 
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-end gap-2">
         <div className="w-full sm:w-56">
-          <Field label="% of official" hint="20 sets every rate to 20% of the official price.">
+          <Field label="% of official" hint="20 sets every rate to 20% of the official price. Keep it at or above the real cost.">
             <Input inputMode="decimal" value={percent} onChange={(event) => { setPercent(event.target.value); setFilled(""); }} placeholder="20" aria-invalid={(percent.trim() !== "" && !pctOk) || undefined} aria-describedby={statusId} />
           </Field>
         </div>
         <Button
           type="button"
           variant="secondary"
-          onClick={() => fetchPrice.mutate(model)}
+          onClick={() => fetchPrice.mutate({ model, pct })}
           disabled={!pctOk || blocked !== "" || fetchPrice.isPending}
           aria-busy={fetchPrice.isPending || undefined}
           aria-describedby={statusId}
@@ -261,7 +261,7 @@ export function StepPriceSource({
                   Cache read <span className="tabular-nums">{usd(preview.cacheReadPerM)}</span> · cache write <span className="tabular-nums">{usd(preview.cacheWritePerM)}</span> per 1M.{costLookup ? "" : " Billed only when a request reaches this step."}
                 </p>
                 {costLookup && (
-                  <p className="text-[12px] leading-5 text-fg-muted">Billed at the provider's logged cost × markup; this estimate only sets the hold and the shown price.</p>
+                  <p className="text-[12px] leading-5 text-fg-muted">Billed at the provider's logged cost × markup once its log entry is found. A request not found within an hour stays billed at this estimate × markup, so set the estimate at or above the expected real cost.</p>
                 )}
               </>
             )}
