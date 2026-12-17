@@ -332,6 +332,9 @@ func TestResolveRejectCopyNoProvider(t *testing.T) {
 	require.Contains(t, hint, "Routing tab")
 
 	require.ErrorAs(t, errDiscountFloor("m", 30), &bad)
-	title, _ = resolveRejectCopy("m", bad)
+	title, hint = resolveRejectCopy("m", bad)
 	require.Equal(t, `Rejected · model "m" cannot meet the key's discount floor`, title)
+	require.Contains(t, hint, "no step of this chain reaches it")
+	require.Contains(t, hint, "a static step whose estimated discount is at least the minimum")
+	require.NotContains(t, hint, "guarantee")
 }
