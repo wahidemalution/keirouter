@@ -306,6 +306,57 @@ export const discountStepPreview = (step: DraftChainStep): DiscountStepPreview =
   return { ok: true, discount, customer: scale(bill), cost: scale(cost), loss: cost > bill };
 };
 
+// priceText prints a computed per-1M price without float noise:
+// 0.28 × 0.01 -> "0.0028", not "0.0028000000000000004".
+const priceText = (v: number): string => String(Number(v.toPrecision(12)));
+
+// estimateFromOfficial sets a cost-lookup step's estimated rates to a percent
+// of the official price. A cache rate the official listing lacks stays empty,
+// so the gateway derives it from the input rate.
+export const estimateFromOfficial = (
+  official: { input_per_m: number; output_per_m: number; cache_read_per_m: number | null; cache_write_per_m: number | null },
+  percentOfOfficial: number,
+): Pick<DraftChainStep, "staticInputPerM" | "staticOutputPerM" | "staticCacheReadPerM" | "staticCacheWritePerM"> => {
+  const f = percentOfOfficial / 100;
+  const scaled = (v: number | null) => (v === null ? "" : priceText(v * f));
+  return {
+    staticInputPerM: scaled(official.input_per_m),
+    staticOutputPerM: scaled(official.output_per_m),
+    staticCacheReadPerM: scaled(official.cache_read_per_m),
+    staticCacheWritePerM: scaled(official.cache_write_per_m),
+  };
+};
+
+// reconcileDraftEstimate mirrors the gateway's ReconcileEstimate for a draft:
+// on a cost-lookup provider a discount step becomes a plain static estimate.
+// Rates scale by the cost multiplier when set, else by (100 − discount)/100;
+// an unreadable discount scales by 1. Empty cache rates stay empty. Discount,
+// multiplier and markup are cleared, as a stored discount step has no markup.
+// Any other draft is returned as is.
+export const reconcileDraftEstimate = (step: DraftChainStep): DraftChainStep => {
+  if (step.priceSource !== "discount") return step;
+  const discount = parseOptional(step.discountPercent);
+  const multiplier = parseOptional(step.costMultiplier);
+  let factor = 1;
+  if (multiplier !== undefined && Number.isFinite(multiplier) && multiplier > 0) factor = multiplier;
+  else if (discount !== undefined && Number.isFinite(discount) && discount >= 0 && discount < 100) factor = (100 - discount) / 100;
+  const scale = (raw: string) => {
+    const v = parseOptional(raw);
+    return v === undefined || !Number.isFinite(v) ? raw : priceText(v * factor);
+  };
+  return {
+    ...step,
+    priceSource: "static",
+    staticInputPerM: scale(step.staticInputPerM),
+    staticOutputPerM: scale(step.staticOutputPerM),
+    staticCacheReadPerM: scale(step.staticCacheReadPerM),
+    staticCacheWritePerM: scale(step.staticCacheWritePerM),
+    stepMarkup: "",
+    discountPercent: "",
+    costMultiplier: "",
+  };
+};
+
 // stepKey identifies a route step for duplicate checks. It mirrors the
 // dispatcher's attempt key (provider, model, market slug): two steps may share
 // a provider/model only when their market slugs differ (surplus-untrusted
@@ -319,8 +370,10 @@ export const stepKey = (step: Pick<DraftChainStep, "provider" | "model" | "marke
 
 // stepPayload builds the API step for the chosen price source only, so a
 // value left over from the other source is never sent (the API rejects a
-// step with both a slug and a static price).
-export const stepPayload = (step: DraftChainStep): ChainStepPayload => {
+// step with both a slug and a static price). On a cost-lookup provider the
+// API refuses discount fields, so a discount draft is sent as its estimate.
+export const stepPayload = (draft: DraftChainStep, costLookup = false): ChainStepPayload => {
+  const step = costLookup ? reconcileDraftEstimate(draft) : draft;
   const image = checkImageCost(step);
   const imageCost = image.ok ? (image.cost ?? 0) : 0;
   const base = {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoMarketSlug, imageSellPrice, formatImagePrice, checkImageCost, imageMarkupProblem, imageStepProblem, imageFamily, showsImagePrice, deriveCacheRates, resolveSurplusProvider, discountStepPreview, EMPTY_FALLBACK_PRICE, fallbackPriceDraft, fallbackPricePayload, fallbackPricePreview, makeDraftStep, staticStepPreview, stepKey, stepPayload, surplusProviderOf, toDraftSteps, cnyDraftToUSD } from "./chainUtils.ts";
+import { autoMarketSlug, imageSellPrice, formatImagePrice, checkImageCost, imageMarkupProblem, imageStepProblem, imageFamily, showsImagePrice, deriveCacheRates, resolveSurplusProvider, discountStepPreview, estimateFromOfficial, reconcileDraftEstimate, EMPTY_FALLBACK_PRICE, fallbackPriceDraft, fallbackPricePayload, fallbackPricePreview, makeDraftStep, staticStepPreview, stepKey, stepPayload, surplusProviderOf, toDraftSteps, cnyDraftToUSD } from "./chainUtils.ts";
 
 test("deriveCacheRates derives write 1.25x and read 0.1x from input", () => {
   assert.deepEqual(deriveCacheRates(2, { cacheWritePerM: 0, cacheReadPerM: 0 }), {
@@ -389,4 +389,59 @@ test("cnyDraftToUSD divides every entered CNY price by the rate", () => {
   assert.equal(usd.staticCacheWritePerM, "");
   assert.equal(usd.imageCost, "0.05");
   assert.equal(cnyDraftToUSD(staticDraft({ staticInputPerM: "abc" }), 6).staticInputPerM, "abc");
+});
+
+test("estimateFromOfficial scales the official price to a percent, leaving a missing cache rate empty", () => {
+  const out = estimateFromOfficial({ input_per_m: 10, output_per_m: 40, cache_read_per_m: 1, cache_write_per_m: null }, 20);
+  assert.deepEqual(out, { staticInputPerM: "2", staticOutputPerM: "8", staticCacheReadPerM: "0.2", staticCacheWritePerM: "" });
+});
+
+test("estimateFromOfficial prints no float noise", () => {
+  const out = estimateFromOfficial({ input_per_m: 0.28, output_per_m: 0.42, cache_read_per_m: 0.028, cache_write_per_m: 0.35 }, 20);
+  assert.deepEqual(out, { staticInputPerM: "0.056", staticOutputPerM: "0.084", staticCacheReadPerM: "0.0056", staticCacheWritePerM: "0.07" });
+});
+
+test("reconcileDraftEstimate turns a discount draft into a static estimate, multiplier first", () => {
+  const withMult = reconcileDraftEstimate(discountDraft({ costMultiplier: "0.01" }));
+  assert.equal(withMult.priceSource, "static");
+  assert.equal(withMult.staticInputPerM, "0.0028");
+  assert.equal(withMult.staticOutputPerM, "0.0042");
+  assert.equal(withMult.staticCacheReadPerM, "0.00028");
+  assert.equal(withMult.staticCacheWritePerM, "0.0035");
+  assert.equal(withMult.discountPercent, "");
+  assert.equal(withMult.costMultiplier, "");
+  const byDiscount = reconcileDraftEstimate(discountDraft({ staticCacheReadPerM: "", staticCacheWritePerM: "" }));
+  assert.equal(byDiscount.staticInputPerM, "0.028");
+  assert.equal(byDiscount.staticOutputPerM, "0.042");
+  assert.equal(byDiscount.staticCacheReadPerM, "");
+  assert.equal(byDiscount.staticCacheWritePerM, "");
+});
+
+test("reconcileDraftEstimate leaves a static or market draft as it is", () => {
+  const s = staticDraft({ stepMarkup: "10" });
+  assert.equal(reconcileDraftEstimate(s), s);
+  const m = makeDraftStep({ provider: "openai", model: "gpt-4o", market_slug: "x" });
+  assert.equal(reconcileDraftEstimate(m), m);
+});
+
+test("stepPayload on a cost-lookup provider never sends a discount or cost multiplier", () => {
+  const out = stepPayload(discountDraft({ costMultiplier: "0.01" }), true);
+  assert.equal("discount_percent" in out, false);
+  assert.equal("cost_multiplier" in out, false);
+  assert.deepEqual(out, {
+    provider: "openai", model: "deepseek-v4-flash", display_name: "", account_id: "", market_slug: "",
+    static_input_per_m: 0.0028, static_output_per_m: 0.0042,
+    static_cache_read_per_m: 0.00028, static_cache_write_per_m: 0.0035, markup_percent: null,
+  });
+  const loaded = makeDraftStep({ provider: "openai", model: "m", static_input_per_m: 1, static_output_per_m: 2, discount_percent: 0, cost_multiplier: null });
+  const sent = stepPayload(loaded, true);
+  assert.equal("discount_percent" in sent, false);
+  assert.equal("cost_multiplier" in sent, false);
+  assert.equal(sent.static_input_per_m, 1);
+});
+
+test("stepPayload on a cost-lookup provider keeps a static step's markup", () => {
+  const out = stepPayload(staticDraft({ stepMarkup: "10" }), true);
+  assert.equal(out.markup_percent, 10);
+  assert.equal("discount_percent" in out, false);
 });

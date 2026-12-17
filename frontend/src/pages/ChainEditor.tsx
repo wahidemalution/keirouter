@@ -17,7 +17,7 @@ import { StepPriceSource } from "../components/chains/StepPriceSource";
 import { SurplusStepsAdder, type NewStep } from "../components/chains/SurplusStepsAdder";
 import { loadSurplusLabels, useSurplusLabels } from "../components/chains/useSurplusLabels";
 import { ChainRoutePreview, StepNumber } from "../components/chains/ChainRoutePreview";
-import { type ChainStrategy, type DraftChainStep, type FallbackPriceDraft, autoMarketSlug, imageStepProblem, resolveSurplusProvider, surplusProviderOf, fallbackPriceDraft, fallbackPricePayload, fallbackPricePreview, CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, deriveCacheRates, isValidChainName, makeDraftStep, normalizeChainStrategy, discountStepPreview, staticStepPreview, stepKey, stepPayload, strategyDescription, strategyIcon, strategyLabel, toDraftSteps } from "../components/chains/chainUtils";
+import { type ChainStrategy, type DraftChainStep, type FallbackPriceDraft, autoMarketSlug, imageStepProblem, resolveSurplusProvider, surplusProviderOf, fallbackPriceDraft, fallbackPricePayload, fallbackPricePreview, CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, deriveCacheRates, isValidChainName, makeDraftStep, normalizeChainStrategy, discountStepPreview, reconcileDraftEstimate, staticStepPreview, stepKey, stepPayload, strategyDescription, strategyIcon, strategyLabel, toDraftSteps } from "../components/chains/chainUtils";
 
 const parseMarketSlugs = (raw: string): string[] => {
   const seen = new Set<string>();
@@ -181,6 +181,10 @@ export function ChainEditorPage() {
     if (!p || p.balance_currency !== "CNY") return undefined;
     return p.cny_rate_effective && p.cny_rate_effective > 0 ? p.cny_rate_effective : null;
   };
+  // A cost-lookup provider bills the logged cost × markup: its steps carry an
+  // estimate only, and the API refuses discount fields on them.
+  const costLookupFor = (provider: string): boolean =>
+    Boolean(customProvidersQuery.data?.providers.find((x) => x.id === provider)?.cost_lookup);
   const existing = (chainsQuery.data?.chains ?? []).find((chain) => chain.id === id);
   const [hydrated, setHydrated] = useState(!isEdit);
   const [dirty, setDirty] = useState(false);
@@ -282,9 +286,11 @@ export function ChainEditorPage() {
   // global one; null while the global setting is still loading.
   const inheritedMarkup = markupEnabled && !markupInvalid ? markupNumber : (marketSettings.data?.markup_percent ?? null);
   const inheritedMarkupLabel = markupEnabled ? "chain markup" : "global markup";
-  const badStaticStep = completeSteps.findIndex((step) =>
-    (step.priceSource === "static" && !staticStepPreview(step, inheritedMarkup ?? 0).ok) ||
-    (step.priceSource === "discount" && !discountStepPreview(step).ok));
+  const badStaticStep = completeSteps.findIndex((draft) => {
+    const step = costLookupFor(draft.provider) ? reconcileDraftEstimate(draft) : draft;
+    return (step.priceSource === "static" && !staticStepPreview(step, inheritedMarkup ?? 0).ok) ||
+      (step.priceSource === "discount" && !discountStepPreview(step).ok);
+  });
   const badImageStep = completeSteps.findIndex((step) => imageStepProblem(step) !== "");
   const officialInputNumber = Number(officialInput);
   const officialOutputNumber = Number(officialOutput);
@@ -298,7 +304,7 @@ export function ChainEditorPage() {
   // The models.dev price on the saved chain belongs to the saved fallback model only.
   const fallbackAutoKnown = Boolean(existing && existing.fallback_provider === fallback.provider && existing.fallback_model === fallback.model);
   const fallbackPreview = fallbackPricePreview(fallbackPrice, fallbackAutoKnown ? existing?.fallback_price?.auto ?? null : null);
-  const validationMessage = markupInvalid ? "Chain markup must be between 0 and 1000%." : officialInvalid ? "Set both official input and output prices above 0, or turn the manual official price off." : !name.trim() ? "Add a chain name to continue." : !isValidChainName(name.trim()) ? "Use up to 128 letters, numbers, hyphens, underscores, or dots; begin with a letter or number." : completeSteps.length === 0 ? "Add at least one model to the route." : incompleteSteps ? "Complete or remove every model row before saving." : duplicate ? "Each route step must be a different provider/model target or use a different market slug." : fallbackEnabled && (!fallback.provider || !fallback.model) ? "Choose the final fallback model or turn it off." : fallbackEnabled && !fallbackPreview.ok ? `Fix the final fallback price: ${fallbackPreview.error}` : badStaticStep >= 0 ? `Fix the ${completeSteps[badStaticStep].priceSource === "discount" ? "discount" : "static"} price on step ${steps.indexOf(completeSteps[badStaticStep]) + 1}.` : badImageStep >= 0 ? `Perbaiki harga per gambar di step ${steps.indexOf(completeSteps[badImageStep]) + 1}.` : needsPricing ? "Set both input and output price, or clear all price fields." : "";
+  const validationMessage = markupInvalid ? "Chain markup must be between 0 and 1000%." : officialInvalid ? "Set both official input and output prices above 0, or turn the manual official price off." : !name.trim() ? "Add a chain name to continue." : !isValidChainName(name.trim()) ? "Use up to 128 letters, numbers, hyphens, underscores, or dots; begin with a letter or number." : completeSteps.length === 0 ? "Add at least one model to the route." : incompleteSteps ? "Complete or remove every model row before saving." : duplicate ? "Each route step must be a different provider/model target or use a different market slug." : fallbackEnabled && (!fallback.provider || !fallback.model) ? "Choose the final fallback model or turn it off." : fallbackEnabled && !fallbackPreview.ok ? `Fix the final fallback price: ${fallbackPreview.error}` : badStaticStep >= 0 ? `Fix the ${costLookupFor(completeSteps[badStaticStep].provider) ? "estimated" : completeSteps[badStaticStep].priceSource === "discount" ? "discount" : "static"} price on step ${steps.indexOf(completeSteps[badStaticStep]) + 1}.` : badImageStep >= 0 ? `Perbaiki harga per gambar di step ${steps.indexOf(completeSteps[badImageStep]) + 1}.` : needsPricing ? "Set both input and output price, or clear all price fields." : "";
   const valid = !validationMessage;
   const routeChain = useMemo(() => ({ id: existing?.id ?? "draft", name, strategy, steps: completeSteps.map((step, position) => ({ provider: step.provider, model: step.model, position } as ChainStep)), fallback_provider: fallbackEnabled ? fallback.provider : "", fallback_model: fallbackEnabled ? fallback.model : "" } as Chain), [completeSteps, existing?.id, fallback.model, fallback.provider, fallbackEnabled, name, strategy]);
 
@@ -321,7 +327,7 @@ export function ChainEditorPage() {
 
   const saveMutation = useMutation({
     mutationFn: () => {
-      const payload = { name: name.trim(), strategy, input_per_m: chainPrice.inputPerM, output_per_m: chainPrice.outputPerM, cache_write_per_m: chainPrice.cacheWritePerM, cache_read_per_m: chainPrice.cacheReadPerM, market_slugs: parseMarketSlugs(marketSlugs), reorder_by_market: reorderByMarket, markup_percent: markupEnabled ? markupNumber : null, official_input_per_m: officialManual ? officialInputNumber : null, official_output_per_m: officialManual ? officialOutputNumber : null, steps: completeSteps.map(stepPayload), fallback_provider: fallbackEnabled ? fallback.provider : "", fallback_model: fallbackEnabled ? fallback.model : "", ...(fallbackEnabled ? { fallback_price: fallbackPricePayload(fallbackPrice) } : {}), display_provider: displayProvider, capability_overrides: serializeCapOverrides(capOverrides) };
+      const payload = { name: name.trim(), strategy, input_per_m: chainPrice.inputPerM, output_per_m: chainPrice.outputPerM, cache_write_per_m: chainPrice.cacheWritePerM, cache_read_per_m: chainPrice.cacheReadPerM, market_slugs: parseMarketSlugs(marketSlugs), reorder_by_market: reorderByMarket, markup_percent: markupEnabled ? markupNumber : null, official_input_per_m: officialManual ? officialInputNumber : null, official_output_per_m: officialManual ? officialOutputNumber : null, steps: completeSteps.map((step) => stepPayload(step, costLookupFor(step.provider))), fallback_provider: fallbackEnabled ? fallback.provider : "", fallback_model: fallbackEnabled ? fallback.model : "", ...(fallbackEnabled ? { fallback_price: fallbackPricePayload(fallbackPrice) } : {}), display_provider: displayProvider, capability_overrides: serializeCapOverrides(capOverrides) };
       return isEdit ? api.updateChain(id!, payload) : api.createChain(payload);
     },
     onSuccess: () => {
@@ -729,6 +735,7 @@ export function ChainEditorPage() {
                         suggestedSlug={autoMarketSlug(providerByID(step.provider), step.model, surplusLabels[step.model.trim()])}
                         cnyRate={cnyRateFor(step.provider)}
                         accounts={accountsFor(step.provider)}
+                        costLookup={costLookupFor(step.provider)}
                         onChange={(next) => updateStep(step.id, next)}
                       />
                     </div>
