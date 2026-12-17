@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -55,14 +55,25 @@ function EstimateFill({ model, cnyRate, onFill }: {
   const pct = Number(percent);
   const pctOk = percent.trim() !== "" && Number.isFinite(pct) && pct > 0 && pct <= 100;
   const cny = cnyRate !== undefined;
+  // latest guards a fetch that returns after the model changed: its price
+  // belongs to the old model and must not fill this step.
+  const latest = useRef(model);
+  useEffect(() => {
+    latest.current = model;
+    setFilled("");
+  }, [model]);
   const fetchPrice = useMutation({
-    mutationFn: () => api.modelReference(model),
-    onSuccess: (ref) => {
+    mutationFn: (m: string) => api.modelReference(m),
+    onSuccess: (ref, m) => {
+      if (m !== latest.current) return;
       onFill(estimateFromOfficial(ref, pct * (cny && cnyRate ? cnyRate : 1)));
-      const from = ref.provider ? `${model} (${ref.provider} listing)` : model;
+      const from = ref.provider ? `${m} (${ref.provider} listing)` : m;
       setFilled(cny && cnyRate ? `Filled at ${pct}% of the official price of ${from}, converted at ¥${Number(cnyRate.toFixed(4))} per $1.` : `Filled at ${pct}% of the official price of ${from}.`);
     },
   });
+  // A result or error belongs to the model it was fetched for; once the step's
+  // model changes it no longer describes the rates.
+  const current = fetchPrice.variables === model;
   const blocked = !model ? "Pick a model first." : cny && !cnyRate ? "This provider has no CNY rate yet, so the USD price cannot be converted." : !pctOk && percent.trim() !== "" ? "Enter a percent above 0, up to 100." : "";
 
   return (
@@ -76,7 +87,7 @@ function EstimateFill({ model, cnyRate, onFill }: {
         <Button
           type="button"
           variant="secondary"
-          onClick={() => fetchPrice.mutate()}
+          onClick={() => fetchPrice.mutate(model)}
           disabled={!pctOk || blocked !== "" || fetchPrice.isPending}
           aria-busy={fetchPrice.isPending || undefined}
           aria-describedby={statusId}
@@ -88,11 +99,11 @@ function EstimateFill({ model, cnyRate, onFill }: {
       <div id={statusId} role="status">
         {blocked ? (
           <FieldMessage tone={model ? undefined : "muted"}>{blocked}</FieldMessage>
-        ) : fetchPrice.isError ? (
+        ) : current && fetchPrice.isError ? (
           <FieldMessage>
             {(fetchPrice.error instanceof Error && fetchPrice.error.message ? fetchPrice.error.message : "Could not load the official price").replace(/\.?$/, ".")} Enter the estimate by hand.
           </FieldMessage>
-        ) : filled ? (
+        ) : current && filled ? (
           <FieldMessage tone="muted">{filled}</FieldMessage>
         ) : null}
       </div>

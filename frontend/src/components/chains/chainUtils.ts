@@ -329,8 +329,10 @@ export const estimateFromOfficial = (
 
 // reconcileDraftEstimate mirrors the gateway's ReconcileEstimate for a draft:
 // on a cost-lookup provider a discount step becomes a plain static estimate.
-// Rates scale by the cost multiplier when set, else by (100 − discount)/100;
-// an unreadable discount scales by 1. Empty cache rates stay empty. Discount,
+// Rates scale by the cost multiplier whenever set (any number, as in Go),
+// else by (100 − discount)/100; an unreadable discount scales by 1. A 0
+// result is then refused by the static price check. Empty cache rates stay
+// empty. Discount,
 // multiplier and markup are cleared, as a stored discount step has no markup.
 // Any other draft is returned as is.
 export const reconcileDraftEstimate = (step: DraftChainStep): DraftChainStep => {
@@ -338,7 +340,7 @@ export const reconcileDraftEstimate = (step: DraftChainStep): DraftChainStep => 
   const discount = parseOptional(step.discountPercent);
   const multiplier = parseOptional(step.costMultiplier);
   let factor = 1;
-  if (multiplier !== undefined && Number.isFinite(multiplier) && multiplier > 0) factor = multiplier;
+  if (multiplier !== undefined && Number.isFinite(multiplier)) factor = multiplier;
   else if (discount !== undefined && Number.isFinite(discount) && discount >= 0 && discount < 100) factor = (100 - discount) / 100;
   const scale = (raw: string) => {
     const v = parseOptional(raw);

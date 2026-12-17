@@ -445,3 +445,12 @@ test("stepPayload on a cost-lookup provider keeps a static step's markup", () =>
   assert.equal(out.markup_percent, 10);
   assert.equal("discount_percent" in out, false);
 });
+
+test("reconcileDraftEstimate uses any set multiplier, as the gateway does, even 0", () => {
+  const zero = reconcileDraftEstimate(discountDraft({ costMultiplier: "0" }));
+  assert.equal(zero.staticInputPerM, "0");
+  assert.equal(zero.staticOutputPerM, "0");
+  const big = reconcileDraftEstimate(discountDraft({ staticInputPerM: "1", staticOutputPerM: "2", staticCacheReadPerM: "", staticCacheWritePerM: "", costMultiplier: "1.5" }));
+  assert.equal(big.staticInputPerM, "1.5");
+  assert.equal(big.staticOutputPerM, "3");
+});
