@@ -14,6 +14,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mydisha/keirouter/backend/internal/connectors"
+	"github.com/mydisha/keirouter/backend/internal/dispatch"
 	"github.com/mydisha/keirouter/backend/internal/market"
 	"github.com/mydisha/keirouter/backend/internal/store"
 )
@@ -237,6 +239,11 @@ func chainMaxGuaranteedDiscount(c store.Chain) int {
 		// A static step has its own price and never adopts a chain-level slug.
 		// It guarantees only the discount it sets.
 		if st.HasStaticPrice() {
+			// A legacy discount on a cost-lookup provider is only an estimate
+			// that settles at real cost, so it guarantees nothing.
+			if connectors.CostLookupEnabled(st.Provider) {
+				st = dispatch.ReconcileEstimate(st)
+			}
 			if st.DiscountPercent != nil {
 				d := int(math.Floor(*st.DiscountPercent + 1e-9))
 				best = max(best, min(d, 100))

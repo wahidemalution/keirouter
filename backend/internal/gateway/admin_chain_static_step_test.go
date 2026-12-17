@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/mydisha/keirouter/backend/internal/connectors"
 )
 
 func TestAdminChainStaticStepRoundTrip(t *testing.T) {
@@ -62,4 +64,27 @@ func TestAdminChainStaticStepRejectsOnUpdate(t *testing.T) {
 		{"provider":"openai","model":"gpt-4o","market_slug":"x/y","static_input_per_m":1,"static_output_per_m":2}]}`)
 	require.Equal(t, http.StatusBadRequest, code, body)
 	require.Contains(t, body, "step 2: set a market slug or a static price, not both")
+}
+
+func TestChainStepRefusesDiscountOnCostLookupProvider(t *testing.T) {
+	connectors.RegisterDynamicProvider(connectors.DynamicProvider{ID: "cl-refuse", CostLookup: true})
+	t.Cleanup(func() { connectors.UnregisterDynamicProvider("cl-refuse") })
+	const want = "step 1: a cost-lookup provider is billed at its logged cost \u00d7 markup; set an estimated cost instead of a discount"
+	for name, extra := range map[string]string{
+		"discount":   `"discount_percent":80`,
+		"multiplier": `"cost_multiplier":0.1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newChainPricingTestServer(t)
+			code, _, body := postChain(t, s, `{"name":"cl","steps":[{"provider":"cl-refuse","model":"m","static_input_per_m":1,"static_output_per_m":2,`+extra+`}]}`)
+			require.Equal(t, http.StatusBadRequest, code, body)
+			require.Contains(t, body, want)
+		})
+	}
+}
+
+func TestChainStepKeepsDiscountOnFixedProvider(t *testing.T) {
+	s := newChainPricingTestServer(t)
+	code, _, body := postChain(t, s, `{"name":"fixed","steps":[{"provider":"openai","model":"gpt-4o","static_input_per_m":1,"static_output_per_m":2,"discount_percent":80}]}`)
+	require.Equal(t, http.StatusCreated, code, body)
 }
