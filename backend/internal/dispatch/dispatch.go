@@ -1409,6 +1409,9 @@ func TargetsFromChain(chain store.Chain) []Target {
 		if isCNY {
 			s = cnyStepToUSD(s, rate)
 		}
+		if connectors.CostLookupEnabled(s.Provider) {
+			s = ReconcileEstimate(s)
+		}
 		t := Target{
 			Provider: s.Provider, Model: s.Model, MarketSlug: s.MarketSlug, StepMarketSlug: s.MarketSlug, AccountID: s.AccountID,
 			InputPerM: chain.InputPerM, OutputPerM: chain.OutputPerM,
