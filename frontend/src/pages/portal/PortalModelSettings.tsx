@@ -12,7 +12,7 @@ import {
   type RowSettingsSource,
   MODEL_SETTINGS_POLL_MS,
 } from "../../components/modelSettings/ProviderControls";
-import { minDiscountBaseline, minDiscountDirty } from "../../lib/modelDiscount";
+import { minDiscountBaseline, minDiscountDirty, minDiscountExempt } from "../../lib/modelDiscount";
 import { modelGroup } from "../../lib/modelGroup";
 import { portal } from "../../lib/portalRoutes";
 import {
@@ -216,6 +216,8 @@ function DiscountEditor({
               {reset.isPending ? "Resetting…" : `Use default (${defaultPct}%)`}
             </button>
           </>
+        ) : minDiscountExempt(row, defaultPct) ? (
+          <span>(exempt: estimate below your default of {defaultPct}%)</span>
         ) : (
           <span>(default)</span>
         )}

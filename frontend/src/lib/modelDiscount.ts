@@ -35,3 +35,12 @@ export function minDiscountBaseline(row: MinDiscountRow): number {
 export function minDiscountDirty(row: MinDiscountRow, parsed: number | null): boolean {
   return parsed !== null && parsed !== minDiscountBaseline(row);
 }
+
+/**
+ * True when a model follows the key default (no own setting) but runs at 0
+ * while the default is above 0: its estimate is below the default, so the
+ * default does not apply to it.
+ */
+export function minDiscountExempt(row: MinDiscountRow, defaultPct: number): boolean {
+  return row.override_pct === null && row.effective_pct === 0 && defaultPct > 0;
+}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bestDiscount, minDiscountBaseline, minDiscountDirty, modelDiscount } from "./modelDiscount.ts";
+import { bestDiscount, minDiscountBaseline, minDiscountDirty, minDiscountExempt, modelDiscount } from "./modelDiscount.ts";
 
 test("a market price shows its best case, a fixed price its exact discount", () => {
   assert.equal(modelDiscount({ price_basis: "live", discount_up_to_pct: 90, discount_pct: 40 }), 90);
@@ -37,4 +37,11 @@ test("the minimum discount editor is dirty only when the value moves off its sta
   assert.equal(minDiscountDirty({ override_pct: 40, effective_pct: 40 }, 40), false);
   assert.equal(minDiscountDirty({ override_pct: 40, effective_pct: 40 }, 30), true);
   assert.equal(minDiscountDirty({ override_pct: null, effective_pct: 30 }, 30), false);
+});
+
+test("a model is exempt from the key default when it runs at 0 under a default above 0 with no own setting", () => {
+  assert.equal(minDiscountExempt({ override_pct: null, effective_pct: 0 }, 30), true);
+  assert.equal(minDiscountExempt({ override_pct: null, effective_pct: 0 }, 0), false, "a default of 0 exempts nothing");
+  assert.equal(minDiscountExempt({ override_pct: null, effective_pct: 30 }, 30), false);
+  assert.equal(minDiscountExempt({ override_pct: 0, effective_pct: 0 }, 30), false, "an own 0 is a choice, not an exemption");
 });
