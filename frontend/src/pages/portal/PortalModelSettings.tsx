@@ -65,7 +65,7 @@ function DefaultDiscountCard({ current, max }: { current: number; max: number })
   return (
     <PanelCard
       title="Default minimum discount"
-      subtitle="Used for every model below that doesn't have its own number. Models marked No discount guarantee are skipped."
+      subtitle="Used for every model below that doesn't have its own number. Models marked No discount estimate are skipped."
       action={current > 0 ? <Badge tone="success">At least {current}% off</Badge> : <Badge>Off</Badge>}
     >
       <form
@@ -154,7 +154,7 @@ function DiscountEditor({
     return (
       <div className="space-y-1">
         {label && <p className="text-[12px] font-medium text-fg-muted">{label}</p>}
-        <Badge tone="warning">No discount guarantee</Badge>
+        <Badge tone="warning">No discount estimate</Badge>
         <p className="text-[12px] text-fg-muted">Runs at its set price.</p>
       </div>
     );

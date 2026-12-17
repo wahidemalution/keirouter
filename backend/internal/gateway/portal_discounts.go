@@ -92,7 +92,7 @@ func (s *Server) handlePortalSetModelDiscount(w http.ResponseWriter, r *http.Req
 	}
 	model := chain.Name
 	if s.chainDiscountsAt(r.Context(), chain).Max() <= 0 {
-		writeError(w, http.StatusBadRequest, "model "+model+" has no discount guarantee, so it takes no minimum discount")
+		writeError(w, http.StatusBadRequest, "model "+model+" has no discount estimate, so it takes no minimum discount")
 		return
 	}
 	pct, ok := decodeDiscountPct(w, r)
