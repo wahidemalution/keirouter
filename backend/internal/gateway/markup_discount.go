@@ -11,9 +11,11 @@ import (
 
 // markupStepDiscount is the estimated discount off official of a priced
 // static step with no discount of its own: its customer input and output
-// rates against the official ones, taking the worse side so any token mix
-// meets it at the set price. 0 for any other step or a side official leaves
-// at 0.
+// rates against the official ones, taking the worse side so any mix of
+// uncached input and output tokens meets it at the set price. Cached tokens
+// are left out: a cost-lookup step bills cache reads at the full input rate,
+// so a cache-heavy request can land below the estimate. 0 for any other step
+// or a side official leaves at 0.
 //
 // It reads the step's set price. A cost-lookup step settles at the logged
 // cost × markup with no cap at this figure, so a log above the set price
@@ -46,30 +48,36 @@ func stampMarkupDiscounts(targets []dispatch.Target, official officialPrice) ([]
 	return targets, best
 }
 
-// chainMaxDiscount is the larger of chainMaxGuaranteedDiscount and the best
-// estimated discount of the chain's static markup steps against its official
-// price at markup (the chain-effective markup; a step markup still wins).
-// TargetsFromChain turns legacy discount steps on cost-lookup providers into
-// markup steps first, so they count here as estimates.
-func (s *Server) chainMaxDiscount(c store.Chain, markup float64) int {
-	best := chainMaxGuaranteedDiscount(c)
-	if best >= 100 {
-		return best
+// chainDiscounts is what chain c offers toward a minimum discount:
+// chainMaxGuaranteedDiscount, and the best estimated discount of its static
+// markup steps against its official price at markup (the chain-effective
+// markup; a step markup still wins). TargetsFromChain turns legacy discount
+// steps on cost-lookup providers into markup steps first, so they count here
+// as estimates.
+func (s *Server) chainDiscounts(c store.Chain, markup float64) chainDiscount {
+	d := chainDiscount{Guaranteed: chainMaxGuaranteedDiscount(c)}
+	if d.Guaranteed >= 100 {
+		return d
 	}
 	official, ok := s.chainOfficialPrice(c)
 	if !ok {
-		return best
+		return d
 	}
-	_, steps := stampMarkupDiscounts(priceStaticSteps(dispatch.TargetsFromChain(c), markup), official)
-	return max(best, steps)
+	_, d.Estimate = stampMarkupDiscounts(priceStaticSteps(dispatch.TargetsFromChain(c), markup), official)
+	return d
 }
 
-// chainMaxDiscountAt is chainMaxDiscount at the chain's effective markup
-// under the current global settings.
-func (s *Server) chainMaxDiscountAt(ctx context.Context, c store.Chain) int {
+// chainMaxDiscount is the larger of the two in chainDiscounts.
+func (s *Server) chainMaxDiscount(c store.Chain, markup float64) int {
+	return s.chainDiscounts(c, markup).Max()
+}
+
+// chainDiscountsAt is chainDiscounts at the chain's effective markup under
+// the current global settings.
+func (s *Server) chainDiscountsAt(ctx context.Context, c store.Chain) chainDiscount {
 	var global float64
 	if s.settings != nil {
 		global = market.LoadSettings(ctx, s.settings.Get).MarkupPercent
 	}
-	return s.chainMaxDiscount(c, market.EffectiveMarkup(c.MarkupPercent, global))
+	return s.chainDiscounts(c, market.EffectiveMarkup(c.MarkupPercent, global))
 }

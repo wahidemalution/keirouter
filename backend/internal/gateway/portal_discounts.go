@@ -64,13 +64,14 @@ func (s *Server) handlePortalDiscounts(w http.ResponseWriter, r *http.Request) {
 
 	models := make([]portalDiscountModel, 0, len(chains))
 	for _, c := range chains {
-		row := portalDiscountModel{Model: c.Name, Supported: s.chainMaxDiscountAt(r.Context(), c) > 0}
+		disc := s.chainDiscountsAt(r.Context(), c)
+		row := portalDiscountModel{Model: c.Name, Supported: disc.Max() > 0}
 		if !row.Supported {
 			// No minimum ever applies here: the model runs at its set price.
 			models = append(models, row)
 			continue
 		}
-		row.EffectivePct = key.EffectiveMinDiscount(c.Name)
+		row.EffectivePct = keyDiscountFloor(key, c.Name, disc)
 		if pct, ok := overrides[store.NormalizeDiscountModel(c.Name)]; ok {
 			row.OverridePct = &pct
 		}
@@ -90,7 +91,7 @@ func (s *Server) handlePortalSetModelDiscount(w http.ResponseWriter, r *http.Req
 		return
 	}
 	model := chain.Name
-	if s.chainMaxDiscountAt(r.Context(), chain) <= 0 {
+	if s.chainDiscountsAt(r.Context(), chain).Max() <= 0 {
 		writeError(w, http.StatusBadRequest, "model "+model+" has no discount guarantee, so it takes no minimum discount")
 		return
 	}

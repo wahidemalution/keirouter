@@ -32,14 +32,36 @@ func upstreamDiscountForFloor(floorPct int, mult float64) int {
 	return int(math.Ceil((1-keep)*100 - 1e-9))
 }
 
-// keyDiscountFloor is the minimum discount routing enforces for key on model:
-// the key's effective minimum when the chain can guarantee any discount
-// (maxDiscount, from chainMaxGuaranteedDiscount, is above 0), else 0. A floor
-// above what the chain offers then refuses the request unless the key turned
-// the final fallback on. A chain with no discount at all runs at its set price.
-func keyDiscountFloor(key store.APIKey, model string, maxDiscount int) int {
-	if floor := key.EffectiveMinDiscount(model); floor > 0 && maxDiscount > 0 {
-		return floor
+// chainDiscount is what a chain offers toward a customer's minimum discount:
+// Guaranteed from static discount steps and upstream-cost slugs
+// (chainMaxGuaranteedDiscount), Estimate from static markup steps at their
+// set price (markupStepDiscount).
+type chainDiscount struct {
+	Guaranteed int
+	Estimate   int
+}
+
+// Max is the highest minimum the chain can take, guaranteed or estimated.
+func (d chainDiscount) Max() int { return max(d.Guaranteed, d.Estimate) }
+
+// keyDiscountFloor is the minimum discount routing enforces for key on model.
+// A per-model minimum the key set for this model applies whenever the chain
+// offers any discount, guaranteed or estimated. The key's default minimum
+// applies only when the chain guarantees a discount or its estimate reaches
+// that default; otherwise the model is exempt and runs at its set price, as
+// a chain of plain markup steps did before they carried an estimate. A floor
+// above what the chain offers refuses the request unless the key turned the
+// final fallback on.
+func keyDiscountFloor(key store.APIKey, model string, d chainDiscount) int {
+	if pct, ok := key.ModelDiscounts[store.NormalizeDiscountModel(model)]; ok {
+		if pct > 0 && d.Max() > 0 {
+			return pct
+		}
+		return 0
+	}
+	def := key.MinDiscountPct
+	if def > 0 && (d.Guaranteed > 0 || d.Estimate >= def) {
+		return def
 	}
 	return 0
 }
@@ -48,19 +70,20 @@ func keyDiscountFloor(key store.APIKey, model string, maxDiscount int) int {
 // key on model: it is on, and either turned on explicitly (exempt from the
 // floor) or no floor applies. A fallback kept from before per-key routing is
 // dropped by any floor, as applyDiscountFloor does.
-func finalFallbackRuns(key store.APIKey, model string, maxDiscount int) bool {
+func finalFallbackRuns(key store.APIKey, model string, d chainDiscount) bool {
 	if !key.FinalFallbackOn(model) {
 		return false
 	}
-	return key.FinalFallbackExempt(model) || keyDiscountFloor(key, model, maxDiscount) <= 0
+	return key.FinalFallbackExempt(model) || keyDiscountFloor(key, model, d) <= 0
 }
 
-// applyDiscountFloor keeps only the chain steps that can guarantee the
-// customer's floor: static discount steps whose discount is at least the
-// floor, static markup steps whose EstimatedDiscountPct is (an estimate,
-// see markupStepDiscount), and surplus-trusted steps, which Surplus refuses (without
-// charging) when no offer is at least X-Min-Discount below list. Other steps
-// cannot prove a discount and are dropped. A chain fallback the customer or
+// applyDiscountFloor keeps only the chain steps that can meet the customer's
+// floor: static discount steps whose discount is at least the floor, static
+// markup steps whose EstimatedDiscountPct is at least the floor (an estimate
+// at the set price, see markupStepDiscount), and surplus-trusted steps,
+// which Surplus refuses (without charging) when no offer is at least
+// X-Min-Discount below list. Other steps cannot show a discount and are
+// dropped. A chain fallback the customer or
 // admin turned on explicitly is kept as is: it was chosen knowing it runs at
 // the chain's normal price. A fallback kept from before per-key routing is
 // dropped, as it always was. The header becomes the stricter of the system ceiling and the customer's floor.
