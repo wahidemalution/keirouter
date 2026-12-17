@@ -457,9 +457,10 @@ func (m *Meter) buildRecord(ev Event) store.UsageRecord {
 		streamedID = ev.UpstreamRequestID
 	}
 	if ev.CostLookup && !ev.CacheHit && !isImageEvent(ev) && (u.PromptTokens+u.CompletionTokens > 0 || streamedID != "") {
-		// Billed now at the step's ceiling price; the cost-lookup sweeper later
-		// rewrites the cost from the provider's usage log. Failed and
-		// cancelled streams count too: the provider may still have charged.
+		// Billed now at the step's estimate × markup; the cost-lookup sweeper
+		// later rewrites the cost from the provider's usage log. A row never
+		// reconciled keeps this price as the bill. Failed and cancelled
+		// streams count too: the provider may still have charged.
 		rec.ReconcileStatus = "pending"
 		rec.UpstreamRequestID = streamedID
 	}

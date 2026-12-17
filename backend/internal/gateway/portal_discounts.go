@@ -23,9 +23,9 @@ import (
 // portalDiscountModel is one row of the portal's Discount Settings table.
 type portalDiscountModel struct {
 	Model string `json:"model"`
-	// Supported is true when the chain has a step that can guarantee a
-	// discount (a surplus-trusted step). Other models are exempt from the
-	// minimum and cannot be given one.
+	// Supported is true when the chain has a step that can offer a
+	// discount (a surplus-trusted step or an estimated markup step). Other
+	// models are exempt from the minimum and cannot be given one.
 	Supported bool `json:"supported"`
 	// OverridePct is the model's own minimum; nil follows the key default.
 	OverridePct *int `json:"override_pct"`

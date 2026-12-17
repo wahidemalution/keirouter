@@ -104,7 +104,7 @@ func TestPortalDiscountSettings(t *testing.T) {
 	require.Equal(t, 50, *rows[1].OverridePct)
 	require.Equal(t, 50, rows[1].EffectivePct)
 	require.Nil(t, rows[0].OverridePct)
-	require.Equal(t, 0, rows[0].EffectivePct, "the default never reaches a model without a guarantee")
+	require.Equal(t, 0, rows[0].EffectivePct, "the default never reaches a model without a discount")
 	require.Nil(t, rows[2].OverridePct)
 
 	// Reset returns the model to the default.
