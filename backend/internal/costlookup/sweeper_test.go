@@ -662,3 +662,54 @@ func TestMatchByOutputKeepsKnownEntriesUnmatched(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []LogItem{known}, rest, "its row was recorded mid-pass and needs the entry next time")
 }
+
+func TestSweepFirstPassDoesNotClaimADroppedRange(t *testing.T) {
+	now := time.Unix(1793458400, 0).UTC()
+	// E1 lies past the page budget and past the hour, so it is never read.
+	entries := []LogItem{logItem("E1", now.Add(-3606*time.Second), 4, 173, 100)}
+	for i := 0; i < 4899; i++ {
+		entries = append(entries, logItem(fmt.Sprintf("e%05d", i), now.Add(-3605*time.Second), 100, 7, 3))
+	}
+	entries = append(entries, logItem("E2", now.Add(-3600*time.Second), 4, 173, 100))
+	h := newHarness(t, timedLog(entries))
+	h.now = now
+	h.seed(t, "r1", "", now.Add(-3598*time.Second), 92087, 173)
+
+	h.sw.Pass(context.Background())
+	require.Equal(t, 50, h.log.count())
+	_, cost, uid := h.row(t, "r1")
+	require.Equal(t, int64(150000), cost)
+	require.Empty(t, uid)
+}
+
+func TestSweepDoesNotPairAcrossASettingsChange(t *testing.T) {
+	at := time.Unix(1793458400, 0).UTC()
+	h := newHarness(t, timedLog([]LogItem{logItem("E", at, 4, 173, 100)}))
+	h.seed(t, "r1", "", at, 92087, 173)
+	h.now = at.Add(10 * time.Second)
+	h.sw.Pass(context.Background())
+
+	_, err := h.db.SQL().ExecContext(context.Background(),
+		`UPDATE custom_providers SET updated_at = ? WHERE id = ?`, "2031-01-01T00:00:00Z", provID)
+	require.NoError(t, err)
+	h.now = at.Add(70 * time.Second)
+	h.sweepUntil(at.Add(3 * time.Minute))
+	h.requireEstimateKept(t, "r1")
+}
+
+func TestSweepDoesNotPairAfterAPanic(t *testing.T) {
+	at := time.Unix(1793458400, 0).UTC()
+	h := newHarness(t, timedLog([]LogItem{logItem("E", at, 4, 173, 100)}))
+	h.seed(t, "r1", "", at, 92087, 173)
+	h.now = at.Add(10 * time.Second)
+	h.sw.Pass(context.Background())
+
+	open := h.sw.d.Open
+	h.sw.d.Open = func(string) (string, error) { panic("boom") }
+	h.now = at.Add(20 * time.Second)
+	h.sw.Pass(context.Background())
+	h.sw.d.Open = open
+	h.now = at.Add(70 * time.Second)
+	h.sweepUntil(at.Add(3 * time.Minute))
+	h.requireEstimateKept(t, "r1")
+}

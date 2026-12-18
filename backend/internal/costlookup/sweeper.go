@@ -83,6 +83,8 @@ type providerState struct {
 	// completeFrom (unix seconds) is the oldest moment from which every entry
 	// not yet matched is still in recent.
 	completeFrom int64
+	// settingsAt is the provider's UpdatedAt on the last successful read.
+	settingsAt time.Time
 }
 
 type window struct{ start, end int64 }
@@ -158,6 +160,8 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.d.Log.Error("cost lookup: sweep panicked", "provider", p.ID, "panic", r)
+			// This pass's entries may be lost while lastEnd moved past them.
+			s.stateFor(p.ID).completeFrom = s.d.Now().Unix()
 		}
 	}()
 	st := s.stateFor(p.ID)
@@ -204,9 +208,13 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 	candidates := mergeRecent(st.recent, items)
 	pairs, unmatched := Match(rows, candidates)
 	if firstPass {
-		st.completeFrom = s.firstReadFrom(rows, now)
+		// readLog drops unread ranges that end before the pending window.
+		st.completeFrom = max(s.firstReadFrom(rows, now), now.Add(-pendingWindow).Unix())
 	}
-	if len(gaps) > 0 {
+	// A settings change can widen what the log shows, such as more tokens.
+	settingsChanged := !firstPass && !st.settingsAt.Equal(p.UpdatedAt)
+	st.settingsAt = p.UpdatedAt
+	if len(gaps) > 0 || settingsChanged {
 		st.completeFrom = now.Unix()
 	}
 	for _, it := range unmatched {
