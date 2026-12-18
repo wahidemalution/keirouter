@@ -507,3 +507,60 @@ func TestPassPublishesProviderFlags(t *testing.T) {
 	h.sw.Pass(context.Background())
 	require.Equal(t, map[string]bool{provID: true}, got)
 }
+
+func TestSweepSettlesRowWithoutIDWhenLogLeavesOutCachedInput(t *testing.T) {
+	at := time.Unix(1793458400, 0).UTC()
+	h := newHarness(t, timedLog([]LogItem{logItem("req_A", at, 4, 173, 1000)}))
+	h.now = at.Add(10 * time.Second)
+	h.seed(t, "r1", "", at, 92087, 173)
+
+	h.sw.Pass(context.Background())
+	st, _, _ := h.row(t, "r1")
+	require.Equal(t, "pending", st, "waits until a competing entry or row would have shown up")
+
+	h.now = at.Add(40 * time.Second)
+	h.sw.Pass(context.Background())
+	st, cost, uid := h.row(t, "r1")
+	require.Equal(t, "over_ceiling", st)
+	require.Equal(t, int64(3000000), cost, "1000 quota × 2000 × 1.5")
+	require.Equal(t, "req_A", uid)
+
+	h.now = at.Add(200 * time.Second)
+	h.sw.Pass(context.Background())
+	require.Zero(t, h.orphans(t))
+}
+
+func TestSweepNeverReusesAnEntryThatPricedAnotherRow(t *testing.T) {
+	at := time.Unix(1793458400, 0).UTC()
+	h := newHarness(t, func(int, map[string]string) (int, any) {
+		return 200, pageOf([]LogItem{logItem("A", at, 4, 173, 1000)}, false, "")
+	})
+	h.now = at.Add(5 * time.Second)
+	h.seed(t, "owner", "A", at, 92087, 173)
+	h.sw.Pass(context.Background())
+	st, _, _ := h.row(t, "owner")
+	require.Equal(t, "over_ceiling", st)
+
+	h.seed(t, "other", "", at.Add(2*time.Second), 50000, 173)
+	h.now = at.Add(40 * time.Second)
+	h.sw.Pass(context.Background())
+	st, _, _ = h.row(t, "other")
+	require.Equal(t, "pending", st, "the re-read entry already belongs to owner")
+}
+
+func TestSweepKeepsEstimateWhenTwoRowsFitOneEntry(t *testing.T) {
+	at := time.Unix(1793458400, 0).UTC()
+	h := newHarness(t, timedLog([]LogItem{logItem("req_A", at, 4, 173, 1000)}))
+	h.now = at.Add(40 * time.Second)
+	h.seed(t, "r1", "", at, 92087, 173)
+	h.seed(t, "r2", "", at.Add(time.Second), 88000, 173)
+
+	h.sw.Pass(context.Background())
+	h.now = at.Add(61 * time.Minute)
+	h.sw.Pass(context.Background())
+	for _, id := range []string{"r1", "r2"} {
+		st, cost, _ := h.row(t, id)
+		require.Equal(t, "unverified", st)
+		require.Equal(t, int64(150000), cost)
+	}
+}

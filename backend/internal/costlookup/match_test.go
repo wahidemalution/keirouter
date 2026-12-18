@@ -67,3 +67,67 @@ func TestMatchFingerprintNeedsEqualTokens(t *testing.T) {
 	pairs, _ := Match(rows, []LogItem{it})
 	require.Empty(t, pairs)
 }
+
+// uncached is how a new-api site logs an Anthropic-format request: the prompt
+// count leaves out cached input.
+func uncached(requestID string, at time.Time) LogItem {
+	it := item(requestID, at)
+	it.PromptTokens = 4
+	return it
+}
+
+func TestMatchByOutputPairsUncachedPromptCount(t *testing.T) {
+	rows := []store.ReconcileRow{row("r1", "", t0)}
+	items := []LogItem{uncached("A", t0.Add(10*time.Second)), uncached("far", t0.Add(11*time.Second))}
+
+	pairs, unmatched := MatchByOutput(rows, items, t0)
+	require.Len(t, pairs, 1)
+	require.Equal(t, "r1", pairs[0].Row.ID)
+	require.Equal(t, "A", pairs[0].Item.RequestID)
+	require.Equal(t, []LogItem{items[1]}, unmatched)
+}
+
+func TestMatchByOutputRefusesAmbiguity(t *testing.T) {
+	one := []store.ReconcileRow{row("r1", "", t0)}
+	two := []store.ReconcileRow{row("r1", "", t0), row("r2", "", t0.Add(time.Second))}
+
+	pairs, unmatched := MatchByOutput(one, []LogItem{uncached("A", t0), uncached("B", t0.Add(time.Second))}, t0)
+	require.Empty(t, pairs, "two entries fit one row")
+	require.Len(t, unmatched, 2)
+
+	pairs, _ = MatchByOutput(two, []LogItem{uncached("A", t0)}, t0.Add(time.Minute))
+	require.Empty(t, pairs, "one entry fits two rows")
+
+	pairs, _ = MatchByOutput(two, []LogItem{uncached("A", t0)}, t0)
+	require.Empty(t, pairs, "a row too young to settle still competes")
+}
+
+func TestMatchByOutputGuards(t *testing.T) {
+	base := row("r1", "", t0)
+	withID, noOutput := base, base
+	withID.UpstreamRequestID = "X"
+	noOutput.CompletionTokens = 0
+	plain := uncached("A", t0)
+	otherModel, otherOutput, bigger, zero := plain, plain, plain, plain
+	otherModel.ModelName = "glm-5.3-flash"
+	otherOutput.CompletionTokens = 514
+	bigger.PromptTokens = 873
+	zero.CompletionTokens = 0
+
+	for name, c := range map[string]struct {
+		row    store.ReconcileRow
+		item   LogItem
+		before time.Time
+	}{
+		"row has its own id":       {withID, plain, t0},
+		"no output to compare":     {noOutput, zero, t0},
+		"other model":              {base, otherModel, t0},
+		"other output count":       {base, otherOutput, t0},
+		"logged prompt is larger":  {base, bigger, t0},
+		"row is too young to pair": {base, plain, t0.Add(-time.Second)},
+	} {
+		pairs, unmatched := MatchByOutput([]store.ReconcileRow{c.row}, []LogItem{c.item}, c.before)
+		require.Empty(t, pairs, name)
+		require.Len(t, unmatched, 1, name)
+	}
+}

@@ -23,6 +23,9 @@ const (
 	overlapLookback   = 15 * time.Second
 	firstPassLookback = 60 * time.Second
 	orphanMinAge      = 120 * time.Second
+	// outputMatchMinAge is how old a row must be before MatchByOutput may
+	// settle it. It stays below orphanMinAge, after which entries are dropped.
+	outputMatchMinAge = 30 * time.Second
 	minBackoff        = 5 * time.Second
 	maxBackoff        = 60 * time.Second
 	sweeperLockID     = 0x4b52434c
@@ -192,6 +195,15 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 
 	candidates := mergeRecent(st.recent, items)
 	pairs, unmatched := Match(rows, candidates)
+	// With part of the log unread, a rival entry could be missing.
+	if len(gaps) == 0 {
+		more, rest, err := s.matchByOutput(ctx, p.ID, rows, pairs, unmatched, now)
+		if err != nil {
+			s.d.Log.Warn("cost lookup: match by output failed", "provider", p.ID, "err", err)
+		} else {
+			pairs, unmatched = append(pairs, more...), rest
+		}
+	}
 	if err := s.settle(ctx, pairs, p.EffectiveCNYRate()); err != nil {
 		s.d.Log.Warn("cost lookup: settle failed", "provider", p.ID, "err", err)
 		return
@@ -215,6 +227,43 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 	}
 	s.setStatus(ctx, p, st, statusOK)
 	s.checkYesterday(ctx, p, st, client, now)
+}
+
+// matchByOutput runs MatchByOutput on the rows Match left without an entry.
+// Entries already stored on a usage row are left out first: the overlap
+// between passes re-reads them, and they must not price a second row.
+func (s *Sweeper) matchByOutput(ctx context.Context, provider string, rows []store.ReconcileRow, pairs []Pair, items []LogItem, now time.Time) ([]Pair, []LogItem, error) {
+	paired := make(map[string]bool, len(pairs))
+	for _, pr := range pairs {
+		paired[pr.Row.ID] = true
+	}
+	var open []store.ReconcileRow
+	for _, r := range rows {
+		if r.UpstreamRequestID == "" && !paired[r.ID] {
+			open = append(open, r)
+		}
+	}
+	if len(open) == 0 || len(items) == 0 {
+		return nil, items, nil
+	}
+	ids := make([]string, 0, len(items))
+	for _, it := range items {
+		if it.RequestID != "" {
+			ids = append(ids, it.RequestID)
+		}
+	}
+	known, err := s.d.Usage.KnownUpstreamRequestIDs(ctx, provider, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	var free []LogItem
+	for _, it := range items {
+		if it.RequestID != "" && !known[it.RequestID] {
+			free = append(free, it)
+		}
+	}
+	more, rest := MatchByOutput(open, free, now.Add(-outputMatchMinAge))
+	return more, rest, nil
 }
 
 // mergeRecent adds the entries still waiting for a row to this pass's
