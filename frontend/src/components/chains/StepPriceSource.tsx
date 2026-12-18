@@ -1,9 +1,11 @@
-import { useId } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { Field, Input, Select } from "../ui";
+import { Button, Field, Input, Select } from "../ui";
 import { DiscountPriceFields } from "./DiscountPriceFields";
 import { FieldMessage } from "./FieldMessage";
-import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, checkImageCost, formatImagePrice, imageFamily, imageSellPrice, imageStepProblem, showsImagePrice, type DraftChainStep, type StepPriceSource as Source, staticStepPreview, cnyDraftToUSD } from "./chainUtils";
+import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, checkImageCost, estimateFromOfficial, reconcileDraftEstimate, formatImagePrice, imageFamily, imageSellPrice, imageStepProblem, showsImagePrice, type DraftChainStep, type StepPriceSource as Source, staticStepPreview, cnyDraftToUSD } from "./chainUtils";
 
 const focusRing = "peer-focus-visible:ring-2 peer-focus-visible:ring-accent-500";
 
@@ -11,6 +13,13 @@ const SOURCES: { value: Source; label: string }[] = [
   { value: "market", label: "Market slug" },
   { value: "static", label: "Static price" },
   { value: "discount", label: "Discount" },
+];
+
+// A cost-lookup provider bills the logged cost × markup, so its step only
+// carries an estimate: no discount source.
+const COST_LOOKUP_SOURCES: { value: Source; label: string }[] = [
+  { value: "market", label: "Market slug" },
+  { value: "static", label: "Estimated cost" },
 ];
 
 // usd prints a per-1M price without trailing noise: 0.65 -> $0.65, 0.0625 -> $0.0625.
@@ -31,22 +40,98 @@ function isAnyFormOf(current: string, suggested: string): boolean {
   return !!trusted && !!any && trusted[1].toLowerCase() === any[1].toLowerCase() && trusted[2] === any[2];
 }
 
+// EstimateFill writes a cost-lookup step's estimated rates as a percent of the
+// models.dev official price. On a CNY provider the USD price is converted at
+// the provider rate, since step prices there are entered in CNY.
+function EstimateFill({ model, cnyRate, onFill }: {
+  model: string;
+  cnyRate?: number | null;
+  onFill: (rates: ReturnType<typeof estimateFromOfficial>) => void;
+}) {
+  const uid = useId();
+  const statusId = `${uid}-status`;
+  const [percent, setPercent] = useState("");
+  const [filled, setFilled] = useState("");
+  const pct = Number(percent);
+  const pctOk = percent.trim() !== "" && Number.isFinite(pct) && pct > 0 && pct <= 100;
+  const cny = cnyRate !== undefined;
+  // latest guards a fetch that returns after the model changed: its price
+  // belongs to the old model and must not fill this step.
+  const latest = useRef(model);
+  useEffect(() => {
+    latest.current = model;
+    setFilled("");
+  }, [model]);
+  const fetchPrice = useMutation({
+    mutationFn: ({ model: m }: { model: string; pct: number }) => api.modelReference(m),
+    onSuccess: (ref, { model: m, pct }) => {
+      if (m !== latest.current) return;
+      onFill(estimateFromOfficial(ref, pct * (cny && cnyRate ? cnyRate : 1)));
+      const from = ref.provider ? `${m} (${ref.provider} listing)` : m;
+      setFilled(cny && cnyRate ? `Filled at ${pct}% of the official price of ${from}, converted at ¥${Number(cnyRate.toFixed(4))} per $1.` : `Filled at ${pct}% of the official price of ${from}.`);
+    },
+  });
+  // A result or error belongs to the model it was fetched for; once the step's
+  // model changes it no longer describes the rates.
+  const current = fetchPrice.variables?.model === model;
+  const blocked = !model ? "Pick a model first." : cny && !cnyRate ? "This provider has no CNY rate yet, so the USD price cannot be converted." : !pctOk && percent.trim() !== "" ? "Enter a percent above 0, up to 100." : "";
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="w-full sm:w-56">
+          <Field label="% of official" hint="20 sets every rate to 20% of the official price. Keep it at or above the real cost.">
+            <Input inputMode="decimal" value={percent} onChange={(event) => { setPercent(event.target.value); setFilled(""); }} placeholder="20" aria-invalid={(percent.trim() !== "" && !pctOk) || undefined} aria-describedby={statusId} />
+          </Field>
+        </div>
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => fetchPrice.mutate({ model, pct })}
+          disabled={!pctOk || blocked !== "" || fetchPrice.isPending}
+          aria-busy={fetchPrice.isPending || undefined}
+          aria-describedby={statusId}
+          className="min-h-11 sm:min-h-9"
+        >
+          {fetchPrice.isPending ? "Fetching price…" : "Fill from official price"}
+        </Button>
+      </div>
+      <div id={statusId} role="status">
+        {blocked ? (
+          <FieldMessage tone={model ? undefined : "muted"}>{blocked}</FieldMessage>
+        ) : current && fetchPrice.isError ? (
+          <FieldMessage>
+            {(fetchPrice.error instanceof Error && fetchPrice.error.message ? fetchPrice.error.message : "Could not load the official price").replace(/\.?$/, ".")} Enter the estimate by hand.
+          </FieldMessage>
+        ) : current && filled ? (
+          <FieldMessage tone="muted">{filled}</FieldMessage>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 // StepPriceSource picks how one route step is billed: by its market slug, by
 // a fixed provider price plus markup, or by a discount off the list price. For a static price it shows what the
 // customer pays per 1M tokens, recomputed on every keystroke, so the operator
 // sees the billed rate before saving. inheritedMarkup is null while the
-// global markup is still loading.
+// global markup is still loading. On a cost-lookup provider (costLookup) the
+// step is billed at the provider's logged cost × markup, so the static price
+// is only an estimate and the discount source is not offered.
 export function StepPriceSource({
-  step,
+  step: raw,
   stepNumber,
   inheritedMarkup,
   inheritedLabel,
   suggestedSlug = "",
   cnyRate,
   accounts = [],
-  onChange,
+  costLookup = false,
+  onChange: emit,
 }: {
   step: DraftChainStep;
+  /** The step provider bills from its usage log: the price is an estimate. */
+  costLookup?: boolean;
   /** Set on a CNY provider: the effective CNY per USD rate, null before the
    * first fetch. Undefined on a USD provider. */
   cnyRate?: number | null;
@@ -61,6 +146,16 @@ export function StepPriceSource({
 }) {
   const uid = useId();
   const previewId = `${uid}-preview`;
+  // A discount step loaded on a cost-lookup provider is shown as its estimate,
+  // and the first edit stores that estimate so the discount is never re-sent.
+  const legacy = costLookup && raw.priceSource === "discount";
+  const step = legacy ? reconcileDraftEstimate(raw) : raw;
+  const onChange = (next: Partial<DraftChainStep>) => {
+    if (!legacy) return emit(next);
+    const { id: _id, ...converted } = step;
+    emit({ ...converted, ...next });
+  };
+  const sources = costLookup ? COST_LOOKUP_SOURCES : SOURCES;
   const markupPending = inheritedMarkup === null && step.stepMarkup.trim() === "";
   const cny = cnyRate !== undefined;
   const cur = cny ? "CNY" : "USD";
@@ -82,7 +177,7 @@ export function StepPriceSource({
       <fieldset>
         <legend className="mb-1.5 text-[12.5px] font-medium text-fg">Step {stepNumber} price source</legend>
         <div className="inline-flex flex-wrap rounded-xl border border-line bg-subtle p-0.5">
-          {SOURCES.map((source) => {
+          {sources.map((source) => {
             const active = step.priceSource === source.value;
             return (
               <label key={source.value} className="relative">
@@ -128,6 +223,7 @@ export function StepPriceSource({
         <DiscountPriceFields step={step} onChange={onChange} />
       ) : (
         <div className="space-y-2">
+          {costLookup && <EstimateFill model={step.model.trim()} cnyRate={cnyRate} onFill={onChange} />}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <Field label={`Input per 1M (${cur})`}>
               <Input inputMode="decimal" value={step.staticInputPerM} onChange={(event) => onChange({ staticInputPerM: event.target.value })} placeholder="0.5" aria-invalid={invalid || undefined} aria-describedby={previewId} />
@@ -159,11 +255,14 @@ export function StepPriceSource({
             ) : (
               <>
                 <p className="text-[13px] text-fg">
-                  Customer pays <span className="font-medium tabular-nums">{usd(preview.inputPerM)}</span> input · <span className="font-medium tabular-nums">{usd(preview.outputPerM)}</span> output per 1M (markup {preview.markup}%)
+                  {costLookup ? "Estimated customer price" : "Customer pays"} <span className="font-medium tabular-nums">{usd(preview.inputPerM)}</span> input · <span className="font-medium tabular-nums">{usd(preview.outputPerM)}</span> output per 1M (markup {preview.markup}%)
                 </p>
                 <p className="text-[12px] leading-5 text-fg-muted">
-                  Cache read <span className="tabular-nums">{usd(preview.cacheReadPerM)}</span> · cache write <span className="tabular-nums">{usd(preview.cacheWritePerM)}</span> per 1M. Billed only when a request reaches this step.
+                  Cache read <span className="tabular-nums">{usd(preview.cacheReadPerM)}</span> · cache write <span className="tabular-nums">{usd(preview.cacheWritePerM)}</span> per 1M.{costLookup ? "" : " Billed only when a request reaches this step."}
                 </p>
+                {costLookup && (
+                  <p className="text-[12px] leading-5 text-fg-muted">Billed at the provider's logged cost × markup once its log entry is found. A request not found within an hour stays billed at this estimate × markup, so set the estimate at or above the expected real cost.</p>
+                )}
               </>
             )}
           </div>

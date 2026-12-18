@@ -199,6 +199,12 @@ type Target struct {
 	// sits, from the cached quote (0 = no list price). A step whose best
 	// discount cannot meet the customer's minimum is dropped before dispatch.
 	BestDiscountPct int
+	// EstimatedDiscountPct is the discount off the chain's official price of
+	// a static step with no discount of its own, at its set price and markup
+	// (0 = none). It lets the step meet a customer's minimum discount. It is
+	// an estimate: a cost-lookup step settles at real cost × markup and may
+	// land above it.
+	EstimatedDiscountPct int
 }
 
 // Attempt describes a single resolved try: the connector, credentials, and the
@@ -1408,6 +1414,9 @@ func TargetsFromChain(chain store.Chain) []Target {
 		}
 		if isCNY {
 			s = cnyStepToUSD(s, rate)
+		}
+		if connectors.CostLookupEnabled(s.Provider) {
+			s = ReconcileEstimate(s)
 		}
 		t := Target{
 			Provider: s.Provider, Model: s.Model, MarketSlug: s.MarketSlug, StepMarketSlug: s.MarketSlug, AccountID: s.AccountID,
