@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/mydisha/keirouter/backend/internal/connectors"
 	"github.com/mydisha/keirouter/backend/internal/dispatch"
 	"github.com/mydisha/keirouter/backend/internal/market"
 	"github.com/mydisha/keirouter/backend/internal/store"
@@ -295,4 +296,13 @@ func TestChainWithoutDiscountIgnoresKeyFloor(t *testing.T) {
 	require.NoError(t, err, "a chain with no discount runs at its set price")
 	require.Len(t, res.Targets, 2)
 	require.Equal(t, 0, res.MaxDiscountPct)
+}
+
+func TestChainMaxGuaranteedDiscountIgnoresCostLookupDiscount(t *testing.T) {
+	connectors.RegisterDynamicProvider(connectors.DynamicProvider{ID: "cl-guarantee", CostLookup: true})
+	t.Cleanup(func() { connectors.UnregisterDynamicProvider("cl-guarantee") })
+	s := staticStep(nil)
+	s.Provider = "cl-guarantee"
+	s.DiscountPercent = fptr(80)
+	require.Zero(t, chainMaxGuaranteedDiscount(store.Chain{Steps: []store.ChainStep{s}}))
 }

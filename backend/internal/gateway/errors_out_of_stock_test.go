@@ -76,6 +76,8 @@ func TestSanitizeUpstreamError_BudgetBlocked(t *testing.T) {
 // Both discount-floor errors point the client at the final fallback.
 func TestDiscountFloorErrorsSuggestFallback(t *testing.T) {
 	require.Contains(t, errDiscountFloor("m", 30).Error(), "turn on the final fallback")
+	require.Contains(t, errDiscountFloor("m", 30).Error(), "no route for it has an estimated price that reaches that discount")
+	require.NotContains(t, errDiscountFloor("m", 30).Error(), "guarantee")
 	notMet := &core.ProviderError{Kind: core.ErrMinDiscountNotMet}
 	require.Contains(t, sanitizeUpstreamError(notMet), "turn on the final fallback")
 }

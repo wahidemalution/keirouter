@@ -12,6 +12,7 @@ import {
   type RowSettingsSource,
   MODEL_SETTINGS_POLL_MS,
 } from "../../components/modelSettings/ProviderControls";
+import { minDiscountBaseline, minDiscountDirty, minDiscountExempt } from "../../lib/modelDiscount";
 import { modelGroup } from "../../lib/modelGroup";
 import { portal } from "../../lib/portalRoutes";
 import {
@@ -65,7 +66,7 @@ function DefaultDiscountCard({ current, max }: { current: number; max: number })
   return (
     <PanelCard
       title="Default minimum discount"
-      subtitle="Used for every model below that doesn't have its own number. Models marked No discount guarantee are skipped."
+      subtitle="Used for every model below that doesn't have its own number. Models marked No discount estimate are skipped."
       action={current > 0 ? <Badge tone="success">At least {current}% off</Badge> : <Badge>Off</Badge>}
     >
       <form
@@ -139,7 +140,7 @@ function DiscountEditor({
   const queryClient = useQueryClient();
   const inputId = useId();
   const helpId = `${inputId}-help`;
-  const [value, setValue] = useState(String(row.override_pct ?? row.effective_pct));
+  const [value, setValue] = useState(String(minDiscountBaseline(row)));
   const done = () => queryClient.invalidateQueries({ queryKey: QUERY_KEY });
   const save = useMutation({ mutationFn: (pct: number) => setPortalModelDiscount(row.model, pct), onSuccess: done });
   const reset = useMutation({
@@ -154,7 +155,7 @@ function DiscountEditor({
     return (
       <div className="space-y-1">
         {label && <p className="text-[12px] font-medium text-fg-muted">{label}</p>}
-        <Badge tone="warning">No discount guarantee</Badge>
+        <Badge tone="warning">No discount estimate</Badge>
         <p className="text-[12px] text-fg-muted">Runs at its set price.</p>
       </div>
     );
@@ -162,7 +163,7 @@ function DiscountEditor({
 
   const parsed = parsePct(value, max);
   const own = row.override_pct !== null;
-  const dirty = parsed !== null && (own ? parsed !== row.override_pct : parsed !== defaultPct);
+  const dirty = minDiscountDirty(row, parsed);
   const error = save.error ?? reset.error;
 
   return (
@@ -215,6 +216,8 @@ function DiscountEditor({
               {reset.isPending ? "Resetting…" : `Use default (${defaultPct}%)`}
             </button>
           </>
+        ) : minDiscountExempt(row, defaultPct) ? (
+          <span>(exempt: estimate below your default of {defaultPct}%)</span>
         ) : (
           <span>(default)</span>
         )}
@@ -233,7 +236,7 @@ interface RowProps {
 }
 
 function discountKey(row: PortalModelSettingsRow, defaultPct: number) {
-  return `${row.model}-${row.override_pct ?? "d"}-${defaultPct}`;
+  return `${row.model}-${row.override_pct ?? "d"}-${row.effective_pct}-${defaultPct}`;
 }
 
 function ModelTableRow({ row, defaultPct, max, open, onToggle }: RowProps) {

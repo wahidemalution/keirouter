@@ -23,13 +23,20 @@ const (
 	overlapLookback   = 15 * time.Second
 	firstPassLookback = 60 * time.Second
 	orphanMinAge      = 120 * time.Second
-	minBackoff        = 5 * time.Second
-	maxBackoff        = 60 * time.Second
-	sweeperLockID     = 0x4b52434c
-	statusOK          = "ok"
-	statusUnauthzd    = "unauthorized"
-	transientPrefix   = "costlookup: temporary failure: "
-	tokenOpenFailure  = "error: stored access token cannot be read"
+	// outputMatchMinAge is how old a row must be before MatchByOutput may
+	// settle it. It stays below orphanMinAge, after which entries are dropped.
+	outputMatchMinAge = 60 * time.Second
+	// maxOutputMatchRatio caps the logged cost of an output-matched pair, as a
+	// multiple of the row's provisional upstream cost. Above it the pair is
+	// more likely another request, so the row keeps its estimate.
+	maxOutputMatchRatio = 3
+	minBackoff          = 5 * time.Second
+	maxBackoff          = 60 * time.Second
+	sweeperLockID       = 0x4b52434c
+	statusOK            = "ok"
+	statusUnauthzd      = "unauthorized"
+	transientPrefix     = "costlookup: temporary failure: "
+	tokenOpenFailure    = "error: stored access token cannot be read"
 )
 
 // CostDeltaObserver receives cost corrections for the shared budget counter.
@@ -73,6 +80,11 @@ type providerState struct {
 	// recent holds entries read but not matched yet, by request id, until
 	// they are old enough to count as orphans.
 	recent map[string]LogItem
+	// completeFrom (unix seconds) is the oldest moment from which every entry
+	// not yet matched is still in recent.
+	completeFrom int64
+	// settingsAt is the provider's UpdatedAt on the last successful read.
+	settingsAt time.Time
 }
 
 type window struct{ start, end int64 }
@@ -148,6 +160,8 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.d.Log.Error("cost lookup: sweep panicked", "provider", p.ID, "panic", r)
+			// This pass's entries may be lost while lastEnd moved past them.
+			s.stateFor(p.ID).completeFrom = s.d.Now().Unix()
 		}
 	}()
 	st := s.stateFor(p.ID)
@@ -188,12 +202,40 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 		return
 	}
 	st.backoff, st.backoffUntil = 0, time.Time{}
+	firstPass := st.lastEnd == 0
 	st.lastEnd, st.gaps = now.Unix(), gaps
 
 	candidates := mergeRecent(st.recent, items)
 	pairs, unmatched := Match(rows, candidates)
+	if firstPass {
+		// readLog drops unread ranges that end before the pending window.
+		st.completeFrom = max(s.firstReadFrom(rows, now), now.Add(-pendingWindow).Unix())
+	}
+	// A settings change can widen what the log shows, such as more tokens.
+	settingsChanged := !firstPass && !st.settingsAt.Equal(p.UpdatedAt)
+	st.settingsAt = p.UpdatedAt
+	if len(gaps) > 0 || settingsChanged {
+		st.completeFrom = now.Unix()
+	}
+	for _, it := range unmatched {
+		// An entry without an id is not kept in recent, so it would stop
+		// being seen as a rival on the next pass.
+		if it.RequestID == "" {
+			st.completeFrom = max(st.completeFrom, it.CreatedAt+1)
+		}
+	}
+	// A full page of rows means newer rivals were left out.
+	if len(rows) < maxPendingRows {
+		more, rest, err := s.matchByOutput(ctx, p.ID, p.EffectiveCNYRate(), rows, pairs, unmatched, now, time.Unix(st.completeFrom, 0))
+		if err != nil {
+			s.d.Log.Warn("cost lookup: match by output failed", "provider", p.ID, "err", err)
+		} else {
+			pairs, unmatched = append(pairs, more...), rest
+		}
+	}
 	if err := s.settle(ctx, pairs, p.EffectiveCNYRate()); err != nil {
 		s.d.Log.Warn("cost lookup: settle failed", "provider", p.ID, "err", err)
+		st.completeFrom = now.Unix() // this pass's entries are not kept
 		return
 	}
 	st.recent = map[string]LogItem{}
@@ -206,6 +248,7 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 			st.recent[it.RequestID] = it
 		}
 	}
+	st.completeFrom = max(st.completeFrom, orphanCutoff+1)
 	if err := s.recordOrphans(ctx, p.ID, old); err != nil {
 		s.d.Log.Warn("cost lookup: orphans failed", "provider", p.ID, "err", err)
 	}
@@ -215,6 +258,59 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 	}
 	s.setStatus(ctx, p, st, statusOK)
 	s.checkYesterday(ctx, p, st, client, now)
+}
+
+// matchByOutput runs MatchByOutput on the rows Match left without an entry.
+// Entries already stored on a usage row are left out first: the overlap
+// between passes re-reads them, and they must not price a second row.
+// The second result is items without the entries paired here.
+func (s *Sweeper) matchByOutput(ctx context.Context, provider string, cnyRate float64, rows []store.ReconcileRow, pairs []Pair, items []LogItem, now, completeFrom time.Time) ([]Pair, []LogItem, error) {
+	paired := make(map[string]bool, len(pairs))
+	for _, pr := range pairs {
+		paired[pr.Row.ID] = true
+	}
+	var open []store.ReconcileRow
+	for _, r := range rows {
+		if r.UpstreamRequestID == "" && !paired[r.ID] {
+			open = append(open, r)
+		}
+	}
+	if len(open) == 0 || len(items) == 0 {
+		return nil, items, nil
+	}
+	ids := make([]string, 0, len(items))
+	for _, it := range items {
+		if it.RequestID != "" {
+			ids = append(ids, it.RequestID)
+		}
+	}
+	known, err := s.d.Usage.KnownUpstreamRequestIDs(ctx, provider, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	var free []LogItem
+	for _, it := range items {
+		if it.RequestID != "" && !known[it.RequestID] {
+			free = append(free, it)
+		}
+	}
+	found, _ := MatchByOutput(open, free, completeFrom, now.Add(-outputMatchMinAge))
+	var more []Pair
+	taken := make(map[string]bool, len(found))
+	for _, pr := range found {
+		if UpstreamNanos(pr.Item.Quota, cnyRate) > maxOutputMatchRatio*pr.Row.UpstreamCostNanos {
+			continue
+		}
+		more = append(more, pr)
+		taken[pr.Item.RequestID] = true
+	}
+	var rest []LogItem
+	for _, it := range items {
+		if it.RequestID == "" || !taken[it.RequestID] {
+			rest = append(rest, it)
+		}
+	}
+	return more, rest, nil
 }
 
 // mergeRecent adds the entries still waiting for a row to this pass's
@@ -264,6 +360,16 @@ func (s *Sweeper) checkYesterday(ctx context.Context, p store.CustomProvider, st
 	}
 }
 
+// firstReadFrom is where the first pass starts reading: far enough back for
+// the oldest pending row.
+func (s *Sweeper) firstReadFrom(rows []store.ReconcileRow, now time.Time) int64 {
+	from := now.Add(-firstPassLookback).Unix()
+	if len(rows) > 0 {
+		from = min(from, rows[0].CreatedAt.Add(-pendingLookback).Unix())
+	}
+	return from
+}
+
 // readLog reads the new interval since the previous pass (plus a short
 // overlap for entries written late), then spends the rest of the page budget
 // on older unread ranges, newest first. It returns the entries read and the
@@ -275,10 +381,8 @@ func (s *Sweeper) readLog(ctx context.Context, c *Client, st *providerState, row
 	gaps := append([]window(nil), st.gaps...)
 	if st.lastEnd == 0 {
 		start = now.Add(-firstPassLookback).Unix()
-		if len(rows) > 0 {
-			if oldest := rows[0].CreatedAt.Add(-pendingLookback).Unix(); oldest < start {
-				gaps = append(gaps, window{oldest, start - 1})
-			}
+		if oldest := s.firstReadFrom(rows, now); oldest < start {
+			gaps = append(gaps, window{oldest, start - 1})
 		}
 	}
 	budget := maxPagesPerPass

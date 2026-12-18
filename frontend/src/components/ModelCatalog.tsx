@@ -174,8 +174,8 @@ function ModelRow({ model: m }: { model: PublicModel }) {
           <td className={CELL}><PriceLines value={m.input_per_m} official={m.official_input_per_m} max={live ? m.max_input_per_m : null} /></td>
           <td className={CELL}><PriceLines value={m.output_per_m} official={m.official_output_per_m} max={live ? m.max_output_per_m : null} /></td>
           <td className={`${CELL} text-[12px] text-[var(--muted)]`}>
-            <span className="block whitespace-nowrap">baca {fmtRate(m.cached_per_m)}</span>
-            <span className="block whitespace-nowrap">tulis {fmtRate(m.cache_write_per_m)}</span>
+            <span className="block whitespace-nowrap">cache baca {fmtRate(m.cached_per_m)}</span>
+            <span className="block whitespace-nowrap">cache tulis {fmtRate(m.cache_write_per_m)}</span>
           </td>
           <td className={CELL}><Discount model={m} /></td>
           <td className="py-2 pl-1 pr-2 text-right align-top lg:pr-4"><DetailButton model={m} /></td>

@@ -134,7 +134,7 @@ function AllowedProvidersCard({ keyId, data }: { keyId: string; data: KeyModelSe
 }
 
 function discountNote(row: KeyModelSettingsRow): string | null {
-  if (!row.supported) return "No discount guarantee";
+  if (!row.supported) return "No discount estimate";
   return row.effective_pct > 0 ? `Customer minimum discount: ${row.effective_pct}%` : null;
 }
 

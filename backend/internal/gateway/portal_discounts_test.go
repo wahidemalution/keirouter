@@ -93,7 +93,8 @@ func TestPortalDiscountSettings(t *testing.T) {
 	rec := call(http.MethodPut, "gemini-trusted", `{"min_discount_pct":50}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	rec = call(http.MethodPut, "ds-flash-ordered", `{"min_discount_pct":0}`)
-	require.Equal(t, http.StatusBadRequest, rec.Code, "a model without a discount guarantee takes no minimum")
+	require.Equal(t, http.StatusBadRequest, rec.Code, "a model without a discount estimate takes no minimum")
+	require.Contains(t, rec.Body.String(), "model ds-flash-ordered has no discount estimate, so it takes no minimum discount")
 	authed, err := srv.identity.Authenticate(ctx, issued.Plaintext)
 	require.NoError(t, err)
 	require.Equal(t, 50, authed.EffectiveMinDiscount("gemini-trusted"))
@@ -103,7 +104,7 @@ func TestPortalDiscountSettings(t *testing.T) {
 	require.Equal(t, 50, *rows[1].OverridePct)
 	require.Equal(t, 50, rows[1].EffectivePct)
 	require.Nil(t, rows[0].OverridePct)
-	require.Equal(t, 0, rows[0].EffectivePct, "the default never reaches a model without a guarantee")
+	require.Equal(t, 0, rows[0].EffectivePct, "the default never reaches a model without a discount")
 	require.Nil(t, rows[2].OverridePct)
 
 	// Reset returns the model to the default.

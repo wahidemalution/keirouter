@@ -14,6 +14,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mydisha/keirouter/backend/internal/connectors"
+	"github.com/mydisha/keirouter/backend/internal/dispatch"
 	"github.com/mydisha/keirouter/backend/internal/market"
 	"github.com/mydisha/keirouter/backend/internal/store"
 )
@@ -21,9 +23,9 @@ import (
 // portalDiscountModel is one row of the portal's Discount Settings table.
 type portalDiscountModel struct {
 	Model string `json:"model"`
-	// Supported is true when the chain has a step that can guarantee a
-	// discount (a surplus-trusted step). Other models are exempt from the
-	// minimum and cannot be given one.
+	// Supported is true when the chain has a step that can offer a
+	// discount (a surplus-trusted step or an estimated markup step). Other
+	// models are exempt from the minimum and cannot be given one.
 	Supported bool `json:"supported"`
 	// OverridePct is the model's own minimum; nil follows the key default.
 	OverridePct *int `json:"override_pct"`
@@ -62,13 +64,14 @@ func (s *Server) handlePortalDiscounts(w http.ResponseWriter, r *http.Request) {
 
 	models := make([]portalDiscountModel, 0, len(chains))
 	for _, c := range chains {
-		row := portalDiscountModel{Model: c.Name, Supported: chainMaxGuaranteedDiscount(c) > 0}
+		disc := s.chainDiscountsAt(r.Context(), c)
+		row := portalDiscountModel{Model: c.Name, Supported: disc.Max() > 0}
 		if !row.Supported {
 			// No minimum ever applies here: the model runs at its set price.
 			models = append(models, row)
 			continue
 		}
-		row.EffectivePct = key.EffectiveMinDiscount(c.Name)
+		row.EffectivePct = keyDiscountFloor(key, c.Name, disc)
 		if pct, ok := overrides[store.NormalizeDiscountModel(c.Name)]; ok {
 			row.OverridePct = &pct
 		}
@@ -88,8 +91,8 @@ func (s *Server) handlePortalSetModelDiscount(w http.ResponseWriter, r *http.Req
 		return
 	}
 	model := chain.Name
-	if chainMaxGuaranteedDiscount(chain) <= 0 {
-		writeError(w, http.StatusBadRequest, "model "+model+" has no discount guarantee, so it takes no minimum discount")
+	if s.chainDiscountsAt(r.Context(), chain).Max() <= 0 {
+		writeError(w, http.StatusBadRequest, "model "+model+" has no discount estimate, so it takes no minimum discount")
 		return
 	}
 	pct, ok := decodeDiscountPct(w, r)
@@ -237,6 +240,11 @@ func chainMaxGuaranteedDiscount(c store.Chain) int {
 		// A static step has its own price and never adopts a chain-level slug.
 		// It guarantees only the discount it sets.
 		if st.HasStaticPrice() {
+			// A legacy discount on a cost-lookup provider is only an estimate
+			// that settles at real cost, so it guarantees nothing.
+			if connectors.CostLookupEnabled(st.Provider) {
+				st = dispatch.ReconcileEstimate(st)
+			}
 			if st.DiscountPercent != nil {
 				d := int(math.Floor(*st.DiscountPercent + 1e-9))
 				best = max(best, min(d, 100))

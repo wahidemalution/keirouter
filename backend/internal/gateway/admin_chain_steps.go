@@ -98,6 +98,11 @@ func (in chainStepInput) toStore(chainID string, pos int, now time.Time) (store.
 	if in.MarkupPercent != nil && !validMarkup(*in.MarkupPercent) {
 		return st, prefix + "markup_percent must be between 0 and 1000"
 	}
+	// A cost-lookup provider settles at its logged cost x markup, so a
+	// discount or multiplier would only promise a price it never bills.
+	if (in.DiscountPercent != nil || in.CostMultiplier != nil) && connectors.CostLookupEnabled(in.Provider) {
+		return st, prefix + "a cost-lookup provider is billed at its logged cost \u00d7 markup; set an estimated cost instead of a discount"
+	}
 	return st, in.discountProblem(prefix)
 }
 
