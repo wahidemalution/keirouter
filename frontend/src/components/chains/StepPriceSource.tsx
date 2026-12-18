@@ -81,7 +81,7 @@ function EstimateFill({ model, cnyRate, onFill }: {
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-end gap-2">
-        <div className="w-full sm:w-56">
+        <div className="w-full">
           <Field label="% of official" hint="20 sets every rate to 20% of the official price. Keep it at or above the real cost.">
             <Input inputMode="decimal" value={percent} onChange={(event) => { setPercent(event.target.value); setFilled(""); }} placeholder="20" aria-invalid={(percent.trim() !== "" && !pctOk) || undefined} aria-describedby={statusId} />
           </Field>
