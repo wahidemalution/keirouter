@@ -510,7 +510,7 @@ func TestPassPublishesProviderFlags(t *testing.T) {
 
 func TestSweepSettlesRowWithoutIDWhenLogLeavesOutCachedInput(t *testing.T) {
 	at := time.Unix(1793458400, 0).UTC()
-	h := newHarness(t, timedLog([]LogItem{logItem("req_A", at, 4, 173, 1000)}))
+	h := newHarness(t, timedLog([]LogItem{logItem("req_A", at, 4, 173, 100)}))
 	h.now = at.Add(10 * time.Second)
 	h.seed(t, "r1", "", at, 92087, 173)
 
@@ -518,11 +518,11 @@ func TestSweepSettlesRowWithoutIDWhenLogLeavesOutCachedInput(t *testing.T) {
 	st, _, _ := h.row(t, "r1")
 	require.Equal(t, "pending", st, "waits until a competing entry or row would have shown up")
 
-	h.now = at.Add(40 * time.Second)
+	h.now = at.Add(70 * time.Second)
 	h.sw.Pass(context.Background())
 	st, cost, uid := h.row(t, "r1")
 	require.Equal(t, "over_ceiling", st)
-	require.Equal(t, int64(3000000), cost, "1000 quota × 2000 × 1.5")
+	require.Equal(t, int64(300000), cost, "100 quota × 2000 × 1.5")
 	require.Equal(t, "req_A", uid)
 
 	h.now = at.Add(200 * time.Second)
@@ -533,7 +533,7 @@ func TestSweepSettlesRowWithoutIDWhenLogLeavesOutCachedInput(t *testing.T) {
 func TestSweepNeverReusesAnEntryThatPricedAnotherRow(t *testing.T) {
 	at := time.Unix(1793458400, 0).UTC()
 	h := newHarness(t, func(int, map[string]string) (int, any) {
-		return 200, pageOf([]LogItem{logItem("A", at, 4, 173, 1000)}, false, "")
+		return 200, pageOf([]LogItem{logItem("A", at, 4, 173, 100)}, false, "")
 	})
 	h.now = at.Add(5 * time.Second)
 	h.seed(t, "owner", "A", at, 92087, 173)
@@ -542,7 +542,7 @@ func TestSweepNeverReusesAnEntryThatPricedAnotherRow(t *testing.T) {
 	require.Equal(t, "over_ceiling", st)
 
 	h.seed(t, "other", "", at.Add(2*time.Second), 50000, 173)
-	h.now = at.Add(40 * time.Second)
+	h.now = at.Add(70 * time.Second)
 	h.sw.Pass(context.Background())
 	st, _, _ = h.row(t, "other")
 	require.Equal(t, "pending", st, "the re-read entry already belongs to owner")
@@ -550,8 +550,8 @@ func TestSweepNeverReusesAnEntryThatPricedAnotherRow(t *testing.T) {
 
 func TestSweepKeepsEstimateWhenTwoRowsFitOneEntry(t *testing.T) {
 	at := time.Unix(1793458400, 0).UTC()
-	h := newHarness(t, timedLog([]LogItem{logItem("req_A", at, 4, 173, 1000)}))
-	h.now = at.Add(40 * time.Second)
+	h := newHarness(t, timedLog([]LogItem{logItem("req_A", at, 4, 173, 100)}))
+	h.now = at.Add(70 * time.Second)
 	h.seed(t, "r1", "", at, 92087, 173)
 	h.seed(t, "r2", "", at.Add(time.Second), 88000, 173)
 
@@ -563,4 +563,102 @@ func TestSweepKeepsEstimateWhenTwoRowsFitOneEntry(t *testing.T) {
 		require.Equal(t, "unverified", st)
 		require.Equal(t, int64(150000), cost)
 	}
+}
+
+// sweepUntil runs a pass every 10 s from h.now until end.
+func (h *harness) sweepUntil(end time.Time) {
+	for ; !h.now.After(end); h.now = h.now.Add(10 * time.Second) {
+		h.sw.Pass(context.Background())
+	}
+}
+
+func (h *harness) requireEstimateKept(t *testing.T, id string) {
+	t.Helper()
+	st, cost, _ := h.row(t, id)
+	require.Equal(t, "pending", st)
+	require.Equal(t, int64(150000), cost)
+}
+
+func TestSweepStaysAmbiguousAfterARivalEntryAgesOut(t *testing.T) {
+	at := time.Unix(1793458400, 0).UTC()
+	h := newHarness(t, timedLog([]LogItem{
+		logItem("E1", at.Add(-8*time.Second), 4, 173, 100),
+		logItem("E2", at.Add(3*time.Second), 4, 173, 100),
+	}))
+	h.seed(t, "r1", "", at, 92087, 173)
+	h.now = at.Add(10 * time.Second)
+	h.sweepUntil(at.Add(10 * time.Minute))
+	h.requireEstimateKept(t, "r1")
+	require.Equal(t, 2, h.orphans(t))
+}
+
+func TestSweepEntryWithoutIDIsARival(t *testing.T) {
+	at := time.Unix(1793458400, 0).UTC()
+	h := newHarness(t, timedLog([]LogItem{
+		logItem("", at, 4, 173, 100),
+		logItem("B", at.Add(2*time.Second), 4, 173, 100),
+	}))
+	h.seed(t, "r1", "", at, 92087, 173)
+	h.now = at.Add(10 * time.Second)
+	h.sweepUntil(at.Add(5 * time.Minute))
+	h.requireEstimateKept(t, "r1")
+}
+
+func TestSweepDoesNotPairAcrossAnUnreadPartOfTheLog(t *testing.T) {
+	at := time.Unix(1793458400, 0).UTC()
+	// The first pass reads the newest 5,000 entries: E2 but not E1.
+	entries := []LogItem{logItem("E1", at.Add(-5*time.Second), 4, 173, 100)}
+	for i := 0; i < 300; i++ {
+		entries = append(entries, logItem(fmt.Sprintf("a%05d", i), at, 100, 7, 3))
+	}
+	entries = append(entries, logItem("E2", at.Add(5*time.Second), 4, 173, 100))
+	for i := 0; i < 4900; i++ {
+		entries = append(entries, logItem(fmt.Sprintf("b%05d", i), at.Add(time.Duration(10+i/100)*time.Second), 100, 7, 3))
+	}
+	h := newHarness(t, timedLog(entries))
+	h.seed(t, "r1", "", at, 92087, 173)
+	h.now = at.Add(70 * time.Second)
+	h.sweepUntil(at.Add(5 * time.Minute))
+	h.requireEstimateKept(t, "r1")
+}
+
+func TestSweepDoesNotPairOnOutputWithATruncatedBacklog(t *testing.T) {
+	at := time.Unix(1793458400, 0).UTC()
+	h := newHarness(t, timedLog([]LogItem{logItem("E", at.Add(time.Second), 4, 173, 100)}))
+	for i := 0; i < maxPendingRows-1; i++ {
+		h.seed(t, fmt.Sprintf("b%05d", i), "", at.Add(-time.Minute), 10, 9)
+	}
+	h.seed(t, "r1", "", at, 92087, 173)
+	h.seed(t, "r2", "", at.Add(time.Second), 88000, 173)
+	h.now = at.Add(70 * time.Second)
+	h.sw.Pass(context.Background())
+	h.requireEstimateKept(t, "r1")
+}
+
+func TestSweepRefusesAnImplausibleOutputPair(t *testing.T) {
+	at := time.Unix(1793458400, 0).UTC()
+	// The row's provisional upstream cost is 100000 nanos, 50 quota.
+	for quota, want := range map[int64]string{150: "over_ceiling", 151: "pending"} {
+		h := newHarness(t, timedLog([]LogItem{logItem("E", at, 4, 173, quota)}))
+		h.seed(t, "r1", "", at, 92087, 173)
+		h.now = at.Add(70 * time.Second)
+		h.sweepUntil(at.Add(3 * time.Minute))
+		st, _, _ := h.row(t, "r1")
+		require.Equal(t, want, st, "quota %d", quota)
+		if want == "pending" {
+			require.Equal(t, 1, h.orphans(t), "the refused entry is still reported")
+		}
+	}
+}
+
+func TestMatchByOutputKeepsKnownEntriesUnmatched(t *testing.T) {
+	at := time.Unix(1793458400, 0).UTC()
+	h := newHarness(t, timedLog(nil))
+	h.seed(t, "late", "X", at, 872, 515)
+	known := logItem("X", at, 872, 515, 17)
+	open := store.ReconcileRow{ID: "open", Model: "deepseek-v4.1-flash", PromptTokens: 9, CompletionTokens: 9, CreatedAt: at}
+
+	_, rest, err := h.sw.matchByOutput(context.Background(), provID, 0, []store.ReconcileRow{open}, nil, []LogItem{known}, at, time.Time{})
+	require.NoError(t, err)
+	require.Equal(t, []LogItem{known}, rest, "its row was recorded mid-pass and needs the entry next time")
 }

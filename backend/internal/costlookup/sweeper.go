@@ -25,14 +25,18 @@ const (
 	orphanMinAge      = 120 * time.Second
 	// outputMatchMinAge is how old a row must be before MatchByOutput may
 	// settle it. It stays below orphanMinAge, after which entries are dropped.
-	outputMatchMinAge = 30 * time.Second
-	minBackoff        = 5 * time.Second
-	maxBackoff        = 60 * time.Second
-	sweeperLockID     = 0x4b52434c
-	statusOK          = "ok"
-	statusUnauthzd    = "unauthorized"
-	transientPrefix   = "costlookup: temporary failure: "
-	tokenOpenFailure  = "error: stored access token cannot be read"
+	outputMatchMinAge = 60 * time.Second
+	// maxOutputMatchRatio caps the logged cost of an output-matched pair, as a
+	// multiple of the row's provisional upstream cost. Above it the pair is
+	// more likely another request, so the row keeps its estimate.
+	maxOutputMatchRatio = 3
+	minBackoff          = 5 * time.Second
+	maxBackoff          = 60 * time.Second
+	sweeperLockID       = 0x4b52434c
+	statusOK            = "ok"
+	statusUnauthzd      = "unauthorized"
+	transientPrefix     = "costlookup: temporary failure: "
+	tokenOpenFailure    = "error: stored access token cannot be read"
 )
 
 // CostDeltaObserver receives cost corrections for the shared budget counter.
@@ -76,6 +80,9 @@ type providerState struct {
 	// recent holds entries read but not matched yet, by request id, until
 	// they are old enough to count as orphans.
 	recent map[string]LogItem
+	// completeFrom (unix seconds) is the oldest moment from which every entry
+	// not yet matched is still in recent.
+	completeFrom int64
 }
 
 type window struct{ start, end int64 }
@@ -191,13 +198,27 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 		return
 	}
 	st.backoff, st.backoffUntil = 0, time.Time{}
+	firstPass := st.lastEnd == 0
 	st.lastEnd, st.gaps = now.Unix(), gaps
 
 	candidates := mergeRecent(st.recent, items)
 	pairs, unmatched := Match(rows, candidates)
-	// With part of the log unread, a rival entry could be missing.
-	if len(gaps) == 0 {
-		more, rest, err := s.matchByOutput(ctx, p.ID, rows, pairs, unmatched, now)
+	if firstPass {
+		st.completeFrom = s.firstReadFrom(rows, now)
+	}
+	if len(gaps) > 0 {
+		st.completeFrom = now.Unix()
+	}
+	for _, it := range unmatched {
+		// An entry without an id is not kept in recent, so it would stop
+		// being seen as a rival on the next pass.
+		if it.RequestID == "" {
+			st.completeFrom = max(st.completeFrom, it.CreatedAt+1)
+		}
+	}
+	// A full page of rows means newer rivals were left out.
+	if len(rows) < maxPendingRows {
+		more, rest, err := s.matchByOutput(ctx, p.ID, p.EffectiveCNYRate(), rows, pairs, unmatched, now, time.Unix(st.completeFrom, 0))
 		if err != nil {
 			s.d.Log.Warn("cost lookup: match by output failed", "provider", p.ID, "err", err)
 		} else {
@@ -206,6 +227,7 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 	}
 	if err := s.settle(ctx, pairs, p.EffectiveCNYRate()); err != nil {
 		s.d.Log.Warn("cost lookup: settle failed", "provider", p.ID, "err", err)
+		st.completeFrom = now.Unix() // this pass's entries are not kept
 		return
 	}
 	st.recent = map[string]LogItem{}
@@ -218,6 +240,7 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 			st.recent[it.RequestID] = it
 		}
 	}
+	st.completeFrom = max(st.completeFrom, orphanCutoff+1)
 	if err := s.recordOrphans(ctx, p.ID, old); err != nil {
 		s.d.Log.Warn("cost lookup: orphans failed", "provider", p.ID, "err", err)
 	}
@@ -232,7 +255,8 @@ func (s *Sweeper) sweepProvider(ctx context.Context, p store.CustomProvider) {
 // matchByOutput runs MatchByOutput on the rows Match left without an entry.
 // Entries already stored on a usage row are left out first: the overlap
 // between passes re-reads them, and they must not price a second row.
-func (s *Sweeper) matchByOutput(ctx context.Context, provider string, rows []store.ReconcileRow, pairs []Pair, items []LogItem, now time.Time) ([]Pair, []LogItem, error) {
+// The second result is items without the entries paired here.
+func (s *Sweeper) matchByOutput(ctx context.Context, provider string, cnyRate float64, rows []store.ReconcileRow, pairs []Pair, items []LogItem, now, completeFrom time.Time) ([]Pair, []LogItem, error) {
 	paired := make(map[string]bool, len(pairs))
 	for _, pr := range pairs {
 		paired[pr.Row.ID] = true
@@ -262,7 +286,22 @@ func (s *Sweeper) matchByOutput(ctx context.Context, provider string, rows []sto
 			free = append(free, it)
 		}
 	}
-	more, rest := MatchByOutput(open, free, now.Add(-outputMatchMinAge))
+	found, _ := MatchByOutput(open, free, completeFrom, now.Add(-outputMatchMinAge))
+	var more []Pair
+	taken := make(map[string]bool, len(found))
+	for _, pr := range found {
+		if UpstreamNanos(pr.Item.Quota, cnyRate) > maxOutputMatchRatio*pr.Row.UpstreamCostNanos {
+			continue
+		}
+		more = append(more, pr)
+		taken[pr.Item.RequestID] = true
+	}
+	var rest []LogItem
+	for _, it := range items {
+		if it.RequestID == "" || !taken[it.RequestID] {
+			rest = append(rest, it)
+		}
+	}
 	return more, rest, nil
 }
 
@@ -313,6 +352,16 @@ func (s *Sweeper) checkYesterday(ctx context.Context, p store.CustomProvider, st
 	}
 }
 
+// firstReadFrom is where the first pass starts reading: far enough back for
+// the oldest pending row.
+func (s *Sweeper) firstReadFrom(rows []store.ReconcileRow, now time.Time) int64 {
+	from := now.Add(-firstPassLookback).Unix()
+	if len(rows) > 0 {
+		from = min(from, rows[0].CreatedAt.Add(-pendingLookback).Unix())
+	}
+	return from
+}
+
 // readLog reads the new interval since the previous pass (plus a short
 // overlap for entries written late), then spends the rest of the page budget
 // on older unread ranges, newest first. It returns the entries read and the
@@ -324,10 +373,8 @@ func (s *Sweeper) readLog(ctx context.Context, c *Client, st *providerState, row
 	gaps := append([]window(nil), st.gaps...)
 	if st.lastEnd == 0 {
 		start = now.Add(-firstPassLookback).Unix()
-		if len(rows) > 0 {
-			if oldest := rows[0].CreatedAt.Add(-pendingLookback).Unix(); oldest < start {
-				gaps = append(gaps, window{oldest, start - 1})
-			}
+		if oldest := s.firstReadFrom(rows, now); oldest < start {
+			gaps = append(gaps, window{oldest, start - 1})
 		}
 	}
 	budget := maxPagesPerPass

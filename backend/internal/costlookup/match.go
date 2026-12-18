@@ -75,9 +75,11 @@ func Match(rows []store.ReconcileRow, items []LogItem) (pairs []Pair, unmatched 
 // and creation time, for logs whose prompt count leaves out cached input
 // (new-api sites serving Anthropic-format requests). Output alone is a weaker
 // fingerprint, so a pair needs the row and the entry to fit only each other.
+// items must hold every unused entry created from completeFrom on; rows whose
+// window reaches further back are not paired, as a rival entry may be missing.
 // Rows created after before still compete but are not paired: a rival row or
 // entry may not have shown up yet.
-func MatchByOutput(rows []store.ReconcileRow, items []LogItem, before time.Time) (pairs []Pair, unmatched []LogItem) {
+func MatchByOutput(rows []store.ReconcileRow, items []LogItem, completeFrom, before time.Time) (pairs []Pair, unmatched []LogItem) {
 	rowFits, rowItem := make([]int, len(rows)), make([]int, len(rows))
 	itemFits := make([]int, len(items))
 	for ri, r := range rows {
@@ -95,10 +97,11 @@ func MatchByOutput(rows []store.ReconcileRow, items []LogItem, before time.Time)
 			itemFits[i]++
 		}
 	}
+	earliest := completeFrom.Add(fingerprintWindow * time.Second)
 	used := make([]bool, len(items))
 	for ri, r := range rows {
 		i := rowItem[ri]
-		if rowFits[ri] != 1 || itemFits[i] != 1 || r.CreatedAt.After(before) {
+		if rowFits[ri] != 1 || itemFits[i] != 1 || r.CreatedAt.Before(earliest) || r.CreatedAt.After(before) {
 			continue
 		}
 		used[i] = true

@@ -80,7 +80,7 @@ func TestMatchByOutputPairsUncachedPromptCount(t *testing.T) {
 	rows := []store.ReconcileRow{row("r1", "", t0)}
 	items := []LogItem{uncached("A", t0.Add(10*time.Second)), uncached("far", t0.Add(11*time.Second))}
 
-	pairs, unmatched := MatchByOutput(rows, items, t0)
+	pairs, unmatched := MatchByOutput(rows, items, time.Time{}, t0)
 	require.Len(t, pairs, 1)
 	require.Equal(t, "r1", pairs[0].Row.ID)
 	require.Equal(t, "A", pairs[0].Item.RequestID)
@@ -91,14 +91,14 @@ func TestMatchByOutputRefusesAmbiguity(t *testing.T) {
 	one := []store.ReconcileRow{row("r1", "", t0)}
 	two := []store.ReconcileRow{row("r1", "", t0), row("r2", "", t0.Add(time.Second))}
 
-	pairs, unmatched := MatchByOutput(one, []LogItem{uncached("A", t0), uncached("B", t0.Add(time.Second))}, t0)
+	pairs, unmatched := MatchByOutput(one, []LogItem{uncached("A", t0), uncached("B", t0.Add(time.Second))}, time.Time{}, t0)
 	require.Empty(t, pairs, "two entries fit one row")
 	require.Len(t, unmatched, 2)
 
-	pairs, _ = MatchByOutput(two, []LogItem{uncached("A", t0)}, t0.Add(time.Minute))
+	pairs, _ = MatchByOutput(two, []LogItem{uncached("A", t0)}, time.Time{}, t0.Add(time.Minute))
 	require.Empty(t, pairs, "one entry fits two rows")
 
-	pairs, _ = MatchByOutput(two, []LogItem{uncached("A", t0)}, t0)
+	pairs, _ = MatchByOutput(two, []LogItem{uncached("A", t0)}, time.Time{}, t0)
 	require.Empty(t, pairs, "a row too young to settle still competes")
 }
 
@@ -126,8 +126,18 @@ func TestMatchByOutputGuards(t *testing.T) {
 		"logged prompt is larger":  {base, bigger, t0},
 		"row is too young to pair": {base, plain, t0.Add(-time.Second)},
 	} {
-		pairs, unmatched := MatchByOutput([]store.ReconcileRow{c.row}, []LogItem{c.item}, c.before)
+		pairs, unmatched := MatchByOutput([]store.ReconcileRow{c.row}, []LogItem{c.item}, time.Time{}, c.before)
 		require.Empty(t, pairs, name)
 		require.Len(t, unmatched, 1, name)
 	}
+}
+
+func TestMatchByOutputNeedsTheWholeNeighbourhood(t *testing.T) {
+	rows := []store.ReconcileRow{row("r1", "", t0)}
+	items := []LogItem{uncached("A", t0)}
+
+	pairs, _ := MatchByOutput(rows, items, t0.Add(-9*time.Second), t0)
+	require.Empty(t, pairs, "an entry 10 s before the row may already be gone")
+	pairs, _ = MatchByOutput(rows, items, t0.Add(-10*time.Second), t0)
+	require.Len(t, pairs, 1)
 }
