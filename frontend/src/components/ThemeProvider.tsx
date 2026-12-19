@@ -16,7 +16,7 @@ const STORAGE_KEY = "keirouter-theme";
 export const PUBLIC_PATH = /^\/(bansos|model|token-pack|9router|hosting-9router|ketentuan(\/hosting-9router)?)?\/?$/;
 // Paths whose root class is owned by something other than the dashboard
 // theme: the public pages and the customer portal (its own ThemeProvider).
-const SEPARATE_THEME_PATH = /^\/((bansos|model|token-pack|9router|hosting-9router|ketentuan(\/hosting-9router)?)?\/?$|portal(\/|$))/;
+export const SEPARATE_THEME_PATH = /^\/((bansos|model|token-pack|9router|hosting-9router|ketentuan(\/hosting-9router)?)?\/?$|portal(\/|$))/;
 
 /** Storage key for the customer portal theme; read by index.html too. */
 export const PORTAL_THEME_KEY = "keirouter-portal-theme";
@@ -51,7 +51,7 @@ function apply(resolved: "light" | "dark") {
 
 /**
  * The dashboard theme by default. The portal mounts a scoped instance with its
- * own storage key and a dark default; it owns the root class while mounted and
+ * own storage key; it owns the root class while mounted and
  * hands it back to the dashboard theme when it unmounts.
  */
 export function ThemeProvider({

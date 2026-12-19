@@ -11,20 +11,21 @@
   .landing-root[data-theme="dark"] rule in index.css.
 */
 
-/* Text clears 4.5:1 and input borders 3:1 on all four surfaces, per theme. */
+/* Text clears 4.5:1 and input borders 3:1 on all four surfaces, per theme.
+   index.html repeats both --tk-paper values for the time before this loads. */
 body.tk-root,
 body.tk-root .landing-root {
-  --tk-paper: #f5f3ec;
-  --tk-raised: #faf9f4;
-  --tk-sunken: #eeebe1;
-  --tk-hover: #e8e4d8;
-  --tk-ink: #1a1915;
-  --tk-muted: #5f5c53;
-  --tk-faint: #66635a;
-  --tk-rule: #d8d4c8;
-  --tk-rule-strong: #b9b4a5;
-  --tk-input: #85816f;
-  --tk-accent: var(--color-accent-600);
+  --tk-paper: #f5f6f7;
+  --tk-raised: #fbfcfd;
+  --tk-sunken: #edf0f3;
+  --tk-hover: #e6eaee;
+  --tk-ink: #16191d;
+  --tk-muted: #5b626b;
+  --tk-faint: #5f6670;
+  --tk-rule: #d9dde1;
+  --tk-rule-strong: #b6bdc4;
+  --tk-input: #7b838c;
+  --tk-accent: #155cb5;
 }
 
 .dark body.tk-root,
@@ -240,12 +241,14 @@ body.tk-root [data-tone] {
 
 /* --tk-end: width of the header's last cell and of the announcements' close
    button under it, so their lines meet. */
-.landing-root {
+.landing-root,
+.tk-portal.tk-signin {
   --tk-end: 96px;
 }
 
 @media (min-width: 40rem) {
-  .landing-root {
+  .landing-root,
+  .tk-portal.tk-signin {
     --tk-end: 112px;
   }
 }

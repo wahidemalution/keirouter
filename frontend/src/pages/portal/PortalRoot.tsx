@@ -4,6 +4,7 @@ import { Outlet } from "react-router-dom";
 import { devLoginPortal, fetchPortalStatus } from "../../lib/api";
 import { useBranding } from "../../contexts/BrandingContext";
 import { useTheme } from "../../components/ThemeProvider";
+import { PublicDock, PublicNavBar } from "../../components/PublicNav";
 import { Button } from "../../components/ui";
 import { PORTAL } from "../../components/tk/heroLetters";
 import { sharks } from "../../components/tk/heroScenes";
@@ -20,7 +21,7 @@ const CTA = "min-h-11 px-5 text-[14px] font-semibold";
 
 function SignInCard({ devLogin }: { devLogin: boolean }) {
   const { branding, logoSrc } = useBranding();
-  const { resolved } = useTheme();
+  const { resolved, setTheme } = useTheme();
   const siteKey = useTurnstileSiteKey();
   const [token, setToken] = useState("");
   const failed = new URLSearchParams(window.location.search).get("turnstile") === "failed";
@@ -41,18 +42,26 @@ function SignInCard({ devLogin }: { devLogin: boolean }) {
 
   return (
     // data-theme: the hero's scene takes its colours from it.
-    <div className="tk-portal flex min-h-dvh bg-canvas text-fg" data-theme={resolved}>
-      <div className="tk-frame flex flex-col pt-[env(safe-area-inset-top)]">
-        <header className="flex h-14 shrink-0 items-center gap-2.5 px-4 lg:px-6">
-          {branding.logo_url ? (
-            <img src={logoSrc} alt={branding.name || "KeiRouter"} className="h-8 max-w-[180px] object-contain object-left" />
-          ) : (
-            <>
-              <TkLogo size={32} className="text-fg" />
-              <span className="tk-display truncate text-[15px] sm:text-[17px]">{branding.name || "KeiRouter"}</span>
-            </>
-          )}
-        </header>
+    <div className="tk-portal tk-signin min-h-dvh bg-canvas text-fg" data-theme={resolved}>
+      <header className="sticky top-0 z-30 bg-canvas pt-[env(safe-area-inset-top)]">
+        <PublicNavBar
+          active="portal"
+          theme={resolved}
+          onToggleTheme={() => setTheme(resolved === "dark" ? "light" : "dark")}
+          brand={
+            branding.logo_url ? (
+              <img src={logoSrc} alt={branding.name || "KeiRouter"} className="h-8 max-w-[180px] object-contain object-left" />
+            ) : (
+              <>
+                <TkLogo size={32} className="text-fg" />
+                <strong className="tk-display truncate text-[15px] max-[339px]:sr-only sm:text-[17px]">{branding.name || "KeiRouter"}</strong>
+              </>
+            )
+          }
+        />
+      </header>
+      <PublicDock active="portal" />
+      <div className="tk-frame min-h-[calc(100dvh-var(--tk-header))] pb-[calc(72px+env(safe-area-inset-bottom))] lg:pb-0">
         <main className="tk-row">
           <PageHero scene={sharks} rows={PORTAL} />
           <div className="tk-row border-b border-line lg:grid lg:grid-cols-[var(--tk-rail)_minmax(0,1fr)]">
