@@ -19,19 +19,26 @@
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="color-scheme" content="light dark" />
+    <!-- Page colour of the public site and portal (--tk-paper in tk.css) while
+         the app loads, so the dashboard's never shows. App.tsx keeps .tk-site. -->
+    <style>
+      html.tk-site, html.tk-site body { background-color: #f5f6f7; }
+      html.tk-site.dark, html.tk-site.dark body { background-color: #0f0f0e; }
+    </style>
     <!-- Apply the saved theme before first paint so dark mode never flashes
          white while the app bundle downloads. Mirrors ThemeProvider. -->
     <script>
       try {
         var path = location.pathname;
         var dark = function (t) { return t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches); };
-        // Public pages (PublicLayout) and the portal keep their own theme and
-        // default to dark; the dashboard defaults to light.
-        var on = /^\/(bansos|model|token-pack|9router|hosting-9router|ketentuan(\/hosting-9router)?)?\/?$/.test(path)
-          ? localStorage.getItem("keirouter-public-theme") !== "light"
-          : /^\/portal(\/|$)/.test(path)
-            ? (function (t) { return t ? dark(t) : true; })(localStorage.getItem("keirouter-portal-theme"))
-            : dark(localStorage.getItem("keirouter-theme"));
+        // Public pages (PublicLayout) and the portal keep their own theme key.
+        // All open light; public pages have no "system" choice.
+        var isPublic = /^\/(bansos|model|token-pack|9router|hosting-9router|ketentuan(\/hosting-9router)?)?\/?$/.test(path);
+        var isPortal = /^\/portal(\/|$)/.test(path);
+        var on = isPublic
+          ? localStorage.getItem("keirouter-public-theme") === "dark"
+          : dark(localStorage.getItem(isPortal ? "keirouter-portal-theme" : "keirouter-theme"));
+        if (isPublic || isPortal) document.documentElement.classList.add("tk-site");
         if (on) document.documentElement.classList.add("dark");
       } catch (e) {}
     </script>

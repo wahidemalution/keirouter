@@ -15,18 +15,17 @@ import { useTkScope } from "../lib/tk/scope";
 
 type Theme = "light" | "dark";
 
-// Separate from the dashboard theme key: the dashboard's light default must
-// not switch public pages away from their dark default. Read by index.html.
+// Separate from the dashboard and portal theme keys. Read by index.html too,
+// which sets the same default before the first paint.
 const THEME_STORAGE_KEY = "keirouter-public-theme";
 export const TELEGRAM_URL = "https://t.me/+F2C4PaeMgv1hYjE1";
 
+/** Light until the visitor picks dark, whatever the system prefers. */
 function storedTheme(): Theme {
   try {
-    if (localStorage.getItem(THEME_STORAGE_KEY) === "light") return "light";
-    // Public pages open in dark mode until the visitor picks a theme.
-    return "dark";
+    return localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
   } catch {
-    return "dark";
+    return "light";
   }
 }
 

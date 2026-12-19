@@ -1,9 +1,9 @@
-import { lazy, Suspense } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { lazy, Suspense, useLayoutEffect } from "react";
+import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthGate } from "./components/AuthGate";
 import { Layout } from "./components/Layout";
 import { AdminBrandingProvider, PortalBrandingProvider } from "./contexts/BrandingContext";
-import { PORTAL_THEME_KEY, ThemeProvider } from "./components/ThemeProvider";
+import { PORTAL_THEME_KEY, SEPARATE_THEME_PATH, ThemeProvider } from "./components/ThemeProvider";
 import { routeLoaders } from "./routePreload";
 import { DASHBOARD_PREFIX, dashboard } from "./lib/dashboardRoutes";
 import { SHOW_HOSTING } from "./lib/publicFlags";
@@ -71,6 +71,12 @@ function PageFallback() {
 }
 
 export function App() {
+  const { pathname } = useLocation();
+  // Set first by index.html, which also holds the colours behind this class.
+  useLayoutEffect(() => {
+    document.documentElement.classList.toggle("tk-site", SEPARATE_THEME_PATH.test(pathname));
+  }, [pathname]);
+
   return (
     <Suspense fallback={<PageFallback />}>
       <Routes>
@@ -86,7 +92,7 @@ export function App() {
         <Route path="/ketentuan" element={<PublicTerms />} />
         <Route path="/ketentuan/hosting-9router" element={<Navigate to="/ketentuan#hosting" replace />} />
         <Route path="portal" element={
-          <ThemeProvider storageKey={PORTAL_THEME_KEY} defaultTheme="dark" scoped>
+          <ThemeProvider storageKey={PORTAL_THEME_KEY} scoped>
             <PortalBrandingProvider>
               <PortalRoot />
             </PortalBrandingProvider>
