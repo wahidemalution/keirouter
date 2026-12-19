@@ -92,15 +92,17 @@ export function TkIntro({
   id,
   title,
   intro,
+  label = "tentang",
   children,
 }: {
   id?: string;
   title: ReactNode;
   intro: string;
+  label?: string;
   children?: ReactNode;
 }) {
   return (
-    <TkSection label="tentang" id={id}>
+    <TkSection label={label} id={id}>
       <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between lg:gap-10">
         <div className="max-w-xl">
           <h1 className="tk-display text-[26px] leading-tight text-[var(--ink)] lg:text-[30px]">{title}</h1>

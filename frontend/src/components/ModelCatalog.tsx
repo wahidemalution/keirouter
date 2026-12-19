@@ -10,7 +10,8 @@ import type { PublicModel } from "../lib/publicApi";
 import { familySlug } from "../lib/providerResolve";
 import { modelDiscount } from "../lib/modelDiscount";
 import { groupByVendor, vendorOf, type VendorGroup } from "../lib/modelVendor";
-import { fmtCount, fmtInt, fmtRate } from "../lib/format";
+import { usePublicCopy } from "../lib/publicLanguage";
+import { fmtCount, fmtRate } from "../lib/format";
 
 export { familySlug, resolveProvider } from "../lib/providerResolve";
 
@@ -48,17 +49,18 @@ export const fmtShort = (n: number) => (n > 0 ? fmtCompact.format(n) : "0");
 
 // Context windows read as "1M", "1,05M" or "128K". Exact binary sizes
 // (1048576, 131072) round to their familiar names.
-export const fmtContext = (tokens: number) => {
-  const fmt = (n: number, unit: string) => `${n.toLocaleString("id-ID", { maximumFractionDigits: 2 })}${unit}`;
+export const fmtContext = (tokens: number, locale = "id-ID") => {
+  const fmt = (n: number, unit: string) => `${n.toLocaleString(locale, { maximumFractionDigits: 2 })}${unit}`;
   if (tokens >= 1_000_000) return tokens % 1_048_576 === 0 ? fmt(tokens / 1_048_576, "M") : fmt(tokens / 1_000_000, "M");
   if (tokens >= 1_000) return tokens % 1_024 === 0 ? fmt(tokens / 1_024, "K") : fmt(tokens / 1_000, "K");
-  return fmtInt.format(tokens);
+  return tokens.toLocaleString(locale);
 };
 
 const FOCUS = "focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--green)]";
 
 /** Logo, model ID (click to copy), then context size and capabilities. */
 function ModelName({ model }: { model: PublicModel }) {
+  const { t, locale, count } = usePublicCopy();
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -78,8 +80,8 @@ function ModelName({ model }: { model: PublicModel }) {
         <button
           type="button"
           onClick={copy}
-          title="Salin ID model"
-          aria-label={`Salin ID model ${model.model_id}`}
+          title={t("Salin ID model", "Copy model ID")}
+          aria-label={t(`Salin ID model ${model.model_id}`, `Copy model ID ${model.model_id}`)}
           className={`group flex min-h-11 max-w-full items-center gap-2 text-left sm:min-h-8 ${FOCUS}`}
         >
           <span className="min-w-0 font-mono text-[14px] font-semibold text-[var(--ink)] [overflow-wrap:anywhere] group-hover:underline group-active:text-[var(--green)]">
@@ -90,11 +92,11 @@ function ModelName({ model }: { model: PublicModel }) {
           ) : (
             <Copy className="h-3.5 w-3.5 shrink-0 text-[var(--muted)] group-hover:text-[var(--ink)]" aria-hidden="true" />
           )}
-          <span className="sr-only" aria-live="polite">{copied ? "Tersalin" : ""}</span>
+          <span className="sr-only" aria-live="polite">{copied ? t("Tersalin", "Copied") : ""}</span>
         </button>
         <div className="flex min-h-[18px] flex-wrap items-center gap-x-3 text-[12px] text-[var(--muted)]">
           {model.context_tokens ? (
-            <span title={`Konteks ${fmtInt.format(model.context_tokens)} token`}>{fmtContext(model.context_tokens)} konteks</span>
+            <span title={t(`Konteks ${count(model.context_tokens)} token`, `${count(model.context_tokens)} token context`)}>{t(`${fmtContext(model.context_tokens, locale)} konteks`, `${fmtContext(model.context_tokens, locale)} context`)}</span>
           ) : null}
           <ModelCapabilityIcons capabilities={model.capabilities} bare />
         </div>
@@ -106,17 +108,18 @@ function ModelName({ model }: { model: PublicModel }) {
 // The best price, the official price it beats, and for market prices the
 // most a request can cost now (skipped when it repeats the official price).
 function PriceLines({ value, official, max }: { value: number; official?: number | null; max?: number | null }) {
+  const { t, rate: fmtRate } = usePublicCopy();
   return (
     <>
       <span className="block text-[14px] font-semibold text-[var(--ink)]">{fmtRate(value)}</span>
       {official != null && official > value && (
         <span className="block text-[12px] text-[var(--muted)]">
-          <span className="sr-only">Harga resmi </span>
+          <span className="sr-only">{t("Harga resmi ", "Official rate ")}</span>
           <s>{fmtRate(official)}</s>
         </span>
       )}
       {max != null && max > value && max !== official && (
-        <span className="block text-[12px] text-[var(--muted)]">maks. {fmtRate(max)}</span>
+        <span className="block text-[12px] text-[var(--muted)]">{t("maks.", "max.")} {fmtRate(max)}</span>
       )}
     </>
   );
@@ -124,22 +127,24 @@ function PriceLines({ value, official, max }: { value: number; official?: number
 
 // A market price's discount is only the best case, and labelled as such.
 function Discount({ model }: { model: PublicModel }) {
+  const { t } = usePublicCopy();
   const live = model.price_basis === "live";
   const pct = modelDiscount(model);
   if (pct <= 0) return <span className="text-[var(--muted)]">-</span>;
   return (
     <span
       className="whitespace-nowrap text-[var(--ok)]"
-      title={live ? "Diskon terbesar saat ini, untuk request yang dapat harga termurah" : "Dibanding harga resmi model"}
+      title={live ? t("Diskon terbesar saat ini untuk penawaran termurah", "Highest current discount for the lowest-priced offer") : t("Dibanding harga resmi model", "Compared with the official model rate")}
     >
-      {live ? `Up to ${pct}% OFF` : `${pct}% OFF`}
-      <span className="sr-only"> dari harga resmi</span>
+      {live ? t(`Hingga ${pct}%`, `Up to ${pct}% off`) : t(`${pct}% hemat`, `${pct}% off`)}
+      <span className="sr-only">{t(" dari harga resmi", " compared with official rates")}</span>
     </span>
   );
 }
 
 // Each row owns its popup, mounted only while open.
 function DetailButton({ model }: { model: PublicModel }) {
+  const { t } = usePublicCopy();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   if (model.sold_out || model.has_detail !== true) return null;
@@ -152,30 +157,31 @@ function DetailButton({ model }: { model: PublicModel }) {
         onClick={() => setOpen(true)}
         className={`min-h-11 whitespace-pre px-2 font-mono text-[13px] text-[var(--ink)] hover:bg-[var(--ink)] hover:text-[var(--bg)] active:opacity-80 ${FOCUS}`}
       >
-        [ detail<span className="sr-only"> {model.model_id}</span> ]
+        [ {t("detail", "details")}<span className="sr-only"> {model.model_id}</span> ]
       </button>
       {open && <ModelDetailDialog model={model.name} open onClose={() => setOpen(false)} returnFocusRef={ref} />}
     </>
   );
 }
 
-const SOLD_OUT = "Sold out. Belum ada penawaran yang memenuhi harga.";
+
 const CELL = "px-3 py-3 text-right align-top font-mono whitespace-nowrap tabular-nums";
 
 function ModelRow({ model: m }: { model: PublicModel }) {
+  const { t, rate: fmtRate } = usePublicCopy();
   const live = m.price_basis === "live";
   return (
     <tr className="border-t border-[var(--line)] transition-colors hover:bg-[var(--paper)]">
       <th scope="row" className="py-2 pl-4 pr-3 text-left font-normal lg:pl-6"><ModelName model={m} /></th>
       {m.sold_out ? (
-        <td colSpan={5} className="py-3 pl-3 pr-4 text-right text-[var(--muted)] lg:pr-6">{SOLD_OUT}</td>
+        <td colSpan={5} className="py-3 pl-3 pr-4 text-right text-[var(--muted)] lg:pr-6">{t("Belum ada penawaran yang memenuhi batas harga.", "No available offers meet the price limit.")}</td>
       ) : (
         <>
           <td className={CELL}><PriceLines value={m.input_per_m} official={m.official_input_per_m} max={live ? m.max_input_per_m : null} /></td>
           <td className={CELL}><PriceLines value={m.output_per_m} official={m.official_output_per_m} max={live ? m.max_output_per_m : null} /></td>
           <td className={`${CELL} text-[12px] text-[var(--muted)]`}>
-            <span className="block whitespace-nowrap">cache baca {fmtRate(m.cached_per_m)}</span>
-            <span className="block whitespace-nowrap">cache tulis {fmtRate(m.cache_write_per_m)}</span>
+            <span className="block whitespace-nowrap">{t("cache baca", "cache read")} {fmtRate(m.cached_per_m)}</span>
+            <span className="block whitespace-nowrap">{t("cache tulis", "cache write")} {fmtRate(m.cache_write_per_m)}</span>
           </td>
           <td className={CELL}><Discount model={m} /></td>
           <td className="py-2 pl-1 pr-2 text-right align-top lg:pr-4"><DetailButton model={m} /></td>
@@ -186,12 +192,13 @@ function ModelRow({ model: m }: { model: PublicModel }) {
 }
 
 function ModelItem({ model: m }: { model: PublicModel }) {
+  const { t, rate: fmtRate } = usePublicCopy();
   const live = m.price_basis === "live";
   return (
     <li className="border-t border-[var(--line)] px-4 py-3">
       <ModelName model={m} />
       {m.sold_out ? (
-        <p className="mt-2 text-[13px] text-[var(--muted)]">{SOLD_OUT}</p>
+        <p className="mt-2 text-[13px] text-[var(--muted)]">{t("Belum ada penawaran yang memenuhi batas harga.", "No available offers meet the price limit.")}</p>
       ) : (
         <>
           <dl className="mt-3 grid grid-cols-2 gap-3 @min-[560px]:grid-cols-4 font-mono text-[12px] tabular-nums">
@@ -204,11 +211,11 @@ function ModelItem({ model: m }: { model: PublicModel }) {
               <dd><PriceLines value={m.output_per_m} official={m.official_output_per_m} max={live ? m.max_output_per_m : null} /></dd>
             </div>
             <div>
-              <dt className="text-[var(--muted)]">Cache baca</dt>
+              <dt className="text-[var(--muted)]">{t("Cache baca", "Cache read")}</dt>
               <dd className="text-[var(--ink)]">{fmtRate(m.cached_per_m)}</dd>
             </div>
             <div>
-              <dt className="text-[var(--muted)]">Cache tulis</dt>
+              <dt className="text-[var(--muted)]">{t("Cache tulis", "Cache write")}</dt>
               <dd className="text-[var(--ink)]">{fmtRate(m.cache_write_per_m)}</dd>
             </div>
           </dl>
@@ -226,6 +233,7 @@ const TH = "px-3 py-3 text-right font-normal whitespace-nowrap";
 
 /** Price list. Groups with a label get a heading row above their models. */
 function ModelList({ groups }: { groups: VendorGroup<PublicModel>[] }) {
+  const { t, count: fmtCount } = usePublicCopy();
   const heading = (g: VendorGroup<PublicModel>): ReactNode => (
     <>{g.label} <span className="tabular-nums">· {fmtCount(g.models.length)}</span></>
   );
@@ -249,8 +257,8 @@ function ModelList({ groups }: { groups: VendorGroup<PublicModel>[] }) {
               <th scope="col" className={TH}>Input</th>
               <th scope="col" className={TH}>Output</th>
               <th scope="col" className={TH}>Cache</th>
-              <th scope="col" className={TH}>Diskon</th>
-              <th scope="col"><span className="sr-only">Detail</span></th>
+              <th scope="col" className={TH}>{t("Diskon", "Savings")}</th>
+              <th scope="col"><span className="sr-only">{t("Detail", "Details")}</span></th>
             </tr>
           </thead>
           {groups.map((g) => (
@@ -270,6 +278,7 @@ function ModelList({ groups }: { groups: VendorGroup<PublicModel>[] }) {
 }
 
 function FilterButton({ active, onClick, count, children }: { active: boolean; onClick: () => void; count: number; children: ReactNode }) {
+  const { count: fmtCount } = usePublicCopy();
   return (
     <button
       type="button"
@@ -295,6 +304,7 @@ const PROMPT_FIELD = "tk-prompt-field h-11 min-w-0 flex-1 bg-transparent text-[1
 
 /** The /model list. Search matches name, model ID and vendor label. */
 export function ModelBrowser({ models, loading = false }: { models: PublicModel[]; loading?: boolean }) {
+  const { t, count: fmtCount } = usePublicCopy();
   const [vendor, setVendor] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const vendors = useMemo(() => groupByVendor(models), [models]);
@@ -328,12 +338,12 @@ export function ModelBrowser({ models, loading = false }: { models: PublicModel[
     return (
       // Screen-high, so the footer starts out of view and the list cannot push it.
       <div className="min-h-dvh border-t border-[var(--line)] pt-32 text-center">
-        <TkLoader label="Memuat model" />
+        <TkLoader label={t("Memuat model", "Loading models")} />
       </div>
     );
   }
   if (models.length === 0) {
-    return <p className="border-t border-[var(--line)] px-4 py-12 text-center text-sm text-[var(--muted)]">Belum ada model tersedia.</p>;
+    return <p className="border-t border-[var(--line)] px-4 py-12 text-center text-sm text-[var(--muted)]">{t("Belum ada model tersedia.", "No models are available right now.")}</p>;
   }
 
   return (
@@ -344,11 +354,11 @@ export function ModelBrowser({ models, loading = false }: { models: PublicModel[
           never wrap into rows. */}
       <div
         role="group"
-        aria-label="Filter model berdasarkan provider"
+        aria-label={t("Filter model berdasarkan provider", "Filter models by provider")}
         className="hidden pb-4 min-[72rem]:sticky min-[72rem]:top-(--tk-header) min-[72rem]:block min-[72rem]:max-h-[calc(100dvh-var(--tk-header))] min-[72rem]:self-start min-[72rem]:overflow-y-auto"
       >
-        <div className="flex min-h-14 items-center px-6"><TkLabel>provider</TkLabel></div>
-        <FilterButton active={vendor === null} onClick={() => pickVendor(null)} count={models.length}>Semua</FilterButton>
+        <div className="flex min-h-14 items-center px-6"><TkLabel>{t("provider", "provider")}</TkLabel></div>
+        <FilterButton active={vendor === null} onClick={() => pickVendor(null)} count={models.length}>{t("Semua", "All")}</FilterButton>
         {vendors.map((v) => (
           <FilterButton key={v.id} active={vendor === v.id} onClick={() => pickVendor(v.id)} count={v.models.length}>
             {v.label}
@@ -362,30 +372,30 @@ export function ModelBrowser({ models, loading = false }: { models: PublicModel[
             stick past this box. */}
         <div className="max-sm:contents sm:sticky sm:top-(--tk-header) sm:z-10 sm:grid sm:grid-cols-2 sm:border-b sm:border-[var(--line)] sm:bg-[var(--bg)] min-[72rem]:grid-cols-1">
           <label className={`${PROMPT} max-sm:sticky max-sm:top-(--tk-header) max-sm:z-10 max-sm:border-b max-sm:border-[var(--line)] max-sm:bg-[var(--bg)]`}>
-            <TkLabel>cari</TkLabel>
+            <TkLabel>{t("cari", "search")}</TkLabel>
             <input
               type="search"
               value={query}
               onChange={(e) => search(e.target.value)}
-              placeholder="Cari model atau provider…"
+              placeholder={t("Cari model atau provider…", "Search models or providers…")}
               className={PROMPT_FIELD}
             />
           </label>
           <label className={`${PROMPT} border-[var(--line)] max-sm:border-b sm:border-l min-[72rem]:hidden`}>
-            <TkLabel>provider</TkLabel>
+            <TkLabel>{t("provider", "provider")}</TkLabel>
             <select value={vendor ?? ""} onChange={(e) => pickVendor(e.target.value || null)} className={PROMPT_FIELD}>
-              <option value="">Semua ({fmtCount(models.length)})</option>
+              <option value="">{t("Semua", "All")} ({fmtCount(models.length)})</option>
               {vendors.map((v) => (
                 <option key={v.id} value={v.id}>{v.label} ({fmtCount(v.models.length)})</option>
               ))}
             </select>
           </label>
         </div>
-        <p className="sr-only" aria-live="polite">Menampilkan {fmtCount(shown)} dari {fmtCount(models.length)} model</p>
+        <p className="sr-only" aria-live="polite">{t(`Menampilkan ${fmtCount(shown)} dari ${fmtCount(models.length)} model`, `Showing ${fmtCount(shown)} of ${fmtCount(models.length)} models`)}</p>
         {/* The margin keeps a focused button clear of the header and search. */}
         <div className="[&_button]:scroll-mt-[calc(var(--tk-header)+64px)]">
           {shown === 0 ? (
-            <p className="px-4 py-12 text-center text-sm text-[var(--muted)]">Tidak ada model yang cocok dengan pencarian ini.</p>
+            <p className="px-4 py-12 text-center text-sm text-[var(--muted)]">{t("Tidak ada model yang cocok dengan pencarian ini.", "No models match your search.")}</p>
           ) : (
             <ModelList groups={groups} />
           )}

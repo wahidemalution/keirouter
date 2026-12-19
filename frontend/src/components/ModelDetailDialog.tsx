@@ -10,7 +10,7 @@ import { TkLoader } from "./tk/TkSpinner";
 import { AsciiBar } from "./tk/AsciiCharts";
 import { fetchPublicModelDetail, type PublicModelDetail } from "../lib/publicApi";
 import { agoLabel, detailState, noOffersText, fmtLatency, fmtPct, fmtPricePair, fmtTps } from "../lib/modelDetail";
-import { fmtCount, fmtRate } from "../lib/format";
+import { usePublicCopy } from "../lib/publicLanguage";
 
 const FOCUS = "focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--green)]";
 
@@ -32,6 +32,7 @@ export function ModelDetailDialog({
   onClose: () => void;
   returnFocusRef: RefObject<HTMLElement | null>;
 }) {
+  const { t, locale, count: fmtCount } = usePublicCopy();
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose);
@@ -118,7 +119,7 @@ export function ModelDetailDialog({
 
   const root = returnFocusRef.current?.closest(".landing-root") ?? document.body;
   const data = query.data;
-  const updated = data ? agoLabel(data.as_of ?? data.performance?.as_of ?? null, now) : null;
+  const updated = data ? agoLabel(data.as_of ?? data.performance?.as_of ?? null, now, locale) : null;
 
   return createPortal(
     <div
@@ -140,8 +141,8 @@ export function ModelDetailDialog({
             ref={closeRef}
             type="button"
             onClick={onClose}
-            aria-label="Tutup"
-            title="Tutup (Esc)"
+            aria-label={t("Tutup", "Close")}
+            title={t("Tutup (Esc)", "Close (Esc)")}
             className={`min-h-11 whitespace-pre px-4 font-mono text-[13px] text-[var(--muted)] transition-colors hover:bg-[var(--ink)] hover:text-[var(--bg)] active:opacity-80 sm:px-6 ${FOCUS}`}
           >
             [ esc ]
@@ -152,19 +153,19 @@ export function ModelDetailDialog({
             {model}
           </h2>
           <p className="mt-1 min-h-[18px] font-mono text-[12px] text-[var(--muted)]">
-            {[updated, query.data ? `${fmtCount(query.data.requests_24h)} request / 24 jam` : null].filter(Boolean).join(" · ")}
+            {[updated, query.data ? t(`${fmtCount(query.data.requests_24h)} request / 24 jam`, `${fmtCount(query.data.requests_24h)} requests / 24h`) : null].filter(Boolean).join(" · ")}
           </p>
         </div>
         <div className="overflow-y-auto overscroll-contain pb-[env(safe-area-inset-bottom)]">
           {query.data === null ? (
-            <Notice>Detail belum tersedia untuk model ini.</Notice>
+            <Notice>{t("Detail belum tersedia untuk model ini.", "Details aren't available for this model yet.")}</Notice>
           ) : query.data !== undefined ? (
             <DetailBody data={query.data} />
           ) : !showError ? (
             <DetailSkeleton />
           ) : (
             <div className="m-4 flex flex-wrap items-center justify-between gap-3 border border-[var(--line)] px-3 py-2 sm:m-6" role="alert">
-              <p className="text-[13px] text-[var(--ink)]">Detail model gagal dimuat.</p>
+              <p className="text-[13px] text-[var(--ink)]">{t("Detail model gagal dimuat.", "We couldn't load model details.")}</p>
               <button
                 type="button"
                 onClick={() => {
@@ -173,7 +174,7 @@ export function ModelDetailDialog({
                 aria-disabled={query.isFetching}
                 className={`min-h-[44px] border border-[var(--line)] bg-[var(--paper)] px-4 font-mono text-[13px] text-[var(--ink)] transition-colors hover:border-[var(--line-strong)] aria-disabled:opacity-60 ${FOCUS}`}
               >
-                {query.isFetching ? "Memuat…" : "Coba lagi"}
+                {query.isFetching ? t("Memuat…", "Loading…") : t("Coba lagi", "Try again")}
               </button>
             </div>
           )}
@@ -185,9 +186,10 @@ export function ModelDetailDialog({
 }
 
 function DetailSkeleton() {
+  const { t } = usePublicCopy();
   return (
     <div aria-busy="true" className="grid min-h-[320px] place-items-center">
-      <TkLoader label="Memuat detail model" />
+      <TkLoader label={t("Memuat detail model", "Loading model details")} />
     </div>
   );
 }
@@ -201,30 +203,31 @@ function Notice({ children }: { children: string }) {
 }
 
 function DetailBody({ data }: { data: PublicModelDetail }) {
+  const { t, locale, count: fmtCount, rate: fmtRate } = usePublicCopy();
   const state = detailState(data);
   const best = data.best;
   const routes = data.performance?.routes ?? [];
   const median = state === "ok" && data.median_discount_pct != null
-    ? `median ${fmtPct(data.median_discount_pct)}${data.offer_count != null ? ` dari ${fmtCount(data.offer_count)} penawaran` : ""}`
+    ? `median ${fmtPct(data.median_discount_pct, locale)}${data.offer_count != null ? t(` dari ${fmtCount(data.offer_count)} penawaran`, ` across ${fmtCount(data.offer_count)} offers`) : ""}`
     : null;
 
   return (
     <>
       {state === "unavailable" || best == null ? (
-        <Notice>Data pasar sedang tidak tersedia</Notice>
+        <Notice>{t("Data pasar sedang tidak tersedia", "Market data is currently unavailable")}</Notice>
       ) : state === "no-offers" ? (
-        <Notice>{noOffersText(data)}</Notice>
+        <Notice>{noOffersText(data, locale)}</Notice>
       ) : (
         <div className="grid grid-cols-1 border-b border-[var(--line)] sm:grid-cols-2">
           <div className="px-4 py-5 sm:px-6">
-            <p className="font-mono text-[12px] text-[var(--muted)]">hemat hingga</p>
+            <p className="font-mono text-[12px] text-[var(--muted)]">{t("hemat hingga", "save up to")}</p>
             <p className="tk-display mt-1 text-[40px] leading-none tabular-nums">
-              {best.discount_pct != null ? `${fmtPct(best.discount_pct)} OFF` : "-"}
+              {best.discount_pct != null ? t(`${fmtPct(best.discount_pct, locale)}`, `${fmtPct(best.discount_pct, locale)} off`) : "-"}
             </p>
             {median && <p className="mt-2 font-mono text-[12px] text-[var(--muted)]">{median}</p>}
           </div>
           <div className="border-t border-[var(--line)] px-4 py-5 sm:border-l sm:border-t-0 sm:px-6">
-            <p className="font-mono text-[12px] text-[var(--muted)]">mulai dari, per 1M token</p>
+            <p className="font-mono text-[12px] text-[var(--muted)]">{t("mulai dari, per 1M token", "from, per 1M tokens")}</p>
             <dl className="mt-2 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1 font-mono tabular-nums">
               <dt className="text-[12px] text-[var(--muted)]">input</dt>
               <dd className="text-right text-[16px]">{fmtRate(best.input_per_m)}</dd>
@@ -245,6 +248,7 @@ type Route = NonNullable<PublicModelDetail["performance"]>["routes"][number];
 // in the theme accent like the portal's bars, is the share of the official
 // price the customer saves there.
 function ProviderList({ routes }: { routes: Route[] }) {
+  const { t } = usePublicCopy();
   const titleId = useId();
   const cheapest = routes.findIndex((r) => r.input_per_m != null);
   return (
@@ -253,7 +257,7 @@ function ProviderList({ routes }: { routes: Route[] }) {
         <h3 id={titleId} className="font-mono text-[12px] text-[var(--muted)]">
           $ provider · {routes.length}
         </h3>
-        <p className="font-mono text-[11px] text-[var(--muted)]">harga per 1M · performa 24 jam</p>
+        <p className="font-mono text-[11px] text-[var(--muted)]">{t("harga per 1M · performa 24 jam", "rates per 1M · 24h performance")}</p>
       </div>
       <ol>
         {routes.map((r, i) => (
@@ -265,10 +269,11 @@ function ProviderList({ routes }: { routes: Route[] }) {
 }
 
 function ProviderRow({ route: r, n, cheapest }: { route: Route; n: number; cheapest: boolean }) {
+  const { t, locale } = usePublicCopy();
   const perf = [
-    r.p50_latency_ms != null ? `p50 ${fmtLatency(r.p50_latency_ms)}` : null,
-    r.p95_latency_ms != null ? `p95 ${fmtLatency(r.p95_latency_ms)}` : null,
-    r.tokens_per_sec != null ? fmtTps(r.tokens_per_sec) : null,
+    r.p50_latency_ms != null ? `p50 ${fmtLatency(r.p50_latency_ms, locale)}` : null,
+    r.p95_latency_ms != null ? `p95 ${fmtLatency(r.p95_latency_ms, locale)}` : null,
+    r.tokens_per_sec != null ? fmtTps(r.tokens_per_sec, locale) : null,
   ].filter(Boolean);
   const saved = Math.min(100, Math.max(0, r.discount_pct ?? 0));
   return (
@@ -279,10 +284,10 @@ function ProviderRow({ route: r, n, cheapest }: { route: Route; n: number; cheap
         <span aria-hidden="true" className="w-5 font-mono text-[12px] text-[var(--muted)]">{String(n).padStart(2, "0")}</span>
         <span className="min-w-0 flex-1 text-[14px] font-medium">
           {r.name}
-          {cheapest && <span className="ml-2 whitespace-nowrap font-mono text-[11px] font-normal text-[var(--muted)]">[ termurah ]</span>}
+          {cheapest && <span className="ml-2 whitespace-nowrap font-mono text-[11px] font-normal text-[var(--muted)]">[ {t("termurah", "lowest price")} ]</span>}
         </span>
-        <span className="order-last w-full pl-9 font-mono text-[13px] tabular-nums sm:order-none sm:w-auto sm:pl-0">{fmtPricePair(r.input_per_m, r.output_per_m)}</span>
-        <span className="w-12 text-right font-mono text-[13px] tabular-nums">{fmtPct(r.discount_pct)}</span>
+        <span className="order-last w-full pl-9 font-mono text-[13px] tabular-nums sm:order-none sm:w-auto sm:pl-0">{fmtPricePair(r.input_per_m, r.output_per_m, locale)}</span>
+        <span className="w-12 text-right font-mono text-[13px] tabular-nums">{fmtPct(r.discount_pct, locale)}</span>
       </div>
       {r.discount_pct != null && (
         <AsciiBar pct={saved} color="text-[var(--green)]" fill="bg-[var(--bg)]" className="ml-9 mt-2" />

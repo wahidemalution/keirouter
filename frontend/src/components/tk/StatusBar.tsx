@@ -1,4 +1,4 @@
-import { fmtCount } from "../../lib/format";
+import { usePublicCopy } from "../../lib/publicLanguage";
 import { TkLabel } from "./TkLabel";
 
 /**
@@ -6,19 +6,20 @@ import { TkLabel } from "./TkLabel";
  * known. Phones stack the figures, label left and value right.
  */
 export function StatusBar({ figures }: { figures: { label: string; value: number | null }[] }) {
+  const { t, count: fmtCount } = usePublicCopy();
   const live = figures.some((figure) => figure.value !== null);
   return (
-    <section aria-label="Statistik layanan" className="tk-row lg:grid lg:grid-cols-[var(--tk-rail)_minmax(0,1fr)]">
+    <section aria-label={t("Statistik layanan", "Service statistics")} className="tk-row lg:grid lg:grid-cols-[var(--tk-rail)_minmax(0,1fr)]">
       <div className="flex items-center justify-between gap-3 px-4 py-4 lg:px-6">
         <TkLabel>status</TkLabel>
-        <span className="inline-flex items-center gap-2 text-[12px] text-[var(--muted)]" title="Diperbarui otomatis. Request dan token dihitung sepanjang waktu.">
+        <span className="inline-flex items-center gap-2 text-[12px] text-[var(--muted)]" title={t("Diperbarui otomatis. Total request dan token sepanjang waktu.", "Updates automatically. Lifetime request and token totals.")}>
           {live ? (
             <>
               <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" aria-hidden="true" />
-              langsung
+              {t("live", "live")}
             </>
           ) : (
-            "belum tersedia"
+            t("belum tersedia", "unavailable")
           )}
         </span>
       </div>

@@ -15,22 +15,18 @@ import { PageHero } from "../components/tk/PageHero";
 import { TkHeading, TkIntro, TkSection } from "../components/tk/TkSection";
 import { TkLoader } from "../components/tk/TkSpinner";
 import { DISABLED, FOCUS, PRIMARY, SECONDARY } from "../components/tk/styles";
+import { usePublicCopy, publicCopy, type PublicLanguage } from "../lib/publicLanguage";
 import { fetchTokenCatalog, groupOffersByFamily, type TokenOffer } from "../lib/publicApi";
 
 const LINK = `text-[var(--ink)] underline underline-offset-2 hover:opacity-80 ${FOCUS}`;
 const BUY_URL = "/portal/token/buy";
 
-function formatIDR(n: number): string {
-  return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n);
-}
-
-const DECIMAL = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 1 });
-
-/** 20000000 -> "20 juta", 1000000000 -> "1 miliar". */
-function tokenAmount(n: number): string {
-  if (n >= 1_000_000_000) return `${DECIMAL.format(n / 1_000_000_000)} miliar`;
-  if (n >= 1_000_000) return `${DECIMAL.format(n / 1_000_000)} juta`;
-  return new Intl.NumberFormat("id-ID").format(n);
+function tokenAmount(n: number, language: PublicLanguage): string {
+  const { t, locale, count } = publicCopy(language);
+  const decimal = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+  if (n >= 1_000_000_000) return t(`${decimal.format(n / 1_000_000_000)} miliar token`, `${decimal.format(n / 1_000_000_000)} billion tokens`);
+  if (n >= 1_000_000) return t(`${decimal.format(n / 1_000_000)} juta token`, `${decimal.format(n / 1_000_000)} million tokens`);
+  return t(`${count(n)} token`, `${count(n)} ${n === 1 ? "token" : "tokens"}`);
 }
 
 function pricePerMillion(p: TokenOffer): number {
@@ -45,6 +41,7 @@ function discountPct(p: TokenOffer, base?: TokenOffer): number {
 }
 
 export default function PublicTokenPackages() {
+  const { t, language } = usePublicCopy();
   const q = useQuery({ queryKey: ["public-token-packages"], queryFn: fetchTokenCatalog, staleTime: 60_000, retry: 1 });
   const data = q.data;
   const onSale = !!data?.on_sale;
@@ -58,40 +55,41 @@ export default function PublicTokenPackages() {
     .filter((g) => g.tokens.length > 0);
 
   useEffect(() => {
-    document.title = "Tokenizer - Token AI Frontier";
-  }, []);
+    document.title = language === "en" ? "Tokenizer - Prepaid Tokens" : "Tokenizer - Paket Token AI";
+  }, [language]);
 
   return (
     <PublicLayout>
       <PageHero scene={jellyfish} rows={TOKEN} />
       <TkIntro
-        title="Token AI Frontier"
-        intro="Beli paket token per family model dengan sekali bayar di depan. Setiap family punya saldo dan masa aktif sendiri."
+        label={t("tentang", "about")}
+        title={t("Paket token, harga tetap", "Prepaid tokens. Predictable spend.")}
+        intro={t("Pilih kuota token untuk kelompok model favoritmu dan ketahui biayanya sejak awal. Sekali bayar, tanpa biaya bulanan. Setiap kelompok model memiliki saldo dan masa aktif terpisah.", "Buy a token allowance for your preferred model group and know the cost upfront. One payment, no monthly fees. Each model group has its own balance and validity period.")}
       />
 
-      <TkSection label="paket" flush>
-        <h2 className="sr-only">Pilih paket</h2>
+      <TkSection label={t("paket", "packages")} flush>
+        <h2 className="sr-only">{t("Pilih paket token", "Choose your token package")}</h2>
         {q.isLoading ? (
           <div className="grid min-h-[320px] place-items-center">
-            <TkLoader label="Memuat paket" />
+            <TkLoader label={t("Memuat paket", "Loading packages")} />
           </div>
         ) : q.isError ? (
           <p role="alert" className="px-4 py-12 text-[14px] text-[var(--muted)] lg:px-6">
-            Daftar paket gagal dimuat. Coba muat ulang halaman.
+            {t("Paket belum berhasil dimuat. Coba muat ulang halaman.", "We couldn't load the packages. Please refresh the page.")}
           </p>
         ) : groups.length === 0 ? (
           <div className="px-4 py-12 lg:px-6">
-            <p className="text-[15px] font-semibold text-[var(--ink)]">Paket token belum tersedia</p>
+            <p className="text-[15px] font-semibold text-[var(--ink)]">{t("Paket token belum tersedia", "Token packages aren't available yet")}</p>
             <p className="mt-1.5 text-[14px] text-[var(--muted)]">
-              Pengumuman pembukaan paket kami kirim di{" "}
-              <a href={TELEGRAM_URL} target="_blank" rel="noopener noreferrer" className={LINK}>grup Telegram</a>.
+              {t("Ikuti kabar pembukaan paket di", "Follow package availability updates in our")}{" "}
+              <a href={TELEGRAM_URL} target="_blank" rel="noopener noreferrer" className={LINK}>{t("grup Telegram", "Telegram community")}</a>.
             </p>
           </div>
         ) : (
           <>
             {!onSale && (
               <p role="status" className="border-b border-[var(--line)] px-4 py-4 text-[14px] text-[var(--muted)] lg:px-6">
-                Pembayaran belum dibuka, jadi paket di bawah belum bisa dibeli.
+                {t("Pembelian paket belum dibuka. Kamu masih bisa melihat pilihan paket di bawah.", "Sales are currently closed, but you can still browse the packages below.")}
               </p>
             )}
             {groups.map((g, i) => (
@@ -105,7 +103,7 @@ export default function PublicTokenPackages() {
                     {g.name}
                   </h3>
                   <p className="mt-1 font-mono text-[13px] text-[var(--muted)] [overflow-wrap:anywhere]">
-                    {g.models.length > 0 ? g.models.join(", ") : "Daftar model belum tersedia"}
+                    {g.models.length > 0 ? g.models.join(", ") : t("Daftar model belum tersedia", "Models are not listed yet")}
                   </p>
                 </div>
                 <ul>
@@ -119,32 +117,31 @@ export default function PublicTokenPackages() {
               </section>
             ))}
             <p className="border-t border-[var(--line)] px-4 py-4 text-[13px] leading-relaxed text-[var(--muted)] lg:px-6">
-              Saldo setiap family terpisah. Token yang dibeli untuk satu family hanya bisa dipakai di model family itu dan
-              tidak bisa dipindah ke family lain. Daftar model setiap family dapat berubah sewaktu-waktu. Rinciannya ada di{" "}
-              <a href="/ketentuan#paket-token" className={LINK}>ketentuan Paket Token</a>.
+              {t("Saldo token hanya berlaku untuk kelompok model yang kamu pilih dan tidak dapat dipindahkan ke kelompok lain. Daftar model dapat berubah sewaktu-waktu. Baca selengkapnya di", "Tokens are valid only for your selected model group and cannot be transferred. Included models may change over time. See the full")}{" "}
+              <a href="/ketentuan#paket-token" className={LINK}>{t("ketentuan paket token", "token package terms (Indonesian)")}</a>.
             </p>
           </>
         )}
       </TkSection>
 
-      <TkSection label="model" flush>
+      <TkSection label={t("model", "models")} flush>
         <div className="px-4 pb-6 lg:px-6 lg:pt-8">
-          <TkHeading title="Model per family" />
+          <TkHeading title={t("Model yang termasuk dalam paket", "Models included in each group")} />
         </div>
         {q.isLoading ? (
-          <TkLoader label="Memuat model" className="px-4 pb-8 lg:px-6" />
+          <TkLoader label={t("Memuat model", "Loading models")} className="px-4 pb-8 lg:px-6" />
         ) : q.isError ? (
-          <p role="alert" className="px-4 pb-8 text-[14px] text-[var(--muted)] lg:px-6">Daftar model gagal dimuat. Coba muat ulang halaman.</p>
+          <p role="alert" className="px-4 pb-8 text-[14px] text-[var(--muted)] lg:px-6">{t("Daftar model gagal dimuat. Coba muat ulang halaman.", "We couldn't load the models. Please refresh the page.")}</p>
         ) : groups.length === 0 ? (
-          <p className="px-4 pb-8 text-[14px] text-[var(--muted)] lg:px-6">Daftar model belum tersedia.</p>
+          <p className="px-4 pb-8 text-[14px] text-[var(--muted)] lg:px-6">{t("Daftar model belum tersedia.", "No models are listed yet.")}</p>
         ) : (
           groups.map((g) => (
             <div key={g.id}>
               <p className="border-t border-[var(--line)] px-4 py-2.5 text-[13px] font-semibold text-[var(--ink)] lg:px-6">{g.name}</p>
               {g.models.length === 0 ? (
-                <p className="border-t border-[var(--line)] px-4 py-3 text-[14px] text-[var(--muted)] lg:px-6">Belum ada model.</p>
+                <p className="border-t border-[var(--line)] px-4 py-3 text-[14px] text-[var(--muted)] lg:px-6">{t("Belum ada model.", "No models yet.")}</p>
               ) : (
-                <ul aria-label={`Model ${g.name}`}>
+                <ul aria-label={t(`Model ${g.name}`, `${g.name} models`)}>
                   {g.models.map((m) => {
                     const maker = modelMaker(m);
                     return (
@@ -174,9 +171,10 @@ function offerLimits(p: TokenOffer, plan: Limits): Limits {
   };
 }
 
-const COUNT = new Intl.NumberFormat("id-ID");
+
 
 function PackageRow({ pkg: p, discount, onSale, limits }: { pkg: TokenOffer; discount: number; onSale: boolean; limits: Limits }) {
+  const { t, language, count, idr: formatIDR } = usePublicCopy();
   return (
     <li
       className={`grid gap-5 border-t border-[var(--line)] px-4 py-6 md:grid-cols-[1fr_1.2fr_160px] md:items-center lg:px-6 ${
@@ -187,59 +185,60 @@ function PackageRow({ pkg: p, discount, onSale, limits }: { pkg: TokenOffer; dis
         <div className="flex flex-wrap items-center gap-2">
           <h4 className="text-[14px] text-[var(--muted)]">{p.name}</h4>
           {p.featured && (
-            <span className="bg-[var(--tag-bg)] px-2 py-0.5 text-[12px] text-[var(--tag-ink)]">Rekomendasi</span>
+            <span className="bg-[var(--tag-bg)] px-2 py-0.5 text-[12px] text-[var(--tag-ink)]">{t("Rekomendasi", "Recommended")}</span>
           )}
         </div>
-        <p className="tk-display mt-2 text-[22px] leading-tight text-[var(--ink)]">{tokenAmount(p.tokens)} token</p>
+        <p className="tk-display mt-2 text-[22px] leading-tight text-[var(--ink)]">{tokenAmount(p.tokens, language)}</p>
         <p className="mt-1 text-[16px] font-semibold tabular-nums text-[var(--ink)]">{formatIDR(p.price_idr)}</p>
       </div>
       <dl className="space-y-1 text-[13px]">
         <div className="flex justify-between gap-3">
-          <dt className="text-[var(--muted)]">Per 1 juta token</dt>
+          <dt className="text-[var(--muted)]">{t("Per 1 juta token", "Per million tokens")}</dt>
           <dd className="tabular-nums text-[var(--ink)]">{formatIDR(pricePerMillion(p))}</dd>
         </div>
         <div className="flex justify-between gap-3">
-          <dt className="text-[var(--muted)]">Masa aktif</dt>
-          <dd className="tabular-nums text-[var(--ink)]">{p.days} hari</dd>
+          <dt className="text-[var(--muted)]">{t("Masa aktif", "Valid for")}</dt>
+          <dd className="tabular-nums text-[var(--ink)]">{t(`${p.days} hari`, `${p.days} ${p.days === 1 ? "day" : "days"}`)}</dd>
         </div>
         {limits.rpm != null && (
           <div className="flex justify-between gap-3">
-            <dt className="text-[var(--muted)]">Request per menit</dt>
-            <dd className="tabular-nums text-[var(--ink)]">{COUNT.format(limits.rpm)} RPM</dd>
+            <dt className="text-[var(--muted)]">{t("Request per menit", "Requests per minute")}</dt>
+            <dd className="tabular-nums text-[var(--ink)]">{count(limits.rpm)} RPM</dd>
           </div>
         )}
         {limits.concurrency != null && (
           <div className="flex justify-between gap-3">
-            <dt className="text-[var(--muted)]">Concurrent request</dt>
-            <dd className="tabular-nums text-[var(--ink)]">{COUNT.format(limits.concurrency)}</dd>
+            <dt className="text-[var(--muted)]">{t("Request bersamaan", "Concurrent requests")}</dt>
+            <dd className="tabular-nums text-[var(--ink)]">{count(limits.concurrency)}</dd>
           </div>
         )}
         {discount > 0 && (
           <div className="flex justify-between gap-3">
-            <dt className="text-[var(--muted)]">Dibanding paket terkecil</dt>
-            <dd className="font-medium tabular-nums text-[var(--green)]">Hemat {discount}%</dd>
+            <dt className="text-[var(--muted)]">{t("Dibanding paket terkecil", "vs. smallest package")}</dt>
+            <dd className="font-medium tabular-nums text-[var(--green)]">{t(`Hemat ${discount}%`, `Save ${discount}%`)}</dd>
           </div>
         )}
       </dl>
       {onSale ? (
         <a href={`${BUY_URL}?package=${encodeURIComponent(p.id)}`} className={p.featured ? PRIMARY : SECONDARY}>
-          Pilih {p.name}
+          {t(`Pilih ${p.name}`, `Choose ${p.name}`)}
         </a>
       ) : (
-        <span aria-disabled="true" className={DISABLED}>Belum dibuka</span>
+        <span aria-disabled="true" className={DISABLED}>{t("Belum dibuka", "Sales closed")}</span>
       )}
     </li>
   );
 }
 
 function DaysAddOn({ pkg: p, family }: { pkg: TokenOffer; family: string }) {
+  const { t, idr: formatIDR } = usePublicCopy();
   return (
     <div className="border-t border-[var(--line)] px-4 py-6 lg:px-6">
       <p className="text-[14px] font-semibold text-[var(--ink)]">
-        Tambahan: {p.name}, <span className="tabular-nums">{formatIDR(p.price_idr)}</span>
+        {t(`Perpanjang masa aktif: +${p.days} hari`, `Extend validity: +${p.days} days`)}, <span className="tabular-nums">{formatIDR(p.price_idr)}</span>
       </p>
       <p className="mt-1 text-[14px] leading-relaxed text-[var(--muted)]">
-        Memperpanjang masa aktif {family} {p.days} hari tanpa menambah token. Hanya bisa dibeli saat saldo {family} masih aktif.
+        {t(`Tambah ${p.days} hari untuk paket ${family} tanpa membeli token tambahan. Hanya tersedia selama saldo ${family} masih aktif.`, `Add ${p.days} days to your ${family} package without buying more tokens. Available while your ${family} balance is active.`)}
       </p>
     </div>
   );

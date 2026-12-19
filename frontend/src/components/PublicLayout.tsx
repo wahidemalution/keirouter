@@ -10,6 +10,7 @@ import { storedDashboardTheme } from "./ThemeProvider";
 import { CELL_FOCUS, externalProps, PublicDock, PublicNavBar, TELEGRAM_URL } from "./PublicNav";
 import { TkLabel } from "./tk/TkLabel";
 import { SHOW_HOSTING } from "../lib/publicFlags";
+import { publicCopy, setPublicLanguage, usePublicCopy } from "../lib/publicLanguage";
 import { useTkScope } from "../lib/tk/scope";
 
 type Theme = "light" | "dark";
@@ -28,28 +29,37 @@ function storedTheme(): Theme {
   }
 }
 
-const FOOTER_LINKS: { label: string; links: { label: string; href: string }[] }[] = [
+const footerLinks = (t: ReturnType<typeof usePublicCopy>["t"]): { label: string; links: { label: string; href: string }[] }[] => [
   {
-    label: "Layanan",
+    label: t("Layanan", "Products"),
     links: [
-      { label: "Model & harga", href: "/model" },
-      { label: "Token AI Frontier", href: "/token-pack" },
+      { label: t("Model & harga", "Models & pricing"), href: "/model" },
+      { label: t("Paket Token AI", "Prepaid tokens"), href: "/token-pack" },
       ...(SHOW_HOSTING ? [{ label: "Hosting 9router", href: "/9router" }] : []),
-      { label: "Bansos", href: "/bansos" },
-      { label: "Portal pengguna", href: "/portal" },
+      { label: t("Bansos", "Free API"), href: "/bansos" },
+      { label: t("Portal pengguna", "User portal"), href: "/portal" },
     ],
   },
   {
-    label: "Bantuan",
+    label: t("Bantuan", "Support"),
     links: [
-      { label: "Komunitas Telegram", href: TELEGRAM_URL },
-      { label: "Ketentuan Layanan", href: "/ketentuan" },
+      { label: t("Komunitas Telegram", "Telegram community"), href: TELEGRAM_URL },
+      { label: t("Ketentuan Layanan", "Terms (Indonesian)"), href: "/ketentuan" },
     ],
   },
 ];
 
 export function PublicLayout({ children }: { children: ReactNode }) {
   useTkScope();
+  const { language: selectedLanguage } = usePublicCopy();
+  const isBilingual = /^\/(?:model|token-pack|bansos)?\/?$/.test(window.location.pathname);
+  const language = isBilingual ? selectedLanguage : "id";
+  const { t } = publicCopy(language);
+  useEffect(() => {
+    const previous = document.documentElement.lang;
+    document.documentElement.lang = language;
+    return () => { document.documentElement.lang = previous; };
+  }, [language]);
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const [active] = useState(() => {
     const p = window.location.pathname;
@@ -80,20 +90,20 @@ export function PublicLayout({ children }: { children: ReactNode }) {
   return (
     <div className="landing-root relative min-h-dvh overflow-x-clip" data-theme={theme}>
       <header className="sticky top-0 z-30 bg-[var(--nav-surface)]">
-        <PublicNavBar active={active} theme={theme} onToggleTheme={toggleTheme} />
-        <NotificationTicker onOpen={() => setAnnouncementOpen(true)} />
+        <PublicNavBar active={active} theme={theme} onToggleTheme={toggleTheme} language={language} onToggleLanguage={isBilingual ? () => setPublicLanguage(language === "id" ? "en" : "id") : undefined} />
+        <NotificationTicker onOpen={() => setAnnouncementOpen(true)} label={t("Pengumuman", "Announcements")} closeLabel={t("Tutup pengumuman", "Dismiss announcements")} />
         {/* Its top border is the header's bottom line, kept inside the frame. */}
         <div className="tk-frame relative border-t border-[var(--line)]">
-          <NotificationPopup open={announcementOpen} onClose={() => setAnnouncementOpen(false)} />
+          <NotificationPopup open={announcementOpen} onClose={() => setAnnouncementOpen(false)} title={t("Pengumuman", "Announcements")} />
         </div>
       </header>
 
-      <PublicDock active={active} />
+      <PublicDock active={active} language={language} />
 
       <main className="tk-frame relative z-10">{children}</main>
 
       <footer className="tk-frame tk-row relative z-10 pb-[calc(72px+env(safe-area-inset-bottom))] lg:pb-0">
-        {FOOTER_LINKS.map((group) => (
+        {footerLinks(t).map((group) => (
           <div key={group.label} className="border-b border-[var(--line)] lg:grid lg:grid-cols-[var(--tk-rail)_minmax(0,1fr)]">
             <div className="px-4 pt-4 lg:flex lg:items-center lg:px-6 lg:py-3">
               <TkLabel>{group.label}</TkLabel>
@@ -114,7 +124,7 @@ export function PublicLayout({ children }: { children: ReactNode }) {
           </div>
         ))}
         <div className="flex flex-col gap-2 px-4 py-6 text-[12px] text-[var(--muted)] lg:flex-row lg:justify-between lg:px-6">
-          <p>Gateway AI pay-as-you-go. Satu API key untuk model frontier, bayar sesuai token yang dipakai.</p>
+          <p>{t("Akses berbagai model AI dari satu gateway. Bayar sesuai kebutuhan, bukan langganan.", "Multiple AI models, one gateway. Flexible pricing without a subscription.")}</p>
           <p className="shrink-0">© {new Date().getFullYear()} Tokenizer</p>
         </div>
       </footer>
