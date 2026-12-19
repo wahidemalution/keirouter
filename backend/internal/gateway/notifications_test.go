@@ -63,11 +63,12 @@ func TestValidateLandingNotifications(t *testing.T) {
 	// oversize title
 	big := strings.Repeat("x", 201)
 	require.Error(t, validateLandingNotifications([]LandingNotification{{ID: "a1b2c3d4", Title: big}}))
+	require.Error(t, validateLandingNotifications([]LandingNotification{{ID: "a1b2c3d4", Title: "Hi", TitleEN: big}}))
 }
 
 func TestSaveLoadRoundTrip(t *testing.T) {
 	s := newNotificationsGateway(t)
-	in := []LandingNotification{{ID: "a1b2c3d4", Tag: "BARU", Title: "T", Body: "<em>b</em>", Href: "https://x.dev"}}
+	in := []LandingNotification{{ID: "a1b2c3d4", Tag: "BARU", Title: "T", Body: "<em>b</em>", Href: "https://x.dev", TagEN: "NEW", TitleEN: "T en", BodyEN: "b en"}}
 	require.NoError(t, s.saveLandingNotifications(context.Background(), in))
 	got := s.loadLandingNotifications(context.Background())
 	require.Equal(t, in, got)

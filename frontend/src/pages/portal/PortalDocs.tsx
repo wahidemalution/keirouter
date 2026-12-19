@@ -455,7 +455,7 @@ function ManagementApiPanel({ baseURL }: { baseURL: string }) {
       <div className="space-y-2 border-t border-line px-4 py-4 text-[13px] leading-relaxed text-fg-muted lg:px-6">
         <p>
           {copy("Kirim management key sebagai bearer token. Buat key di halaman", "Send a management key as the bearer token. Create one on the")}{" "}
-          <Link to={portal("/token/management-keys")} className={TEXT_LINK}>{copy("Management key", "Management keys")}</Link> {copy("— key hanya berfungsi pada endpoint di bawah. Management key tidak dapat memanggil model: chat, gambar, /v1/models, dan endpoint model lain mengembalikan 403 management_key_not_allowed. Endpoint ini juga menolak key PAYG dan key token.", "page. It works only on the routes below. A management key cannot call models: chat, images, /v1/models and every other model route answer 403 management_key_not_allowed. These routes in turn refuse PAYG and token keys.")}</p>
+          <Link to={portal("/token/management-keys")} className={TEXT_LINK}>{copy("Management key", "Management keys")}</Link>{copy(". Key ini hanya berfungsi pada endpoint di bawah. Management key tidak dapat memanggil model: chat, gambar, /v1/models, dan endpoint model lain mengembalikan 403 management_key_not_allowed. Endpoint ini juga menolak key PAYG dan key token.", " page. It works only on the routes below. A management key cannot call models: chat, images, /v1/models and every other model route answer 403 management_key_not_allowed. These routes in turn refuse PAYG and token keys.")}</p>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[640px] text-[13px]">

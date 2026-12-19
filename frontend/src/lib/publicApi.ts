@@ -67,6 +67,10 @@ export interface LandingNotification {
   title: string;
   body: string;
   href?: string;
+  /** English text. A field left empty shows the Indonesian one. */
+  tag_en?: string;
+  title_en?: string;
+  body_en?: string;
 }
 
 export interface PublicOverview {

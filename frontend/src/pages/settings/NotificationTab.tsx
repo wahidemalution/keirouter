@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell } from "lucide-react";
 import { api, type LandingNotification } from "../../lib/api";
 import { sanitizeHtml } from "../../lib/sanitizeHtml";
+import { localizeAnnouncement } from "../../lib/ticker";
 import { useToast } from "../../components/Toast";
 import { useConfirm } from "../../components/ui/confirm-dialog";
 import { Badge, Button, ErrorBanner, Modal, Skeleton } from "../../components/ui";
@@ -121,11 +122,33 @@ export function NotificationTab() {
                   placeholder="https://…"
                 />
               </FormField>
+              <fieldset className="space-y-4 border-t border-line pt-4">
+                <legend className="sr-only">English version</legend>
+                <p className="text-[12.5px] text-fg-muted">
+                  English version, for visitors who switch the site to English. An empty field shows the text above.
+                </p>
+                <FormField label="English title (HTML allowed)" htmlFor="notif-title-en" optional>
+                  <input id="notif-title-en" className={inputClass} value={editing.item.title_en ?? ""} onChange={(e) => setItem({ title_en: e.target.value })} />
+                </FormField>
+                <FormField label="English tag" htmlFor="notif-tag-en" optional>
+                  <input id="notif-tag-en" className={inputClass} value={editing.item.tag_en ?? ""} onChange={(e) => setItem({ tag_en: e.target.value })} />
+                </FormField>
+                <FormField label="English body (HTML allowed)" htmlFor="notif-body-en" optional>
+                  <input id="notif-body-en" className={inputClass} value={editing.item.body_en ?? ""} onChange={(e) => setItem({ body_en: e.target.value })} />
+                </FormField>
+              </fieldset>
               <div>
                 <p className="mb-1 text-[12px] font-medium text-fg-muted">Preview</p>
-                <div className="rounded-lg border border-line bg-subtle px-4 py-3 text-[13px]">
-                  <p className="font-medium text-fg [&_a]:underline" dangerouslySetInnerHTML={{ __html: sanitizeHtml(editing.item.title) }} />
-                  <p className="mt-0.5 text-[12px] text-fg-muted [&_a]:underline" dangerouslySetInnerHTML={{ __html: sanitizeHtml(editing.item.body) }} />
+                <div className="divide-y divide-line rounded-lg border border-line bg-subtle px-4 text-[13px]">
+                  {(["id", "en"] as const).map((language) => {
+                    const shown = localizeAnnouncement(editing.item, language);
+                    return (
+                      <div key={language} lang={language} className="py-3">
+                        <p className="font-medium text-fg [&_a]:underline" dangerouslySetInnerHTML={{ __html: sanitizeHtml(shown.title) }} />
+                        <p className="mt-0.5 text-[12px] text-fg-muted [&_a]:underline" dangerouslySetInnerHTML={{ __html: sanitizeHtml(shown.body) }} />
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>

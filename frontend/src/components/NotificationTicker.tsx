@@ -6,7 +6,8 @@ import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { fetchPublicNotifications, type LandingNotification } from "../lib/publicApi";
 import { safeHref } from "../lib/sanitizeHtml";
-import { announcementKey, clipText, htmlToText, parseClosed, tickerPlan } from "../lib/ticker";
+import { usePublicLanguage } from "../lib/publicLanguage";
+import { announcementKey, clipText, htmlToText, localizeAnnouncement, parseClosed, tickerPlan } from "../lib/ticker";
 import { MAX_NOTIFICATIONS } from "./NotificationPopup";
 import { TkLabel } from "./tk/TkLabel";
 
@@ -64,6 +65,7 @@ export function NotificationTicker({
 }) {
   const row = framed ? "tk-ticker-row tk-frame" : "tk-ticker-row";
   const { data, isLoading } = useQuery({ queryKey: ["public-notifications"], queryFn: fetchPublicNotifications });
+  const language = usePublicLanguage();
   const [closed, setClosed] = useState(storedClosed);
   const latest = (data ?? []).slice(0, MAX_NOTIFICATIONS);
   const items = latest.filter((item) => !closed.includes(announcementKey(item)));
@@ -139,7 +141,7 @@ export function NotificationTicker({
             >
               {items.map((item) => (
                 <li key={item.id} className="flex items-center">
-                  <Item item={item} onOpen={onOpen} repeat={copy > 0} />
+                  <Item item={localizeAnnouncement(item, language)} onOpen={onOpen} repeat={copy > 0} />
                   <span className="text-[var(--line-strong)]" aria-hidden="true">│</span>
                 </li>
               ))}

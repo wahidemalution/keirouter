@@ -620,7 +620,7 @@ function TokenBuy() {
                       <span className="tabular-nums">{formatMicrosUSD(Math.max(0, pickedQuote.balance_after_micros))}</span> {copy("setelah pembayaran.", "after.")}{balanceShort && copy(" Saldo tidak cukup untuk paket ini.", " Not enough for this package.")}
                     </>
                   ) : (
-                    "Paid at once from your AI PAYG balance, no minimum."
+                    copy("Langsung dibayar dari saldo AI PAYG, tanpa minimum.", "Paid at once from your AI PAYG balance, no minimum.")
                   )}
                 </PayOption>
                 <PayOption

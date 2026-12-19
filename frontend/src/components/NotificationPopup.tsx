@@ -5,7 +5,9 @@
 import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchPublicNotifications, type LandingNotification } from "../lib/publicApi";
+import { usePublicCopy } from "../lib/publicLanguage";
 import { sanitizeHtml, safeHref } from "../lib/sanitizeHtml";
+import { localizeAnnouncement } from "../lib/ticker";
 
 export const MAX_NOTIFICATIONS = 5;
 
@@ -50,6 +52,7 @@ export function NotificationPopup({ open, onClose, title = "Notifikasi" }: {
   title?: string;
 }) {
   const { data } = useQuery({ queryKey: ["public-notifications"], queryFn: fetchPublicNotifications });
+  const { t, language } = usePublicCopy();
   const items = data ?? [];
 
   const ref = useRef<HTMLDivElement>(null);
@@ -91,12 +94,12 @@ export function NotificationPopup({ open, onClose, title = "Notifikasi" }: {
       </div>
       <div className="max-h-[min(420px,60dvh)] overflow-y-auto p-1.5">
         {list.length === 0 ? (
-          <p className="px-3 py-8 text-center text-xs text-[var(--muted)]">Belum ada notifikasi.</p>
+          <p className="px-3 py-8 text-center text-xs text-[var(--muted)]">{t("Belum ada pengumuman.", "No announcements yet.")}</p>
         ) : (
           <ul className="space-y-0.5">
             {list.map((item) => (
               <li key={item.id}>
-                <NotificationItem item={item} />
+                <NotificationItem item={localizeAnnouncement(item, language)} />
               </li>
             ))}
           </ul>

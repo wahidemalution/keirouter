@@ -19,21 +19,29 @@ const maxLandingNotifications = 5
 
 // LandingNotification is one announcement shown in the landing popup.
 // Title and Body may contain limited HTML; they are sanitized at render time.
+// The EN fields are the English version; an empty one shows the main text.
 type LandingNotification struct {
 	ID    string `json:"id"`
 	Tag   string `json:"tag"`
 	Title string `json:"title"`
 	Body  string `json:"body"`
 	Href  string `json:"href"`
+
+	TagEN   string `json:"tag_en"`
+	TitleEN string `json:"title_en"`
+	BodyEN  string `json:"body_en"`
 }
 
 // defaultLandingNotifications preserves the pre-settings hardcoded content so
 // an unconfigured deployment looks unchanged.
 func defaultLandingNotifications() []LandingNotification {
 	return []LandingNotification{
-		{ID: "deepseek-v4.1-flash", Tag: "BARU", Title: "DeepSeek V4.1 Flash", Body: "Model flash baru dengan konteks 1.000.000 token dan harga per-1M sangat rendah."},
-		{ID: "pixel-canary", Tag: "STEALTH", Title: "Pixel Canary", Body: "Akses sementara selama uji coba. Kuota terbatas dan dapat berubah tanpa pemberitahuan."},
-		{ID: "space-bunny-alpha", Tag: "STEALTH", Title: "Space Bunny Alpha", Body: "Masih tersedia untuk sementara. Harga tetap Rp 1 / 1M selama periode stealth."},
+		{ID: "deepseek-v4.1-flash", Tag: "BARU", Title: "DeepSeek V4.1 Flash", Body: "Model flash baru dengan konteks 1.000.000 token dan harga per-1M sangat rendah.",
+			TagEN: "NEW", BodyEN: "New flash model with a 1,000,000-token context window and a very low price per 1M tokens."},
+		{ID: "pixel-canary", Tag: "STEALTH", Title: "Pixel Canary", Body: "Akses sementara selama uji coba. Kuota terbatas dan dapat berubah tanpa pemberitahuan.",
+			BodyEN: "Temporary access during the trial. Quota is limited and may change without notice."},
+		{ID: "space-bunny-alpha", Tag: "STEALTH", Title: "Space Bunny Alpha", Body: "Masih tersedia untuk sementara. Harga tetap Rp 1 / 1M selama periode stealth.",
+			BodyEN: "Still available for a limited time. Fixed at IDR 1 / 1M tokens during the stealth period."},
 	}
 }
 
@@ -95,13 +103,13 @@ func validateLandingNotifications(items []LandingNotification) error {
 		if strings.TrimSpace(n.Title) == "" {
 			return fmt.Errorf("notification %d: title is required", i+1)
 		}
-		if len(n.Title) > 200 {
+		if len(n.Title) > 200 || len(n.TitleEN) > 200 {
 			return fmt.Errorf("notification %d: title must be at most 200 characters", i+1)
 		}
-		if len(n.Body) > 2000 {
+		if len(n.Body) > 2000 || len(n.BodyEN) > 2000 {
 			return fmt.Errorf("notification %d: body must be at most 2000 characters", i+1)
 		}
-		if len(n.Tag) > 40 {
+		if len(n.Tag) > 40 || len(n.TagEN) > 40 {
 			return fmt.Errorf("notification %d: tag must be at most 40 characters", i+1)
 		}
 		if n.Href != "" {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcementKey, clipText, htmlToText, parseClosed, tickerPlan } from "./ticker.ts";
+import { announcementKey, clipText, htmlToText, localizeAnnouncement, parseClosed, tickerPlan } from "./ticker.ts";
 
 test("an announcement keeps its key until its content changes", () => {
   const item = { id: "a1", title: "Promo", body: "Diskon" };
@@ -8,6 +8,14 @@ test("an announcement keeps its key until its content changes", () => {
   for (const change of [{ id: "a2" }, { tag: "BARU" }, { title: "Promo 2" }, { body: "Habis" }, { href: "https://x.test" }]) {
     assert.notEqual(announcementKey(item), announcementKey({ ...item, ...change }));
   }
+});
+
+test("English text replaces the Indonesian one only where it is filled in", () => {
+  const item = { id: "a1", tag: "BARU", title: "Promo", body: "Diskon", tag_en: "", title_en: "Sale", body_en: "Discount" };
+  assert.equal(localizeAnnouncement(item, "id"), item);
+  const english = localizeAnnouncement(item, "en");
+  assert.deepEqual([english.tag, english.title, english.body], ["BARU", "Sale", "Discount"]);
+  assert.equal(localizeAnnouncement({ title: "Promo", body: "Diskon" }, "en").title, "Promo");
 });
 
 test("closed keys survive storage, and bad storage closes nothing", () => {

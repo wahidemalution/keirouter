@@ -3,6 +3,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Lock } from "lucide-react";
 import type { PortalModelProvider, PortalModelSettingsRow } from "../../lib/api";
 import { formatCostUSD } from "../../lib/format";
+import { copy } from "../../lib/portalCopy";
+import type { PublicLanguage } from "../../lib/publicLanguage";
 import { discountText, latencyText, offerLevels, type OfferLevel } from "../../lib/providerOffers";
 import { Badge, Toggle } from "../ui";
 import { useConfirm } from "../ui/confirm-dialog";
@@ -26,11 +28,11 @@ function formatPerM(v: number): string {
 export function priceText(input: number | null, output: number | null): string | null {
   if (input == null && output == null) return null;
   const side = (v: number | null) => (v == null ? "n/a" : formatPerM(v));
-  return `${side(input)} / ${side(output)} per 1M`;
+  return `${side(input)} / ${side(output)} ${copy("per 1 juta", "per 1M")}`;
 }
 
 export function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : "Something went wrong. Try again.";
+  return err instanceof Error ? err.message : copy("Terjadi kesalahan. Coba lagi.", "Something went wrong. Try again.");
 }
 
 // fallbackOn is whether the fallback really runs, not the switch position: a
@@ -93,15 +95,15 @@ export function useRowSettings(row: PortalModelSettingsRow, source: RowSettingsS
     // Turning off the last provider with no fallback leaves nothing to serve.
     if (!next && p.enabled && enabledCount === 1 && !fallbackOn(row)) {
       const ok = await confirm({
-        title: "Turn off every provider?",
+        title: copy("Matikan semua penyedia?", "Turn off every provider?"),
         description: (
           <>
-            Requests for <span className="break-all font-mono text-fg">{row.model}</span> will fail until you turn a
-            provider or the final fallback back on.
+            {copy("Request untuk", "Requests for")} <span className="break-all font-mono text-fg">{row.model}</span>{" "}
+            {copy("akan gagal sampai salah satu penyedia atau final fallback dinyalakan lagi.", "will fail until you turn a provider or the final fallback back on.")}
           </>
         ),
-        confirmLabel: "Turn off",
-        cancelLabel: "Keep it on",
+        confirmLabel: copy("Matikan", "Turn off"),
+        cancelLabel: copy("Tetap nyalakan", "Keep it on"),
         tone: "danger",
       });
       if (!ok || writing.current) return;
@@ -116,15 +118,15 @@ export function useRowSettings(row: PortalModelSettingsRow, source: RowSettingsS
     // With every provider off, the fallback is the only route left.
     if (!on && enabledCount === 0 && fallbackOn(row)) {
       const ok = await confirm({
-        title: "Turn off the final fallback?",
+        title: copy("Matikan final fallback?", "Turn off the final fallback?"),
         description: (
           <>
-            Every provider for <span className="break-all font-mono text-fg">{row.model}</span> is off, so requests will
-            fail until you turn a provider or the final fallback back on.
+            {copy("Semua penyedia untuk", "Every provider for")} <span className="break-all font-mono text-fg">{row.model}</span>{" "}
+            {copy("sedang mati, jadi request akan gagal sampai salah satu penyedia atau final fallback dinyalakan lagi.", "is off, so requests will fail until you turn a provider or the final fallback back on.")}
           </>
         ),
-        confirmLabel: "Turn off",
-        cancelLabel: "Keep it on",
+        confirmLabel: copy("Matikan", "Turn off"),
+        cancelLabel: copy("Tetap nyalakan", "Keep it on"),
         tone: "danger",
       });
       if (!ok || writing.current) return;
@@ -176,21 +178,21 @@ export function ProvidersButton({
         onClick={onToggle}
         className={`-ml-2 inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium tabular-nums text-fg transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 ${TOUCH}`}
       >
-        {settings.enabledCount} of {row.providers.length}
-        <span className="sr-only"> providers on for {row.model}</span>
+        {settings.enabledCount} {copy("dari", "of")} {row.providers.length}
+        <span className="sr-only"> {copy("penyedia aktif untuk", "providers on for")} {row.model}</span>
         <ChevronDown
           className={`h-4 w-4 text-fg-muted transition-transform duration-150 ${open ? "rotate-180" : ""}`}
           aria-hidden="true"
         />
       </button>
-      {none && <p className="text-[12px] font-medium text-bad">Every request fails</p>}
+      {none && <p className="text-[12px] font-medium text-bad">{copy("Semua request gagal", "Every request fails")}</p>}
     </div>
   );
 }
 
 export function FallbackControl({ row, settings }: { row: PortalModelSettingsRow; settings: RowSettings }) {
   const toggleId = useId();
-  if (!row.has_fallback) return <span className="text-[12.5px] text-fg-muted">None</span>;
+  if (!row.has_fallback) return <span className="text-[12.5px] text-fg-muted">{copy("Tidak ada", "None")}</span>;
   return (
     <div className="space-y-0.5">
       <div className="-ml-1 flex items-center gap-1">
@@ -200,14 +202,14 @@ export function FallbackControl({ row, settings }: { row: PortalModelSettingsRow
             checked={row.final_fallback}
             onChange={(on) => void settings.setFallback(on)}
             busy={settings.busy}
-            label={`Final fallback for ${row.model}`}
+            label={copy(`Final fallback untuk ${row.model}`, `Final fallback for ${row.model}`)}
           />
         </ToggleTarget>
-        <span className="text-[12.5px] text-fg-muted" aria-hidden="true">{row.final_fallback ? "On" : "Off"}</span>
+        <span className="text-[12.5px] text-fg-muted" aria-hidden="true">{row.final_fallback ? copy("Aktif", "On") : copy("Mati", "Off")}</span>
       </div>
       {fallbackStopped(row) && (
         <p className="max-w-56 text-[12px] text-warn">
-          On from before, but the minimum discount stops it. Turn it off and on again to let it run at the normal price.
+          {copy("Sudah aktif sejak sebelumnya, tetapi tertahan diskon minimum. Matikan lalu nyalakan lagi agar berjalan dengan harga normal.", "On from before, but the minimum discount stops it. Turn it off and on again to let it run at the normal price.")}
         </p>
       )}
       {settings.fallbackError && <p role="alert" className="text-[12px] text-bad">{errorText(settings.fallbackError)}</p>}
@@ -224,11 +226,11 @@ function providerStatus(p: PortalModelProvider, lockedLabel: string): ReactNode 
       </Badge>
     );
   }
-  return p.available ? <Badge tone="success">Available</Badge> : <Badge tone="warning">No offer right now</Badge>;
+  return p.available ? <Badge tone="success">{copy("Tersedia", "Available")}</Badge> : <Badge tone="warning">{copy("Belum ada penawaran", "No offer right now")}</Badge>;
 }
 
 function ProviderItem({
-  p, model, settings, lockedLabel = "Locked by admin",
+  p, model, settings, lockedLabel = copy("Dikunci admin", "Locked by admin"),
 }: {
   p: PortalModelProvider;
   model: string;
@@ -241,7 +243,7 @@ function ProviderItem({
   const offersId = `${toggleId}-offers`;
   const [showOffers, setShowOffers] = useState(false);
   const price = p.available ? priceText(p.input_per_m, p.output_per_m) : null;
-  const discount = p.available ? discountText(p.discount_pct) : null;
+  const discount = p.available ? discountText(p.discount_pct, copy("id", "en") as PublicLanguage) : null;
   const latency = latencyText(p.latency_p50_ms);
   const levels = p.available ? offerLevels(p) : [];
   const offerCount = levels.reduce((n, l) => n + l.count, 0);
@@ -252,20 +254,20 @@ function ProviderItem({
         <div className="min-w-0 space-y-1">
           <p id={nameId} className="break-words text-[13px] font-medium text-fg">
             {p.name}
-            <span className="sr-only"> for {model}</span>
+            <span className="sr-only"> {copy("untuk", "for")} {model}</span>
           </p>
           <div id={infoId} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] tabular-nums text-fg-muted">
             {providerStatus(p, lockedLabel)}
             {price && (
               <span>
-                {"Best price "}
+                {copy("Harga terbaik", "Best price")}{" "}
                 <span className="text-fg">{price}</span>
               </span>
             )}
             {discount && (
               <span className={p.discount_pct ? "font-medium text-ok" : undefined}>{discount}</span>
             )}
-            {latency && <span>Median latency {latency}</span>}
+            {latency && <span>{copy("Median latensi", "Median latency")} {latency}</span>}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -277,8 +279,8 @@ function ProviderItem({
               onClick={() => setShowOffers((v) => !v)}
               className={`inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-[12.5px] font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 ${TOUCH}`}
             >
-              {offerCount === 1 ? "1 price" : `${offerCount} prices`}
-              <span className="sr-only"> on {p.name} for {model}</span>
+              {copy(`${offerCount} harga`, offerCount === 1 ? "1 price" : `${offerCount} prices`)}
+              <span className="sr-only"> {copy(`di ${p.name} untuk ${model}`, `on ${p.name} for ${model}`)}</span>
               <ChevronDown
                 className={`h-4 w-4 transition-transform duration-150 ${open ? "rotate-180" : ""}`}
                 aria-hidden="true"
@@ -308,7 +310,7 @@ function ProviderItem({
 function OfferList({ levels, id }: { levels: OfferLevel[]; id: string }) {
   return (
     <div id={id} className="mt-2 rounded-lg border border-line bg-surface px-3 py-2 text-[12px]">
-      <ul className="max-h-64 divide-y divide-line overflow-y-auto rounded pr-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500" tabIndex={levels.length > 8 ? 0 : undefined} aria-label="Prices, cheapest first">
+      <ul className="max-h-64 divide-y divide-line overflow-y-auto rounded pr-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500" tabIndex={levels.length > 8 ? 0 : undefined} aria-label={copy("Harga, dari yang termurah", "Prices, cheapest first")}>
         {levels.map((l, i) => (
           <li
             key={`${l.input}-${l.output}`}
@@ -316,23 +318,22 @@ function OfferList({ levels, id }: { levels: OfferLevel[]; id: string }) {
           >
             <span>
               {priceText(l.input, l.output)}
-              {l.count > 1 && <span className="text-fg-muted"> · {l.count} offers</span>}
+              {l.count > 1 && <span className="text-fg-muted"> · {l.count} {copy("penawaran", "offers")}</span>}
             </span>
             <span className="flex items-center gap-2">
               {l.discountPct != null && (
                 <span className={l.discountPct > 0 ? "font-medium text-ok" : "text-fg-muted"}>
-                  {l.discountPct > 0 ? `${l.discountPct}% off` : "No discount"}
+                  {l.discountPct > 0 ? copy(`Hemat ${l.discountPct}%`, `${l.discountPct}% off`) : copy("Tanpa diskon", "No discount")}
                 </span>
               )}
-              {i === 0 && <Badge tone="success">Cheapest</Badge>}
-              {i > 0 && i === levels.length - 1 && <Badge>Highest</Badge>}
+              {i === 0 && <Badge tone="success">{copy("Termurah", "Cheapest")}</Badge>}
+              {i > 0 && i === levels.length - 1 && <Badge>{copy("Tertinggi", "Highest")}</Badge>}
             </span>
           </li>
         ))}
       </ul>
       <p className="mt-1.5 border-t border-line pt-1.5 text-fg-muted">
-        Routing tries the cheapest offer first, and a request is billed at the price of the offer that serves it.
-        Discounts compare with the official price.
+        {copy("Penawaran termurah dicoba lebih dulu, dan request ditagih sesuai harga penawaran yang melayaninya. Diskon dihitung dari harga resmi.", "Routing tries the cheapest offer first, and a request is billed at the price of the offer that serves it. Discounts compare with the official price.")}
       </p>
     </div>
   );
@@ -352,7 +353,7 @@ export function ProvidersPanel({
   const fallbackPrice = priceText(row.fallback_input_per_m || null, row.fallback_output_per_m || null);
   // Only a fallback turned on after deploy skips the minimum discount; one
   // kept from before still obeys it.
-  const skipsMinimum = row.supported && !row.final_fallback_kept ? " It ignores the minimum discount." : "";
+  const skipsMinimum = row.supported && !row.final_fallback_kept ? copy(" Diskon minimum tidak berlaku di sini.", " It ignores the minimum discount.") : "";
   return (
     <div id={id} className="space-y-2 rounded-lg border border-line bg-subtle px-3 py-1 sm:px-4">
       {row.providers.length > 0 ? (
@@ -362,7 +363,7 @@ export function ProvidersPanel({
           ))}
         </ul>
       ) : (
-        <p className="py-2 text-[12.5px] text-fg-muted">This model has no providers to choose from.</p>
+        <p className="py-2 text-[12.5px] text-fg-muted">{copy("Model ini tidak punya pilihan penyedia.", "This model has no providers to choose from.")}</p>
       )}
       {settings.providerError && (
         <p role="alert" className="pb-1 text-[12.5px] text-bad">{errorText(settings.providerError)}</p>
@@ -372,12 +373,12 @@ export function ProvidersPanel({
           <p>
             <span className="font-medium text-fg">Final fallback: </span>
             {fallbackPrice
-              ? `Runs last, at the normal price of ${fallbackPrice}, only when every provider above fails.`
-              : "Runs last, at the normal price, only when every provider above fails."}
+              ? copy(`Berjalan terakhir dengan harga normal ${fallbackPrice}, hanya jika semua penyedia di atas gagal.`, `Runs last, at the normal price of ${fallbackPrice}, only when every provider above fails.`)
+              : copy("Berjalan terakhir dengan harga normal, hanya jika semua penyedia di atas gagal.", "Runs last, at the normal price, only when every provider above fails.")}
             {skipsMinimum}
           </p>
           {row.final_fallback && row.final_fallback_kept && row.fallback_runs && (
-            <p className="text-[12px]">On from before.</p>
+            <p className="text-[12px]">{copy("Sudah aktif sejak sebelumnya.", "On from before.")}</p>
           )}
         </div>
       )}

@@ -245,7 +245,7 @@ function Balances({ hasKey, onNavigate }: { hasKey: boolean; onNavigate?: () => 
         <BalanceRow
           to={portal("/token")}
           label={copy("Key token", "Token keys")}
-          amount={`${activeKeys.toLocaleString("en-US")} active`}
+          amount={copy(`${activeKeys.toLocaleString("id-ID")} aktif`, `${activeKeys.toLocaleString("en-US")} active`)}
           problem={activeKeys === 0 ? copy("Tidak ada yang aktif", "None active") : undefined}
           onNavigate={onNavigate}
         />

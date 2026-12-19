@@ -1,3 +1,4 @@
+import type { PublicLanguage } from "./publicLanguage.ts";
 import { sanitizeHtml } from "./sanitizeHtml.ts";
 
 /** Scroll speed in pixels a second. */
@@ -32,7 +33,22 @@ interface Announcement {
   href?: string;
 }
 
-/** Identifies an announcement by its content, so an edited one counts as new. */
+interface AnnouncementText {
+  tag?: string;
+  title: string;
+  body: string;
+  tag_en?: string;
+  title_en?: string;
+  body_en?: string;
+}
+
+/** The announcement in the reader's language, field by field. */
+export function localizeAnnouncement<T extends AnnouncementText>(item: T, language: PublicLanguage): T {
+  if (language !== "en") return item;
+  return { ...item, tag: item.tag_en || item.tag, title: item.title_en || item.title, body: item.body_en || item.body };
+}
+
+/** Identifies an announcement by its content, so an edited one counts as new. Pass it before localizing: closed in one language is closed in both. */
 export function announcementKey({ id, tag = "", title, body, href = "" }: Announcement): string {
   return JSON.stringify([id, tag, title, body, href]);
 }

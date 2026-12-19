@@ -1,4 +1,5 @@
 import type { PortalModelProvider } from "./api.ts";
+import type { PublicLanguage } from "./publicLanguage.ts";
 
 /** One distinct price on a provider, with how many offers share it. */
 export interface OfferLevel {
@@ -24,8 +25,9 @@ export function offerLevels(p: PortalModelProvider): OfferLevel[] {
 }
 
 // discountText is "31% off official", or null when there is nothing to say.
-export function discountText(pct: number | null | undefined): string | null {
+export function discountText(pct: number | null | undefined, language: PublicLanguage = "en"): string | null {
   if (pct == null) return null;
+  if (language === "id") return pct > 0 ? `${pct}% di bawah harga resmi` : "Sama dengan harga resmi";
   return pct > 0 ? `${pct}% off official` : "No discount vs official";
 }
 

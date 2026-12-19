@@ -177,7 +177,7 @@ function PackageRow({ pkg: p, discount, onSale, limits }: { pkg: TokenOffer; dis
   const { t, language, count, idr: formatIDR } = usePublicCopy();
   return (
     <li
-      className={`grid gap-5 border-t border-[var(--line)] px-4 py-6 md:grid-cols-[1fr_1.2fr_160px] md:items-center lg:px-6 ${
+      className={`grid gap-5 border-t border-[var(--line)] px-4 py-6 md:grid-cols-[1fr_1.2fr_184px] md:items-center lg:px-6 ${
         p.featured ? "bg-[var(--paper)]" : ""
       }`}
     >

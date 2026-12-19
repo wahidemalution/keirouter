@@ -1,5 +1,6 @@
 // Reusable UI primitives styled with the KeiRouter design system: neutral
 // surfaces, hairline borders, monochrome primary actions, colour only for meaning.
+import { copy } from "../../lib/portalCopy";
 import {
   Children,
   cloneElement,
@@ -998,7 +999,7 @@ export function TablePagination({
   pages,
   total,
   onPage,
-  label = "Pagination",
+  label = copy("Navigasi halaman", "Pagination"),
 }: {
   page: number;
   pages: number;
@@ -1012,17 +1013,17 @@ export function TablePagination({
     "inline-flex h-9 items-center justify-center rounded-lg border border-transparent px-3 font-medium text-fg-muted transition-colors hover:border-line hover:bg-surface hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 disabled:cursor-not-allowed disabled:opacity-40";
   return (
     <nav aria-label={label} className="flex flex-col gap-2 border-t border-line bg-subtle px-4 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between">
-      <span className="text-fg-muted">{total.toLocaleString()} total</span>
+      <span className="text-fg-muted">{copy(`Total ${total.toLocaleString("id-ID")}`, `${total.toLocaleString()} total`)}</span>
       <div className="flex items-center justify-between gap-1 sm:justify-start">
-        <button type="button" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label="Previous page" className={btn}>
-          Previous
+        <button type="button" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label={copy("Halaman sebelumnya", "Previous page")} className={btn}>
+          {copy("Sebelumnya", "Previous")}
         </button>
         <span className="min-w-16 px-2 py-1 text-center font-medium tabular-nums" aria-live="polite" aria-atomic="true">
           <span aria-hidden="true">{page} / {pages}</span>
-          <span className="sr-only">Page {page} of {pages}</span>
+          <span className="sr-only">{copy(`Halaman ${page} dari ${pages}`, `Page ${page} of ${pages}`)}</span>
         </span>
-        <button type="button" disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label="Next page" className={btn}>
-          Next
+        <button type="button" disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label={copy("Halaman berikutnya", "Next page")} className={btn}>
+          {copy("Berikutnya", "Next")}
         </button>
       </div>
     </nav>
