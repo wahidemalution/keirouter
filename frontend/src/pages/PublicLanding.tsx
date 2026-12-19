@@ -118,7 +118,7 @@ export default function PublicLanding() {
         id="overview"
         title={
           <>
-            {t("Pakai model AI favoritmu,", "Build with your favorite AI models.")} <span className="text-[var(--green)]">{t("mulai Rp10.000.", "Start from IDR 10,000.")}</span>
+            {t("Pakai model AI favoritmu,", "Build with your favorite AI models.")} <span className="text-[var(--green)]">{t("mulai Rp10.000.", "Start from IDR 10,000.")}</span>
           </>
         }
         intro={t("Akses model AI untuk coding, riset, dan membangun aplikasi dari satu gateway. Kompatibel dengan API OpenAI dan Anthropic. Bayar sesuai pemakaian atau pilih paket token, tanpa biaya bulanan.", "Build, code, and experiment with AI models through one gateway. Connect using OpenAI- or Anthropic-compatible APIs. Pay as you go or choose prepaid tokens, with no monthly subscription.")}
@@ -173,7 +173,7 @@ export default function PublicLanding() {
       <section id="purchase" className="tk-row scroll-mt-(--tk-header) bg-[var(--ink)] px-4 py-12 text-[var(--bg)] lg:px-6 lg:py-16">
         <div className="flex flex-col gap-8 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-xl">
-            <h2 className="tk-display text-[28px] leading-tight sm:text-[33px]">{t("Mulai project berikutnya dari Rp10.000", "Your next project starts at IDR 10,000")}</h2>
+            <h2 className="tk-display text-[28px] leading-tight sm:text-[33px]">{t("Mulai project berikutnya dari Rp10.000", "Your next project starts at IDR 10,000")}</h2>
             <p className="mt-4 text-[14px] leading-relaxed">
               {t("Buat API key, isi saldo lewat QRIS, dan mulai gunakan model pilihanmu. Kalau butuh bantuan, komunitas kami ada di Telegram.", "Get an API key, top up via QRIS, and start building with your preferred model. Need a hand? Find our community on Telegram.")}
             </p>

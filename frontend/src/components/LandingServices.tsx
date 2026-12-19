@@ -20,7 +20,7 @@ const MIN_TOPUP_IDR = 10_000;
 function daysRange(days: number[], t: ReturnType<typeof usePublicCopy>["t"]): string {
   const min = Math.min(...days);
   const max = Math.max(...days);
-  return min === max ? t(`${min} hari`, `${min} days`) : t(`${min}–${max} hari`, `${min}–${max} days`);
+  return min === max ? t(`${min} hari`, `${min} ${min === 1 ? "day" : "days"}`) : t(`${min}–${max} hari`, `${min}–${max} days`);
 }
 
 /** One service. From 768px its parts share rows with the one beside it. */
@@ -132,7 +132,7 @@ export function LandingServices({ models }: { models: PublicModel[] }) {
           facts={[
             { label: t("Pembayaran", "Payment"), value: t("Top up lewat QRIS", "Top up via QRIS") },
             { label: t("Harga", "Price"), value: discount > 0 ? t(`Hemat hingga ${discount}%*`, `Save up to ${discount}%*`) : t("Mengikuti pasar", "Market-based rates") },
-            { label: t("Model", "Models"), value: models.length > 0 ? t(`${fmtCount(models.length)} model`, `${fmtCount(models.length)} models`) : t("Lihat katalog", "Browse catalog") },
+            { label: t("Model", "Models"), value: models.length > 0 ? t(`${fmtCount(models.length)} model`, `${fmtCount(models.length)} ${models.length === 1 ? "model" : "models"}`) : t("Lihat katalog", "Browse catalog") },
             { label: t("Masa aktif", "Validity"), value: t("Selama akun aktif", "While account is active") },
           ]}
         >
@@ -151,7 +151,7 @@ export function LandingServices({ models }: { models: PublicModel[] }) {
           facts={[
             { label: t("Pembayaran", "Payment"), value: tokens.data && !tokens.data.on_sale ? t("Belum dibuka", "Sales closed") : t("Sekali bayar per paket", "One-time payment") },
             { label: t("Harga", "Price"), value: t("Harga tetap per paket", "Fixed per package") },
-            { label: t("Model", "Models"), value: tokenModels > 0 ? t(`${fmtCount(tokenModels)} model`, `${fmtCount(tokenModels)} models`) : t("Lihat paket", "View packages") },
+            { label: t("Model", "Models"), value: tokenModels > 0 ? t(`${fmtCount(tokenModels)} model`, `${fmtCount(tokenModels)} ${tokenModels === 1 ? "model" : "models"}`) : t("Lihat paket", "View packages") },
             {
               label: t("Masa aktif", "Validity"),
               value: packages.length > 0 ? t(`${daysRange(packages.map((p) => p.days), t)}, lalu sisa hangus`, `${daysRange(packages.map((p) => p.days), t)}; unused tokens expire`) : t("Sesuai paket", "Varies by package"),

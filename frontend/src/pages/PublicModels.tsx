@@ -41,7 +41,7 @@ export default function PublicModels() {
       >
         <p className="inline-flex items-center gap-2 text-[13px] text-[var(--muted)]">
           <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" aria-hidden="true" />
-          {t(`${fmtCount(available)} dari ${fmtCount(modelList.length)} model tersedia`, `${fmtCount(available)} of ${fmtCount(modelList.length)} models available`)}
+          {t(`${fmtCount(available)} dari ${fmtCount(modelList.length)} model tersedia`, `${fmtCount(available)} of ${fmtCount(modelList.length)} ${modelList.length === 1 ? "model" : "models"} available`)}
         </p>
       </TkIntro>
 

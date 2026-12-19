@@ -391,7 +391,7 @@ export function ModelBrowser({ models, loading = false }: { models: PublicModel[
             </select>
           </label>
         </div>
-        <p className="sr-only" aria-live="polite">{t(`Menampilkan ${fmtCount(shown)} dari ${fmtCount(models.length)} model`, `Showing ${fmtCount(shown)} of ${fmtCount(models.length)} models`)}</p>
+        <p className="sr-only" aria-live="polite">{t(`Menampilkan ${fmtCount(shown)} dari ${fmtCount(models.length)} model`, `Showing ${fmtCount(shown)} of ${fmtCount(models.length)} ${models.length === 1 ? "model" : "models"}`)}</p>
         {/* The margin keeps a focused button clear of the header and search. */}
         <div className="[&_button]:scroll-mt-[calc(var(--tk-header)+64px)]">
           {shown === 0 ? (
