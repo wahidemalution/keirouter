@@ -366,7 +366,7 @@ export function PortalLayoutPage() {
               <span className="min-w-0 truncate text-[13px] text-fg-muted">{status.data.email}</span>
             )}
           </div>
-          <button type="button" className={CELL} aria-label={copy("Ganti ke English", "Switch to Bahasa Indonesia")} title={copy("Ganti ke English", "Switch to Bahasa Indonesia")} onClick={() => setPublicLanguage(language === "id" ? "en" : "id")}><span className="font-mono text-[13px] font-semibold">{language === "id" ? "EN" : "ID"}</span></button>
+          <button type="button" className={CELL} aria-label={copy("Ganti ke English", "Switch to Bahasa Indonesia")} title={copy("Ganti ke English", "Switch to Bahasa Indonesia")} onClick={() => setPublicLanguage(language === "id" ? "en" : "id")}><span className="font-mono text-[13px] font-semibold">{language.toUpperCase()}</span></button>
           <AccountMenu email={status.data?.email} onLogout={handleLogout} />
         </div>
       </header>
