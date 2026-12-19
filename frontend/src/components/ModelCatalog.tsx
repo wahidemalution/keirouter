@@ -311,10 +311,17 @@ export function ModelBrowser({ models, loading = false }: { models: PublicModel[
 
   // A short result would leave someone who had scrolled down at the footer.
   const topRef = useRef<HTMLDivElement>(null);
-  const pickVendor = (id: string | null) => {
-    setVendor(id);
+  const backToTop = () => {
     const top = topRef.current;
     if (top && top.getBoundingClientRect().top < 0) top.scrollIntoView({ block: "start" });
+  };
+  const pickVendor = (id: string | null) => {
+    setVendor(id);
+    backToTop();
+  };
+  const search = (text: string) => {
+    setQuery(text);
+    backToTop();
   };
 
   if (loading) {
@@ -330,7 +337,8 @@ export function ModelBrowser({ models, loading = false }: { models: PublicModel[
   }
 
   return (
-    <div ref={topRef} className="tk-row scroll-mt-(--tk-header) min-[72rem]:grid min-[72rem]:grid-cols-[var(--tk-rail)_minmax(0,1fr)]">
+    // At least a screen high, so a short result leaves the search in place.
+    <div ref={topRef} className="tk-row min-h-[calc(100dvh-var(--tk-header))] scroll-mt-(--tk-header) min-[72rem]:grid min-[72rem]:grid-cols-[var(--tk-rail)_minmax(0,1fr)]">
       {/* From 72rem, where the frame is full width, the providers are a side
           list that stays in view; below that they are one select, so they
           never wrap into rows. */}
@@ -349,18 +357,21 @@ export function ModelBrowser({ models, loading = false }: { models: PublicModel[
       </div>
 
       <div className="min-w-0 min-[72rem]:border-l min-[72rem]:border-[var(--line)]">
-        <div className="grid sm:grid-cols-2 min-[72rem]:grid-cols-1">
-          <label className={PROMPT}>
+        {/* Stays under the header while the list scrolls. On phones only the
+            search does, to leave room for the models: `contents` lets it
+            stick past this box. */}
+        <div className="max-sm:contents sm:sticky sm:top-(--tk-header) sm:z-10 sm:grid sm:grid-cols-2 sm:border-b sm:border-[var(--line)] sm:bg-[var(--bg)] min-[72rem]:grid-cols-1">
+          <label className={`${PROMPT} max-sm:sticky max-sm:top-(--tk-header) max-sm:z-10 max-sm:border-b max-sm:border-[var(--line)] max-sm:bg-[var(--bg)]`}>
             <TkLabel>cari</TkLabel>
             <input
               type="search"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => search(e.target.value)}
               placeholder="Cari model atau provider…"
               className={PROMPT_FIELD}
             />
           </label>
-          <label className={`${PROMPT} border-t border-[var(--line)] sm:border-l sm:border-t-0 min-[72rem]:hidden`}>
+          <label className={`${PROMPT} border-[var(--line)] max-sm:border-b sm:border-l min-[72rem]:hidden`}>
             <TkLabel>provider</TkLabel>
             <select value={vendor ?? ""} onChange={(e) => pickVendor(e.target.value || null)} className={PROMPT_FIELD}>
               <option value="">Semua ({fmtCount(models.length)})</option>
@@ -371,7 +382,8 @@ export function ModelBrowser({ models, loading = false }: { models: PublicModel[
           </label>
         </div>
         <p className="sr-only" aria-live="polite">Menampilkan {fmtCount(shown)} dari {fmtCount(models.length)} model</p>
-        <div className="border-t border-[var(--line)]">
+        {/* The margin keeps a focused button clear of the header and search. */}
+        <div className="[&_button]:scroll-mt-[calc(var(--tk-header)+64px)]">
           {shown === 0 ? (
             <p className="px-4 py-12 text-center text-sm text-[var(--muted)]">Tidak ada model yang cocok dengan pencarian ini.</p>
           ) : (
