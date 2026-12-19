@@ -241,12 +241,14 @@ body.tk-root [data-tone] {
 
 /* --tk-end: width of the header's last cell and of the announcements' close
    button under it, so their lines meet. */
-.landing-root {
+.landing-root,
+.tk-portal.tk-signin {
   --tk-end: 96px;
 }
 
 @media (min-width: 40rem) {
-  .landing-root {
+  .landing-root,
+  .tk-portal.tk-signin {
     --tk-end: 112px;
   }
 }
