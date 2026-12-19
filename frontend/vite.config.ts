@@ -58,7 +58,7 @@ export default defineConfig({
       // path (/portal/key, /portal/usage, ...), so only these prefixes go to
       // the backend. changeOrigin without xfwd keeps the request looking local,
       // which the portal dev sign-in requires.
-      "^/portal/(auth|api|plans|payment)(/|$)": {
+      "^/portal/(auth|api|plans|payment|token/packages)(/|$)": {
         target: BACKEND,
         changeOrigin: true,
         configure: (proxy) => {
