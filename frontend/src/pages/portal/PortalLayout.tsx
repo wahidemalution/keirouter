@@ -1,4 +1,6 @@
+import { copy, usePublicLanguage } from "../../lib/portalCopy";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { setPublicLanguage } from "../../lib/publicLanguage";
 import { Link, NavLink, Outlet, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -109,6 +111,7 @@ const DOCK_CELL = `flex min-w-0 flex-col items-center gap-1 border-t-2 px-0.5 py
 const dockTone = (active: boolean) => (active ? "border-link font-semibold text-fg" : "border-transparent text-fg-muted");
 
 function Brand() {
+  usePublicLanguage();
   const { branding } = useBranding();
   const name = branding.name || "KeiRouter";
   return branding.logo_url ? (
@@ -123,6 +126,7 @@ function Brand() {
 
 /** A page's place under its heading, drawn as a branch of a directory tree. */
 function Branch({ last }: { last: boolean }) {
+  usePublicLanguage();
   return (
     <span aria-hidden="true" className="relative w-5 shrink-0 self-stretch text-line-strong">
       <span className={`absolute left-1 top-0 border-l border-current ${last ? "h-1/2" : "h-full"}`} />
@@ -140,6 +144,7 @@ const TICKER_ROW = "h-11";
 
 /** Every page, grouped by product. */
 function PortalNav({ onNavigate }: { onNavigate?: () => void }) {
+  usePublicLanguage();
   const navId = useId();
   return (
     <nav aria-label="Portal" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
@@ -149,7 +154,7 @@ function PortalNav({ onNavigate }: { onNavigate?: () => void }) {
           {group.heading && (
             <div id={`${navId}-g${gi}`} className={`flex h-9 items-center gap-2 border-b border-line bg-subtle px-4 lg:px-6 ${SHORT_ROW}`}>
               <span className="font-mono text-[13px] text-link" aria-hidden="true">$</span>
-              <span className="text-[13px] font-semibold text-fg">{group.heading}</span>
+              <span className="text-[13px] font-semibold text-fg">{moduleCopy(group.heading)}</span>
             </div>
           )}
           <ul aria-labelledby={group.heading ? `${navId}-g${gi}` : undefined}>
@@ -168,13 +173,14 @@ function PortalNav({ onNavigate }: { onNavigate?: () => void }) {
                   }
                 >
                   {group.heading && <Branch last={i === group.items.length - 1} />}
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate">{moduleCopy(item.label)}</span>
                 </NavLink>
               </li>
             ))}
           </ul>
         </div>
       ))}
+    <a href="/ketentuan" className={`block min-h-11 px-4 py-3 font-mono text-[13px] text-fg-muted hover:text-fg lg:px-6 ${CELL_FOCUS}`}>{copy("Ketentuan layanan", "Terms of Service")}</a>
     </nav>
   );
 }
@@ -187,6 +193,7 @@ function BalanceRow({ to, label, amount, problem, onNavigate }: {
   problem?: string;
   onNavigate?: () => void;
 }) {
+  usePublicLanguage();
   return (
     <Link
       to={to}
@@ -210,6 +217,7 @@ function BalanceRow({ to, label, amount, problem, onNavigate }: {
  * token key has no token row.
  */
 function Balances({ hasKey, onNavigate }: { hasKey: boolean; onNavigate?: () => void }) {
+  usePublicLanguage();
   const options = { retry: false, enabled: hasKey };
   const payg = useQuery({ queryKey: ["portal-topups"], queryFn: fetchPortalTopups, ...options });
   const token = useQuery({ queryKey: TOKEN_STATUS_QK, queryFn: getPortalTokenStatus, ...options });
@@ -223,22 +231,22 @@ function Balances({ hasKey, onNavigate }: { hasKey: boolean; onNavigate?: () => 
   if (!showPayg && !showToken) return null;
 
   return (
-    <section aria-label="Balance" className="shrink-0">
+    <section aria-label={copy("Saldo", "Balance")} className="shrink-0">
       {showPayg && (
         <BalanceRow
           to={portal("/topup")}
-          label="PAYG credit"
+          label={copy("Saldo PAYG", "PAYG credit")}
           amount={payg.data ? formatCostUSD(left) : "…"}
-          problem={payg.data ? (left <= 0 ? "Used up" : undefined) : payg.isError ? "Not available" : undefined}
+          problem={payg.data ? (left <= 0 ? copy("Habis", "Used up") : undefined) : payg.isError ? copy("Tidak tersedia", "Not available") : undefined}
           onNavigate={onNavigate}
         />
       )}
       {showToken && (
         <BalanceRow
           to={portal("/token")}
-          label="Token keys"
+          label={copy("Key token", "Token keys")}
           amount={`${activeKeys.toLocaleString("en-US")} active`}
-          problem={activeKeys === 0 ? "None active" : undefined}
+          problem={activeKeys === 0 ? copy("Tidak ada yang aktif", "None active") : undefined}
           onNavigate={onNavigate}
         />
       )}
@@ -253,43 +261,44 @@ const THEME_OPTIONS: { value: Theme; label: string; icon: LucideIcon }[] = [
 ];
 
 function AccountMenu({ email, onLogout }: { email?: string; onLogout: () => void }) {
+  usePublicLanguage();
   const { theme, setTheme } = useTheme();
   const themeLabelId = useId();
   const initial = (email || "U").slice(0, 1).toUpperCase();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        aria-label="Account and theme"
+        aria-label={copy("Akun dan tema", "Account and theme")}
         className={`${CELL} w-(--tk-end)!`}
       >
         <span className="font-mono text-[13px] font-semibold text-fg" aria-hidden="true">[{initial}]</span>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
         <DropdownMenuLabel>
-          <span className="block text-[13px] font-medium text-fg">Signed in</span>
-          <span className="block truncate">{email || "Portal session"}</span>
+          <span className="block text-[13px] font-medium text-fg">{copy("Masuk", "Signed in")}</span>
+          <span className="block truncate">{email || copy("Sesi portal", "Portal session")}</span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuLabel className="pb-1 pt-1" id={themeLabelId}>Theme</DropdownMenuLabel>
+        <DropdownMenuLabel className="pb-1 pt-1" id={themeLabelId}>{copy("Tema", "Theme")}</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={theme} onValueChange={(v) => setTheme(v as Theme)} aria-labelledby={themeLabelId}>
           {THEME_OPTIONS.map((opt) => (
             <DropdownMenuRadioItem key={opt.value} value={opt.value}>
               <opt.icon aria-hidden="true" />
-              {opt.label}
+              {moduleCopy(opt.label)}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem tone="danger" onSelect={onLogout}>
           <LogOut aria-hidden="true" />
-          Sign out
-        </DropdownMenuItem>
+          {copy("Keluar", "Sign out")}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
 export function PortalLayoutPage() {
+  const language = usePublicLanguage();
   const location = useLocation();
   const { branding } = useBranding();
   const [open, setOpen] = useState(false);
@@ -299,9 +308,9 @@ export function PortalLayoutPage() {
   // Same cached query PortalRoot already resolved; read here for the email.
   const status = useQuery({ queryKey: ["portal-status"], queryFn: fetchPortalStatus, retry: false });
 
-  const title = TITLES[location.pathname.replace(/\/+$/, "") || "/portal"] ?? "Portal";
+  const title = moduleCopy(TITLES[location.pathname.replace(/\/+$/, "") || "/portal"] ?? "Portal");
   const group = groupForPath(location.pathname);
-  const section = group?.product ? group.heading : undefined;
+  const section = group?.product && group.heading ? moduleCopy(group.heading) : undefined;
 
   useEffect(() => {
     document.title = `${branding.name || "KeiRouter"} - ${section ? `${section} ${title}` : title}`;
@@ -336,15 +345,14 @@ export function PortalLayoutPage() {
       <header className="sticky top-0 z-30 shrink-0 bg-canvas pt-[env(safe-area-inset-top)]">
         {status.data?.email === PORTAL_DEV_EMAIL && (
           <p className="tk-dev-note truncate bg-warn/12 px-4 text-center text-[12px] font-medium text-warn">
-            Development sign-in. Not for production.
-          </p>
+            {copy("Login pengembangan. Bukan untuk produksi.", "Development sign-in. Not for production.")}</p>
         )}
         <div className="relative flex border-b border-line">
           <Link to={HOME} className={`flex h-14 min-w-0 flex-1 items-center gap-2.5 px-4 lg:w-(--tk-rail) lg:flex-none lg:px-6 ${CELL_FOCUS}`}>
             <Brand />
           </Link>
           <div className="hidden min-w-0 flex-1 items-center justify-between gap-6 border-l border-line px-6 lg:flex">
-            <nav aria-label="Breadcrumb" className="flex shrink-0 items-center gap-2 font-mono text-[13px] text-fg-muted">
+            <nav aria-label={copy("Lokasi halaman", "Breadcrumb")} className="flex shrink-0 items-center gap-2 font-mono text-[13px] text-fg-muted">
               <span aria-hidden="true">$</span>
               {section && (
                 <>
@@ -358,6 +366,7 @@ export function PortalLayoutPage() {
               <span className="min-w-0 truncate text-[13px] text-fg-muted">{status.data.email}</span>
             )}
           </div>
+          <button type="button" className={CELL} aria-label={copy("Ganti ke English", "Switch to Bahasa Indonesia")} title={copy("Ganti ke English", "Switch to Bahasa Indonesia")} onClick={() => setPublicLanguage(language === "id" ? "en" : "id")}><span className="font-mono text-[13px] font-semibold">{language.toUpperCase()}</span></button>
           <AccountMenu email={status.data?.email} onLogout={handleLogout} />
         </div>
       </header>
@@ -371,13 +380,13 @@ export function PortalLayoutPage() {
           {/* Beside the menu, not over it, so the menu keeps its height. */}
           <div className="sticky top-(--tk-header) z-20 bg-canvas">
             <NotificationTicker
-              label="Announcements"
-              closeLabel="Close announcements"
+              label={copy("Pengumuman", "Announcements")}
+              closeLabel={copy("Tutup pengumuman", "Close announcements")}
               framed={false}
               onOpen={() => setNotifOpen(true)}
             />
             <div className="relative">
-              <NotificationPopup title="Announcements" open={notifOpen} onClose={() => setNotifOpen(false)} />
+              <NotificationPopup title={copy("Pengumuman", "Announcements")} open={notifOpen} onClose={() => setNotifOpen(false)} />
             </div>
           </div>
           <main>
@@ -387,13 +396,13 @@ export function PortalLayoutPage() {
       </div>
 
       <nav
-        aria-label="Main pages"
+        aria-label={copy("Halaman utama", "Main pages")}
         className="fixed inset-x-0 bottom-0 z-30 grid auto-cols-fr grid-flow-col border-t border-line bg-canvas pb-[env(safe-area-inset-bottom)] lg:hidden"
       >
         {DOCK.map((item) => (
           <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => `${DOCK_CELL} ${dockTone(isActive)}`}>
             <item.icon className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
-            {item.label}
+            {moduleCopy(item.label)}
           </NavLink>
         ))}
         {/* Marked while the current page is one of those it holds. */}
@@ -421,12 +430,12 @@ export function PortalLayoutPage() {
             menuRef.current?.focus({ preventScroll: true });
           }}
         >
-          <SheetTitle className="sr-only">Navigation</SheetTitle>
+          <SheetTitle className="sr-only">{copy("Navigasi", "Navigation")}</SheetTitle>
           <div className="flex shrink-0 border-b border-line">
             <div className="flex h-14 min-w-0 flex-1 items-center gap-2.5 px-4">
               <Brand />
             </div>
-            <SheetClose aria-label="Close navigation" className={CELL}>
+            <SheetClose aria-label={copy("Tutup navigasi", "Close navigation")} className={CELL}>
               <X className="h-4 w-4" aria-hidden="true" />
             </SheetClose>
           </div>
@@ -437,3 +446,76 @@ export function PortalLayoutPage() {
     </div>
   );
 }
+
+const moduleTranslations: Record<string, readonly [string, string]> = {
+  "Model Settings": ["Pengaturan model", "Model Settings"],
+  "Dashboard": [
+    "Dasbor",
+    "Dashboard"
+  ],
+  "Overview": [
+    "Ringkasan",
+    "Overview"
+  ],
+  "Usage": [
+    "Pemakaian",
+    "Usage"
+  ],
+  "Models": [
+    "Model",
+    "Models"
+  ],
+  "Topup": [
+    "Isi saldo",
+    "Topup"
+  ],
+  "Token Package": [
+    "Paket Token",
+    "Token Package"
+  ],
+  "Token keys": [
+    "Key token",
+    "Token keys"
+  ],
+  "Buy Package": [
+    "Beli paket",
+    "Buy Package"
+  ],
+  "Orders": [
+    "Pesanan",
+    "Orders"
+  ],
+  "Management keys": [
+    "Management key",
+    "Management keys"
+  ],
+  "Tools": [
+    "Alat",
+    "Tools"
+  ],
+  "Buat Gambar": [
+    "Buat Gambar",
+    "Generate Images"
+  ],
+  "Help": [
+    "Bantuan",
+    "Help"
+  ],
+  "Docs": [
+    "Dokumentasi",
+    "Docs"
+  ],
+  "Light": [
+    "Terang",
+    "Light"
+  ],
+  "Dark": [
+    "Gelap",
+    "Dark"
+  ],
+  "System": [
+    "Sistem",
+    "System"
+  ]
+};
+const moduleCopy = (value: string) => { const pair = moduleTranslations[value]; return pair ? copy(...pair) : value; };

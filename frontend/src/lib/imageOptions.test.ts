@@ -67,3 +67,9 @@ test("imageAlt truncates long prompts", () => {
   assert.ok(alt.length <= 121);
   assert.ok(alt.endsWith("…"));
 });
+
+test("image errors and expiry messages support English without changing default Indonesian", () => {
+  assert.equal(imageErrorText("empty_prompt", "", "en"), "Write a prompt to get started.");
+  assert.equal(imageErrorText("empty_prompt", ""), "Tulis prompt terlebih dahulu.");
+  assert.equal(deletesIn("2026-12-01T01:00:00Z", Date.parse("2026-12-01T00:00:00Z"), "en"), "deletes in 1 hour");
+});

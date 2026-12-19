@@ -1,3 +1,4 @@
+import { copy, usePublicLanguage } from "../../lib/portalCopy";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -14,6 +15,7 @@ const fmtPerM = (n: number) =>
   `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: n > 0 && n < 0.01 ? 6 : 4 })}`;
 
 export function PortalModelsPage() {
+  usePublicLanguage();
   const { data: status, isLoading: statusLoading } = useQuery({
     queryKey: ["portal-status"],
     queryFn: fetchPortalStatus,
@@ -24,16 +26,16 @@ export function PortalModelsPage() {
   const prices = useQuery({ queryKey: ["portal-models"], queryFn: fetchPortalModels, enabled: hasKey });
 
   if (statusLoading) return <Spinner />;
-  if (!status) return <LoadError message="Failed to load portal status" />;
+  if (!status) return <LoadError message={copy("Gagal memuat status portal", "Failed to load portal status")} />;
 
   if (status.has_key === false) {
     return (
       <div className="tk-page">
-        <PageHeader title="Models" />
+        <PageHeader title={copy("Model", "Models")} />
         <Empty
-          title="No API key yet"
-          hint="Create an API key to see your models and their prices."
-          action={<Link to={portal("/key")} className={LINK_BUTTON}>Create an API key</Link>}
+          title={copy("Belum punya API key", "No API key yet")}
+          hint={copy("Buat API key untuk melihat model dan harganya.", "Create an API key to see your models and their prices.")}
+          action={<Link to={portal("/key")} className={LINK_BUTTON}>{copy("Buat API key", "Create an API key")}</Link>}
         />
       </div>
     );
@@ -42,12 +44,11 @@ export function PortalModelsPage() {
   return (
     <div className="tk-page">
       <PageHeader
-        title="Models"
+        title={copy("Model", "Models")}
         subtitle={
           <>
-            Models this key may call and their best price. What each model used is on the{" "}
-            <Link to={portal("/usage")} className={TEXT_LINK}>Usage</Link> page.
-          </>
+            {copy("Model yang bisa dipakai key ini dan harga terbaiknya. Lihat pemakaian setiap model di halaman", "Browse the models available to this key and their best rates. Track per-model usage on the")}{" "}
+            <Link to={portal("/usage")} className={TEXT_LINK}>{copy("Pemakaian", "Usage")}</Link>{copy(".", " page.")}</>
         }
       />
       <ModelTabs />
@@ -55,9 +56,9 @@ export function PortalModelsPage() {
       {prices.isLoading ? (
         <Spinner />
       ) : prices.isError ? (
-        <LoadError message={prices.error instanceof Error ? prices.error.message : "Failed to load models"} />
+        <LoadError message={prices.error instanceof Error ? prices.error.message : copy("Gagal memuat model", "Failed to load models")} />
       ) : (prices.data?.models.length ?? 0) === 0 ? (
-        <Empty title="No models available" hint="This key has no models it may call yet." />
+        <Empty title={copy("Belum ada model", "No models available")} hint={copy("Key ini belum dapat menggunakan model apa pun.", "This key has no models it may call yet.")} />
       ) : (
         <PriceSection models={prices.data!.models} />
       )}
@@ -66,20 +67,21 @@ export function PortalModelsPage() {
 }
 
 function PriceSection({ models }: { models: PortalModelPrice[] }) {
+  usePublicLanguage();
   const groups = useMemo(() => groupByVendor(models), [models]);
   const [active, setActive] = useState<string | null>(null);
   const shown = active ? groups.filter((g) => g.id === active) : groups;
 
   return (
     <PanelCard
-      title="Models and prices"
+      title={copy("Model & harga", "Models and prices")}
       count={models.length}
-      subtitle="Best price per 1M tokens. Market-priced models show today's cheapest offer."
+      subtitle={copy("Harga terbaik per 1 juta token. Model harga pasar menampilkan penawaran termurah saat ini.", "Best price per 1M tokens. Market-priced models show today's cheapest offer.")}
     >
       {groups.length > 1 && (
         <div className="border-t border-line">
-          <PromptSelect label="provider" value={active ?? ""} onChange={(v) => setActive(v || null)}>
-            <option value="">All ({models.length})</option>
+          <PromptSelect label={copy("penyedia", "provider")} value={active ?? ""} onChange={(v) => setActive(v || null)}>
+            <option value="">{copy("Semua (", "All (")}{models.length})</option>
             {groups.map((g) => (
               <option key={g.id} value={g.id}>{g.label} ({g.models.length})</option>
             ))}
@@ -106,9 +108,9 @@ function PriceSection({ models }: { models: PortalModelPrice[] }) {
           <thead className={THEAD}>
             <tr>
               <th scope="col" className={`${TH} text-left`}>Model</th>
-              <th scope="col" className={`${TH} text-right`}>Best price, input</th>
-              <th scope="col" className={`${TH} text-right`}>Best price, output</th>
-              <th scope="col" className={`${TH} text-right`}>Discount</th>
+              <th scope="col" className={`${TH} text-right`}>{copy("Input termurah", "Best price, input")}</th>
+              <th scope="col" className={`${TH} text-right`}>{copy("Output termurah", "Best price, output")}</th>
+              <th scope="col" className={`${TH} text-right`}>{copy("Diskon", "Discount")}</th>
             </tr>
           </thead>
           {shown.map((g) => (
@@ -130,6 +132,7 @@ function PriceSection({ models }: { models: PortalModelPrice[] }) {
 }
 
 function PriceRow({ m, iconId }: { m: PortalModelPrice; iconId: string }) {
+  usePublicLanguage();
   const live = m.price_basis === "live";
   const pct = m.discount_up_to_pct ?? 0;
   return (
@@ -141,13 +144,13 @@ function PriceRow({ m, iconId }: { m: PortalModelPrice; iconId: string }) {
         </div>
       </td>
       {m.sold_out ? (
-        <td colSpan={3} className={`${TD} text-right text-fg-muted`}>Sold out</td>
+        <td colSpan={3} className={`${TD} text-right text-fg-muted`}>{copy("Tidak tersedia", "Sold out")}</td>
       ) : (
         <>
           <PriceCell value={m.input_per_m} official={m.official_input_per_m} max={live ? m.max_input_per_m : null} />
           <PriceCell value={m.output_per_m} official={m.official_output_per_m} max={live ? m.max_output_per_m : null} />
           <td className={`${TD} text-right`}>
-            {pct > 0 ? <DiscountBadge pct={pct} live={live} /> : <span className="text-fg-muted">None</span>}
+            {pct > 0 ? <DiscountBadge pct={pct} live={live} /> : <span className="text-fg-muted">{copy("Tidak ada", "None")}</span>}
           </td>
         </>
       )}
@@ -156,6 +159,7 @@ function PriceRow({ m, iconId }: { m: PortalModelPrice; iconId: string }) {
 }
 
 function PriceCard({ m, iconId }: { m: PortalModelPrice; iconId: string }) {
+  usePublicLanguage();
   const live = m.price_basis === "live";
   const pct = m.discount_up_to_pct ?? 0;
   return (
@@ -166,15 +170,15 @@ function PriceCard({ m, iconId }: { m: PortalModelPrice; iconId: string }) {
         {!m.sold_out && pct > 0 && <DiscountBadge pct={pct} live={live} />}
       </div>
       {m.sold_out ? (
-        <p className="mt-2 text-[12.5px] text-fg-muted">Sold out</p>
+        <p className="mt-2 text-[12.5px] text-fg-muted">{copy("Tidak tersedia", "Sold out")}</p>
       ) : (
         <dl className="mt-2 grid grid-cols-2 gap-3">
           <div>
-            <dt className="text-[11.5px] text-fg-muted">Best price, input</dt>
+            <dt className="text-[11.5px] text-fg-muted">{copy("Input termurah", "Best price, input")}</dt>
             <dd><PriceLines value={m.input_per_m} official={m.official_input_per_m} max={live ? m.max_input_per_m : null} /></dd>
           </div>
           <div>
-            <dt className="text-[11.5px] text-fg-muted">Best price, output</dt>
+            <dt className="text-[11.5px] text-fg-muted">{copy("Output termurah", "Best price, output")}</dt>
             <dd><PriceLines value={m.output_per_m} official={m.official_output_per_m} max={live ? m.max_output_per_m : null} /></dd>
           </div>
         </dl>
@@ -184,14 +188,16 @@ function PriceCard({ m, iconId }: { m: PortalModelPrice; iconId: string }) {
 }
 
 function DiscountBadge({ pct, live }: { pct: number; live: boolean }) {
+  usePublicLanguage();
   return (
-    <Badge tone="success" title={live ? "Best case: the cheapest offer against the official price" : "Off the official price"}>
-      {live ? `Up to ${pct}% off` : `${pct}% off`}
+    <Badge tone="success" title={live ? copy("Perkiraan terbaik: penawaran termurah dibanding harga resmi", "Best case: the cheapest offer against the official price") : copy("Dibanding harga resmi", "Off the official price")}>
+      {live ? copy(`Hemat hingga ${pct}%`, `Up to ${pct}% off`) : copy(`Hemat ${pct}%`, `${pct}% off`)}
     </Badge>
   );
 }
 
 function PriceCell(props: { value: number; official: number | null; max: number | null }) {
+  usePublicLanguage();
   return (
     <td className={`${TD} text-right align-top`}>
       <PriceLines {...props} />
@@ -202,17 +208,18 @@ function PriceCell(props: { value: number; official: number | null; max: number 
 // The best price, the official price it beats, and for market prices the
 // most a request can cost now (skipped when it repeats the official price).
 function PriceLines({ value, official, max }: { value: number; official: number | null; max: number | null }) {
+  usePublicLanguage();
   return (
     <>
       <div className="font-mono text-[12.5px] font-medium tabular-nums text-fg">{fmtPerM(value)}</div>
       {official != null && official > value && (
         <div className="font-mono text-[11.5px] tabular-nums text-fg-muted">
-          <span className="sr-only">Official price </span>
+          <span className="sr-only">{copy("Harga resmi ", "Official price ")}</span>
           <s>{fmtPerM(official)}</s>
         </div>
       )}
       {max != null && max > value && max !== official && (
-        <div className="text-[11.5px] tabular-nums text-fg-muted">max {fmtPerM(max)}</div>
+        <div className="text-[11.5px] tabular-nums text-fg-muted">{copy("maks. ", "max ")}{fmtPerM(max)}</div>
       )}
     </>
   );

@@ -1,3 +1,4 @@
+import { copy, usePublicLanguage } from "../../lib/portalCopy";
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useLocation } from "react-router-dom";
@@ -18,28 +19,28 @@ const TITLE = "AI PAYG";
 
 /** The credit left on the key, from the same query as Topup and the menu. */
 function CreditCells() {
+  usePublicLanguage();
   const topups = useQuery({ queryKey: ["portal-topups"], queryFn: fetchPortalTopups, retry: false });
-  if (topups.isLoading) return <Spinner label="Loading balance" />;
+  if (topups.isLoading) return <Spinner label={copy("Memuat saldo", "Loading balance")} />;
   if (topups.isError) {
-    return <LoadError message={topups.error instanceof Error ? topups.error.message : "Failed to load balance"} />;
+    return <LoadError message={topups.error instanceof Error ? topups.error.message : copy("Gagal memuat saldo", "Failed to load balance")} />;
   }
   const balance = topups.data?.balance;
   if (!balance || balance.limit_usd <= 0) {
     return (
       <p className={`pt-6 text-[14px] text-fg-muted ${BODY}`}>
-        This key has no credit limit, so there is no balance to show.
-      </p>
+        {copy("Key ini tidak memiliki batas saldo, sehingga tidak ada saldo yang ditampilkan.", "This key has no credit limit, so there is no balance to show.")}</p>
     );
   }
   return (
     <div className="tk-split sm:grid-cols-2">
       <div className="min-w-0 bg-surface px-4 py-5 lg:px-6">
-        <p className="text-[12.5px] text-fg-muted">Credit remaining</p>
+        <p className="text-[12.5px] text-fg-muted">{copy("Sisa saldo", "Credit remaining")}</p>
         <p className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{formatCostUSD(Math.max(0, balance.usd_remaining))}</p>
-        <LeftBar label="Credit remaining" left={balance.usd_remaining} total={balance.limit_usd} format={formatCostUSD} />
+        <LeftBar label={copy("Sisa saldo", "Credit remaining")} left={balance.usd_remaining} total={balance.limit_usd} format={formatCostUSD} />
       </div>
       <div className="min-w-0 bg-surface px-4 py-5 lg:px-6">
-        <p className="text-[12.5px] text-fg-muted">Spent</p>
+        <p className="text-[12.5px] text-fg-muted">{copy("Terpakai", "Spent")}</p>
         <p className="mt-0.5 tk-display text-[24px] tabular-nums text-fg">{formatCostUSD(balance.spent_usd)}</p>
       </div>
     </div>
@@ -50,9 +51,10 @@ function CreditCells() {
 // portal is served from the same origin as the API, so the current origin is
 // the correct base URL for the user.
 function BaseUrlCard() {
+  usePublicLanguage();
   const baseURL = `${window.location.origin}/v1`;
   return (
-    <PanelCard title="Base URL" subtitle="Point your OpenAI-compatible client at this URL and authenticate with your API key.">
+    <PanelCard title="Base URL" subtitle={copy("Gunakan URL ini pada aplikasi OpenAI-compatible dan autentikasi dengan API key.", "Point your OpenAI-compatible client at this URL and authenticate with your API key.")}>
       <div className={BODY}>
         <IdField value={baseURL} />
       </div>
@@ -72,6 +74,7 @@ function KeyDetails({
   creating: boolean;
   createError: string;
 }) {
+  usePublicLanguage();
   const [shown, setShown] = useState(false);
   const reveal = useMutation({ mutationFn: revealPortalKey });
 
@@ -91,7 +94,7 @@ function KeyDetails({
     <div className="tk-split xl:grid-cols-2">
       <PanelCard
         title="API key"
-        action={info.disabled ? <Badge tone="danger">Disabled</Badge> : <Badge tone="success">Active</Badge>}
+        action={info.disabled ? <Badge tone="danger">{copy("Nonaktif", "Disabled")}</Badge> : <Badge tone="success">{copy("Aktif", "Active")}</Badge>}
       >
         <div className={`space-y-2 ${BODY}`}>
           <IdField value={value}>
@@ -101,8 +104,8 @@ function KeyDetails({
                 onClick={toggle}
                 disabled={reveal.isPending}
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
-                title={shown ? "Hide" : "Show"}
-                aria-label={shown ? "Hide API key" : "Show API key"}
+                title={shown ? copy("Sembunyikan", "Hide") : copy("Tampilkan", "Show")}
+                aria-label={shown ? copy("Sembunyikan API key", "Hide API key") : copy("Tampilkan API key", "Show API key")}
               >
                 {shown ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
               </button>
@@ -112,35 +115,34 @@ function KeyDetails({
             reveal.isError && <p role="alert" className="text-[12.5px] text-bad">{(reveal.error as Error).message}</p>
           ) : (
             <p className="text-[12px] text-fg-muted">
-              This key was claimed, so its full value cannot be shown again. Store claimed keys somewhere safe.
-            </p>
+              {copy("Key ini sudah diklaim, sehingga nilai lengkapnya tidak dapat ditampilkan lagi. Simpan key yang diklaim dengan aman.", "This key was claimed, so its full value cannot be shown again. Store claimed keys somewhere safe.")}</p>
           )}
         </div>
         <dl className="divide-y divide-line border-t border-line">
-          <MetaRow label="Name"><span className="font-mono text-[12.5px]">{info.name}</span></MetaRow>
+          <MetaRow label={copy("Nama", "Name")}><span className="font-mono text-[12.5px]">{info.name}</span></MetaRow>
           <MetaRow label="Key ID"><span className="font-mono text-[12.5px]">{info.key_id}</span></MetaRow>
-          {info.plan_name && <MetaRow label="Plan">{info.plan_name}</MetaRow>}
-          <MetaRow label="Created"><span className="tabular-nums">{formatDateTime(info.created_at)}</span></MetaRow>
-          {info.last_used_at && <MetaRow label="Last used"><span className="tabular-nums">{formatDateTime(info.last_used_at)}</span></MetaRow>}
+          {info.plan_name && <MetaRow label={copy("Paket", "Plan")}>{info.plan_name}</MetaRow>}
+          <MetaRow label={copy("Dibuat", "Created")}><span className="tabular-nums">{formatDateTime(info.created_at)}</span></MetaRow>
+          {info.last_used_at && <MetaRow label={copy("Terakhir digunakan", "Last used")}><span className="tabular-nums">{formatDateTime(info.last_used_at)}</span></MetaRow>}
         </dl>
       </PanelCard>
 
-      <PanelCard title="Use a different key" subtitle="I already have / want a different key">
+      <PanelCard title={copy("Pakai key lain", "Use a different key")} subtitle={copy("Saya sudah punya / ingin memakai key lain", "I already have / want a different key")}>
         <div className={`space-y-4 ${BODY}`}>
           {provisioning && (
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <p className="text-[13px] font-medium text-fg">Generate a new key</p>
-                <p className="mt-0.5 text-[12px] text-fg-muted">Issue a fresh key on your plan.</p>
+                <p className="text-[13px] font-medium text-fg">{copy("Buat key baru", "Generate a new key")}</p>
+                <p className="mt-0.5 text-[12px] text-fg-muted">{copy("Buat API key baru sesuai paketmu.", "Issue a fresh key on your plan.")}</p>
               </div>
               <Button variant="ghost" onClick={onCreate} disabled={creating}>
-                {creating ? "Creating…" : "Generate a new key"}
+                {creating ? "Creating…" : copy("Buat key baru", "Generate a new key")}
               </Button>
             </div>
           )}
           {createError && <p role="alert" className="text-[12.5px] text-bad">{createError}</p>}
           <div className={provisioning ? "border-t border-line pt-4" : undefined}>
-            <ClaimForm label="Claim an existing key" submitLabel="Claim key" />
+            <ClaimForm label={copy("Klaim key yang sudah ada", "Claim an existing key")} submitLabel="Claim key" />
           </div>
         </div>
       </PanelCard>
@@ -149,6 +151,7 @@ function KeyDetails({
 }
 
 function MetaRow({ label, children }: { label: string; children: ReactNode }) {
+  usePublicLanguage();
   return (
     <div className="flex items-baseline justify-between gap-6 px-4 py-3 lg:px-6">
       <dt className="shrink-0 text-[13px] text-fg-muted">{label}</dt>
@@ -158,6 +161,7 @@ function MetaRow({ label, children }: { label: string; children: ReactNode }) {
 }
 
 export function PortalKeyPage() {
+  usePublicLanguage();
   const queryClient = useQueryClient();
   const [createdKey, setCreatedKey] = useState("");
   // Set by RequireCreditKey: the page that needed a key.
@@ -189,7 +193,7 @@ export function PortalKeyPage() {
     queryClient.invalidateQueries({ queryKey: ["portal-key"] });
   };
 
-  if (createdKey) return <RevealPanel value={createdKey} onDone={handleDone} doneLabel={returnTo ? "Continue" : "Done"} />;
+  if (createdKey) return <RevealPanel value={createdKey} onDone={handleDone} doneLabel={returnTo ? copy("Lanjutkan", "Continue") : copy("Selesai", "Done")} />;
 
   if (statusQuery.isLoading) return <Spinner />;
   // Covers a created and a claimed key. While one is being created, the status
@@ -204,10 +208,10 @@ export function PortalKeyPage() {
   if (noBinding) {
     return (
       <div className="tk-page">
-        <PageHeader title={TITLE} subtitle={statusQuery.data?.email ? `Signed in as ${statusQuery.data.email}` : undefined} />
+        <PageHeader title={TITLE} subtitle={statusQuery.data?.email ? copy(`Masuk sebagai ${statusQuery.data.email}`, `Signed in as ${statusQuery.data.email}`) : undefined} />
         <SetupCard
           provisioning={!!statusQuery.data?.provisioning_enabled}
-          description="Generate an API key on your plan and start using the endpoint."
+          description={copy("Buat API key sesuai paketmu dan mulai gunakan endpoint.", "Generate an API key on your plan and start using the endpoint.")}
           claimLabel="Claim an existing key"
           claimSubmitLabel="Claim key"
           onCreate={() => create.mutate()}
@@ -223,7 +227,7 @@ export function PortalKeyPage() {
     return (
       <div className="tk-page">
         <PageHeader title={TITLE} />
-        <LoadError message={keyError || "Failed to load key"} />
+        <LoadError message={keyError || copy("Gagal memuat key", "Failed to load key")} />
       </div>
     );
   }
@@ -232,12 +236,11 @@ export function PortalKeyPage() {
     <div className="tk-page">
       <PageHeader
         title={TITLE}
-        subtitle="Your API key and the credit its requests spend."
+        subtitle={copy("API key dan saldo yang digunakan untuk setiap request.", "Your API key and the credit its requests spend.")}
         action={
           <Link to={portal("/topup")} className={LINK_BUTTON}>
             <Wallet aria-hidden="true" />
-            Top up
-          </Link>
+            {copy("Isi saldo", "Top up")}</Link>
         }
       />
       <CreditCells />

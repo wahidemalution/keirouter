@@ -1,3 +1,4 @@
+import { copy, usePublicLanguage } from "../../lib/portalCopy";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -45,9 +46,9 @@ type PayMethod = "balance" | "gateway";
 
 /** Validity and key limits of a tokens package, in one line. */
 function packageTerms(p: TokenPackageOffer): string {
-  const parts = [`${p.days} ${p.days === 1 ? "day" : "days"}`];
+  const parts = [copy(`${p.days} hari`, `${p.days} ${p.days === 1 ? "day" : "days"}`)];
   if (p.rpm_limit != null) parts.push(`${COUNT.format(p.rpm_limit)} RPM`);
-  if (p.concurrency_limit != null) parts.push(`${COUNT.format(p.concurrency_limit)} concurrent`);
+  if (p.concurrency_limit != null) parts.push(copy(`${COUNT.format(p.concurrency_limit)} request bersamaan`, `${COUNT.format(p.concurrency_limit)} concurrent`));
   return parts.join(" · ");
 }
 
@@ -56,22 +57,23 @@ function packageTerms(p: TokenPackageOffer): string {
  * lowers it, and the price in dollars underneath once the rate is known.
  */
 function Price({ normal, pay, usdMicros, className }: { normal: number; pay: number; usdMicros?: number | null; className: string }) {
+  usePublicLanguage();
   const discounted = pay < normal;
   return (
     <span className="flex flex-col items-end leading-tight">
       {discounted && (
         <s className="text-[12px] font-normal tabular-nums text-fg-muted">
-          <span className="sr-only">Normal price </span>
+          <span className="sr-only">{copy("Harga normal ", "Normal price ")}</span>
           {formatIDR(normal)}
         </s>
       )}
       <span className={className}>
-        {discounted && <span className="sr-only">Your price </span>}
+        {discounted && <span className="sr-only">{copy("Hargamu ", "Your price ")}</span>}
         {formatIDR(discounted ? pay : normal)}
       </span>
       {usdMicros != null && (
         <span className="mt-0.5 text-[12px] font-normal tabular-nums text-fg-muted">
-          <span className="sr-only">In US dollars, about </span>
+          <span className="sr-only">{copy("Dalam USD, sekitar ", "In US dollars, about ")}</span>
           <span aria-hidden="true">≈ </span>
           {formatMicrosUSD(usdMicros)}
         </span>
@@ -91,6 +93,7 @@ function PackageRow({
   rateMicros: number;
   onSelect: () => void;
 }) {
+  usePublicLanguage();
   const isDays = pkg.kind === "days";
   const pay = discountedIDR(pkg.price_idr, userDiscount);
   return (
@@ -98,14 +101,14 @@ function PackageRow({
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex flex-wrap items-center gap-2">
           <span className="text-[14px] leading-5 text-fg-muted">{pkg.name}</span>
-          {pkg.featured && <Badge tone="accent">Recommended</Badge>}
-          {volumeSave > 0 && <Badge tone="success">Save {volumeSave}%</Badge>}
+          {pkg.featured && <Badge tone="accent">{copy("Rekomendasi", "Recommended")}</Badge>}
+          {volumeSave > 0 && <Badge tone="success">{copy("Hemat ", "Save ")}{volumeSave}%</Badge>}
         </span>
         <span className="tk-display text-[18px] leading-tight tabular-nums text-fg">
-          {isDays ? `+${pkg.days} days` : `${formatTokens(pkg.tokens)} tokens`}
+          {isDays ? copy(`+${pkg.days} hari`, `+${pkg.days} days`) : copy(`${formatTokens(pkg.tokens)} token`, `${formatTokens(pkg.tokens)} tokens`)}
         </span>
         <span className="text-[12px] tabular-nums text-fg-muted">
-          {isDays ? `Extends the key's ${pkg.family.name} expiry, no tokens` : packageTerms(pkg)}
+          {isDays ? copy(`Perpanjang masa aktif ${pkg.family.name} pada key, tanpa menambah token`, `Extends the key's ${pkg.family.name} expiry, no tokens`) : packageTerms(pkg)}
         </span>
       </span>
       <span className="shrink-0 self-center">
@@ -122,6 +125,7 @@ function PackageRow({
 
 /** A titled list of packages to choose from. */
 function PackageGroup({ legend, children }: { legend: string; children: ReactNode }) {
+  usePublicLanguage();
   const id = useId();
   return (
     <div role="group" aria-labelledby={id} className="overflow-hidden border-t border-line">
@@ -135,10 +139,10 @@ function PackageGroup({ legend, children }: { legend: string; children: ReactNod
 
 /** Where the chosen key stands in a family, in a few words. */
 function balanceNote(f: TokenKeyFamily | undefined, target: Target): string {
-  if (target === "new") return "New key, no balance yet";
-  if (!f) return "No balance on this key yet";
-  if (!f.active) return `Expired ${formatDate(f.expires_at)}`;
-  return `${formatTokens(f.tokens_left)} tokens left, until ${formatDate(f.expires_at)}`;
+  if (target === "new") return copy("Key baru, belum ada saldo", "New key, no balance yet");
+  if (!f) return copy("Key ini belum memiliki saldo", "No balance on this key yet");
+  if (!f.active) return copy(`Kedaluwarsa ${formatDate(f.expires_at)}`, `Expired ${formatDate(f.expires_at)}`);
+  return copy(`Sisa ${formatTokens(f.tokens_left)} token hingga ${formatDate(f.expires_at)}`, `${formatTokens(f.tokens_left)} tokens left, until ${formatDate(f.expires_at)}`);
 }
 
 /** One family's packages, with its models and the chosen key's balance in it. */
@@ -148,6 +152,7 @@ function FamilyBlock({ name, models, note, children }: {
   note: string;
   children: ReactNode;
 }) {
+  usePublicLanguage();
   const id = useId();
   return (
     <section aria-labelledby={id} className="border-b border-line last:border-b-0">
@@ -157,7 +162,7 @@ function FamilyBlock({ name, models, note, children }: {
           <p className="text-[12.5px] tabular-nums text-fg-muted">{note}</p>
         </div>
         <p className="font-mono text-[12.5px] text-fg-muted [overflow-wrap:anywhere]">
-          {models.length > 0 ? models.join(", ") : "No model listed right now"}
+          {models.length > 0 ? models.join(", ") : copy("Belum ada model yang tersedia", "No model listed right now")}
         </p>
       </div>
       {children}
@@ -174,6 +179,7 @@ function PayOption({ selected, disabled, onSelect, icon: Icon, title, children }
   title: string;
   children: ReactNode;
 }) {
+  usePublicLanguage();
   return (
     <button
       type="button"
@@ -199,14 +205,16 @@ function PayOption({ selected, disabled, onSelect, icon: Icon, title, children }
 }
 
 export function PortalTokenBuyPage() {
+  usePublicLanguage();
   return (
-    <RequireCreditKey title={TITLE}>
+    <RequireCreditKey title={moduleCopy(TITLE)}>
       <TokenBuy />
     </RequireCreditKey>
   );
 }
 
 function TokenBuy() {
+  usePublicLanguage();
   const qc = useQueryClient();
   const toast = useToast();
   const navigate = useNavigate();
@@ -292,7 +300,7 @@ function TokenBuy() {
   const balanceShort = !!pickedQuote && pickedQuote.pay_micros > pickedQuote.balance_micros;
   const method: PayMethod = payMethod === "gateway" && !gatewayAllowed ? "balance" : payMethod;
 
-  const nameError = target === "new" ? keyNameError(keyName, false) : null;
+  const nameError = target === "new" ? localizedNameError(keyName, false) : null;
   const targetMissing = target === "existing" && !targetKey;
 
   // One idempotency key per purchase attempt: pressing Pay again for the same
@@ -335,7 +343,7 @@ function TokenBuy() {
         if (link) {
           window.location.href = link;
         } else {
-          toast.error("Invalid payment link");
+          toast.error(copy("Tautan pembayaran tidak valid", "Invalid payment link"));
           buy.reset();
         }
         return;
@@ -346,7 +354,7 @@ function TokenBuy() {
         return;
       }
       if (keyOnScreen.current) return;
-      toast.success("Package bought", target === "existing" && targetKey ? `Tokens added to ${keyLabel(targetKey)}.` : "Your new key is ready. Open it in the list to show it.");
+      toast.success(copy("Paket berhasil dibeli", "Package bought"), target === "existing" && targetKey ? copy(`Token ditambahkan ke ${keyLabel(targetKey)}.`, `Tokens added to ${keyLabel(targetKey)}.`) : copy("Key barumu sudah siap. Buka dari daftar untuk melihatnya.", "Your new key is ready. Open it in the list to show it."));
       navigate(portal("/token"));
     },
     onError: (e: Error) => {
@@ -357,13 +365,13 @@ function TokenBuy() {
       const result = purchaseResultOf(status, code);
       attempt.current = afterPurchase(attempt.current, result);
       if (result.kind === "unknown") {
-        setRefusal(UNKNOWN_PURCHASE_OUTCOME);
+        setRefusal({ ...UNKNOWN_PURCHASE_OUTCOME, message: copy("Pembelian ini belum dapat dikonfirmasi. Aman untuk menekan Bayar lagi tanpa mengubah pilihan: transaksi yang sama akan diulang dan tidak akan ditagih dua kali. Kamu juga bisa memeriksa pesanan terlebih dahulu.", UNKNOWN_PURCHASE_OUTCOME.message) });
         refreshAfterPurchase();
         return;
       }
       if (code === "terms_not_accepted") {
         setAccepted(false);
-        setTermsNotice("The token package terms were updated. Read them again, then tick the box to continue.");
+        setTermsNotice(copy("Ketentuan Paket Token diperbarui. Baca kembali lalu centang persetujuan untuk melanjutkan.", "The token package terms were updated. Read them again, then tick the box to continue."));
         qc.invalidateQueries({ queryKey: TOKEN_PACKAGES_QK });
         return;
       }
@@ -373,9 +381,9 @@ function TokenBuy() {
         if (quoteIsComplete(fresh)) qc.setQueryData([QUOTE_QK, fresh.package_id], fresh);
         else qc.invalidateQueries({ queryKey: [QUOTE_QK] });
         setRefusal({
-          message: `The price changed to ${formatIDR(fresh.pay_idr)}${
+          message: copy(`Harga berubah menjadi ${formatIDR(fresh.pay_idr)}${method === "balance" && fresh.pay_micros > 0 ? ` (${formatMicrosUSD(fresh.pay_micros)} dari saldo)` : ""}. Periksa lalu tekan Bayar kembali jika setuju dengan harga baru.`, `The price changed to ${formatIDR(fresh.pay_idr)}${
             method === "balance" && fresh.pay_micros > 0 ? ` (${formatMicrosUSD(fresh.pay_micros)} from your balance)` : ""
-          }. Check it, then press Pay again to buy at the new price.`,
+          }. Check it, then press Pay again to buy at the new price.`),
           action: "none",
         });
         return;
@@ -407,7 +415,7 @@ function TokenBuy() {
 
   if (offers.isLoading || keyList.isLoading) return <Spinner />;
   if (offers.isError || !offers.data) {
-    return <LoadError message={offers.error instanceof Error ? offers.error.message : "Failed to load packages"} />;
+    return <LoadError message={offers.error instanceof Error ? offers.error.message : copy("Gagal memuat paket", "Failed to load packages")} />;
   }
   if (keyList.isError) return <LoadError message={errorInfo(keyList.error).message} />;
 
@@ -422,24 +430,24 @@ function TokenBuy() {
   return (
     <div className="tk-page">
       <PageHeader
-        title={TITLE}
+        title={moduleCopy(TITLE)}
         subtitle={
           <>
-            Buy a new token key or top up one you have. Pay from your balance or through the payment gateway.{" "}
-            <Link to={portal("/token/orders")} className={TEXT_LINK}>See your orders</Link>
+            {copy("Buat key token baru atau tambah token pada key yang sudah ada. Bayar dengan saldo atau melalui gerbang pembayaran.", "Buy a new token key or top up one you have. Pay from your balance or through the payment gateway.")}{" "}
+            <Link to={portal("/token/orders")} className={TEXT_LINK}>{copy("Lihat pesanan", "See your orders")}</Link>
           </>
         }
       />
 
       <PanelCard
-        title="Buy tokens"
-        subtitle="Each model family has its own balance and expiry on each key. Tokens never move between families or keys, and the models in a family can change."
+        title={copy("Beli token", "Buy tokens")}
+        subtitle={copy("Setiap key memiliki saldo dan masa aktif per keluarga model. Token tidak dapat dipindah antar keluarga atau key, dan daftar model setiap keluarga bisa berubah.", "Each model family has its own balance and expiry on each key. Tokens never move between families or keys, and the models in a family can change.")}
       >
         {groups.length === 0 ? (
           onSale ? (
-            <Empty title="No packages for sale" />
+            <Empty title={copy("Belum ada paket yang dijual", "No packages for sale")} />
           ) : (
-            <Empty title="Token packages are not available right now" hint="Check back later." />
+            <Empty title={copy("Paket token belum tersedia saat ini", "Token packages are not available right now")} hint={copy("Silakan cek kembali nanti.", "Check back later.")} />
           )
         ) : (
           <div className={ORDER}>
@@ -447,13 +455,12 @@ function TokenBuy() {
               {refusal && <ErrorNote info={refusal} />}
               {userDiscount > 0 && (
                 <p className="border-b border-line bg-ok/10 px-4 py-3 text-[13px] text-fg lg:px-6">
-                  You get {userDiscount}% off every package. Prices below already include it.
-                </p>
+                  {copy("Kamu mendapat diskon ", "You get ")}{userDiscount}{copy("% untuk semua paket. Harga di bawah sudah termasuk diskon.", "% off every package. Prices below already include it.")}</p>
               )}
               {groups.map((g) => (
                 <FamilyBlock key={g.id} name={g.name} models={g.models} note={balanceNote(balances.get(g.id), target)}>
                   {g.tokens.length > 0 && (
-                    <PackageGroup legend={`${g.name} tokens`}>
+                    <PackageGroup legend={copy(`Token ${g.name}`, `${g.name} tokens`)}>
                       {g.tokens.map((p) => (
                         <PackageRow
                           key={p.id}
@@ -471,7 +478,7 @@ function TokenBuy() {
                     </PackageGroup>
                   )}
                   {g.days.length > 0 && (
-                    <PackageGroup legend={`${g.name} extra days`}>
+                    <PackageGroup legend={copy(`Perpanjangan ${g.name}`, `${g.name} extra days`)}>
                       {g.days.map((p) => (
                         <PackageRow
                           key={p.id}
@@ -490,8 +497,7 @@ function TokenBuy() {
                   )}
                   {g.hiddenDays && (
                     <p className="border-t border-line px-4 py-2.5 text-[12.5px] text-fg-muted lg:px-6">
-                      Extra days for {g.name} open once the chosen key holds an active {g.name} balance.
-                    </p>
+                      {copy("Perpanjangan ", "Extra days for ")}{g.name} {copy("tersedia saat key yang dipilih memiliki saldo ", "open once the chosen key holds an active ")}{g.name} {copy("aktif.", "balance.")}</p>
                   )}
                 </FamilyBlock>
               ))}
@@ -500,14 +506,13 @@ function TokenBuy() {
             <div className={SUMMARY}>
               {!onSale && (
                 <p role="status" className="mb-4 rounded-lg border border-line bg-surface px-3 py-2.5 text-[12.5px] text-fg">
-                  Payment is not available yet, so packages cannot be bought right now.
-                </p>
+                  {copy("Pembayaran belum tersedia, sehingga paket belum bisa dibeli saat ini.", "Payment is not available yet, so packages cannot be bought right now.")}</p>
               )}
 
-              <p className="text-[13px] font-medium text-fg">Tokens go to</p>
+              <p className="text-[13px] font-medium text-fg">{copy("Tujuan token", "Tokens go to")}</p>
               <SegmentedControl<Target>
                 className="mt-2"
-                label="Tokens go to"
+                label={copy("Tujuan token", "Tokens go to")}
                 value={target}
                 onChange={(t) => {
                   setTarget(t);
@@ -516,19 +521,19 @@ function TokenBuy() {
                   if (picked?.kind === "days") setPickedId(null);
                 }}
                 options={[
-                  { value: "new", label: "New key" },
-                  { value: "existing", label: "Existing key", disabled: keys.length === 0 },
+                  { value: "new", label: copy("Key baru", "New key") },
+                  { value: "existing", label: copy("Key yang sudah ada", "Existing key"), disabled: keys.length === 0 },
                 ]}
               />
               {target === "new" ? (
                 <div className="mt-3 space-y-1.5">
-                  <label htmlFor={nameId} className="block text-[12.5px] text-fg-muted">Name of the new key (optional)</label>
+                  <label htmlFor={nameId} className="block text-[12.5px] text-fg-muted">{copy("Nama key baru (opsional)", "Name of the new key (optional)")}</label>
                   <Input
                     id={nameId}
                     value={keyName}
                     onChange={(e) => setKeyName(e.target.value)}
                     maxLength={KEY_NAME_MAX}
-                    placeholder="customer or app name"
+                    placeholder={copy("Nama pelanggan atau aplikasi", "customer or app name")}
                     autoComplete="off"
                     aria-invalid={!!nameError}
                   />
@@ -536,7 +541,7 @@ function TokenBuy() {
                 </div>
               ) : (
                 <div className="mt-3 space-y-1.5">
-                  <label htmlFor={nameId} className="block text-[12.5px] text-fg-muted">Key to top up</label>
+                  <label htmlFor={nameId} className="block text-[12.5px] text-fg-muted">{copy("Key tujuan tambah token", "Key to top up")}</label>
                   <Select
                     id={nameId}
                     value={keyId}
@@ -554,26 +559,25 @@ function TokenBuy() {
                   </Select>
                   {(keyList.data?.next ?? "") !== "" && (
                     <p className="text-[12px] text-fg-muted">
-                      Showing your first {KEY_PICKER_LIMIT} keys. For another key, use Top up on the{" "}
-                      <Link to={portal("/token")} className={TEXT_LINK}>Token keys</Link> page.
-                    </p>
+                      {copy("Menampilkan ", "Showing your first ")}{KEY_PICKER_LIMIT} {copy("key pertama. Untuk key lainnya, pilih Tambah token di halaman", "keys. For another key, use Top up on the")}{" "}
+                      <Link to={portal("/token")} className={TEXT_LINK}>{copy("Key token", "Token keys")}</Link>{copy(".", " page.")}</p>
                   )}
                 </div>
               )}
 
               <dl className="mt-5 space-y-3 border-t border-line pt-5">
                 <div className="flex items-baseline justify-between gap-3">
-                  <dt className="text-[13px] text-fg-muted">Package</dt>
+                  <dt className="text-[13px] text-fg-muted">{copy("Paket", "Package")}</dt>
                   <dd className="min-w-0 truncate text-[13px] font-medium text-fg">{picked ? `${picked.family.name}, ${picked.name}` : "-"}</dd>
                 </div>
                 {pickedQuote && pickedQuote.discount_pct > 0 && (
                   <div className="flex items-baseline justify-between gap-3">
-                    <dt className="text-[13px] text-fg-muted">Your discount</dt>
-                    <dd className="text-[13px] font-medium tabular-nums text-ok">{pickedQuote.discount_pct}% off</dd>
+                    <dt className="text-[13px] text-fg-muted">{copy("Diskonmu", "Your discount")}</dt>
+                    <dd className="text-[13px] font-medium tabular-nums text-ok">{pickedQuote.discount_pct}{copy("% diskon", "% off")}</dd>
                   </div>
                 )}
                 <div className="flex items-baseline justify-between gap-3">
-                  <dt className="text-[13px] text-fg-muted">You pay</dt>
+                  <dt className="text-[13px] text-fg-muted">{copy("Total bayar", "You pay")}</dt>
                   <dd>
                     {picked && pickedQuote ? (
                       <>
@@ -585,12 +589,11 @@ function TokenBuy() {
                         />
                         {pickedQuote.rate_micros > 0 && (
                           <span className="mt-0.5 block text-right text-[12px] tabular-nums text-fg-muted">
-                            at {formatIDR(pickedQuote.rate_micros / 1e6)} per USD
-                          </span>
+                            {copy("dengan kurs ", "at ")}{formatIDR(pickedQuote.rate_micros / 1e6)} {copy("per USD", "per USD")}</span>
                         )}
                       </>
                     ) : picked && quote.isFetching ? (
-                      <span className="text-[13px] text-fg-muted">Checking price…</span>
+                      <span className="text-[13px] text-fg-muted">{copy("Memeriksa harga…", "Checking price…")}</span>
                     ) : (
                       <span className="text-[18px] font-semibold text-fg">-</span>
                     )}
@@ -599,7 +602,7 @@ function TokenBuy() {
               </dl>
               {picked && quote.isError && <p role="alert" className="mt-2 text-[12.5px] text-bad">{errorInfo(quote.error).message}</p>}
 
-              <p className="mt-5 text-[13px] font-medium text-fg" id={`${termsId}-pay`}>Pay with</p>
+              <p className="mt-5 text-[13px] font-medium text-fg" id={`${termsId}-pay`}>{copy("Metode pembayaran", "Pay with")}</p>
               <div role="group" aria-labelledby={`${termsId}-pay`} className="mt-2 overflow-hidden rounded-lg border border-line">
                 <PayOption
                   selected={method === "balance"}
@@ -609,13 +612,12 @@ function TokenBuy() {
                     clearRefusal();
                   }}
                   icon={Wallet}
-                  title="Balance"
+                  title={copy("Saldo", "Balance")}
                 >
                   {pickedQuote ? (
                     <>
-                      <span className="tabular-nums">{formatMicrosUSD(pickedQuote.balance_micros)}</span> now,{" "}
-                      <span className="tabular-nums">{formatMicrosUSD(Math.max(0, pickedQuote.balance_after_micros))}</span> after.
-                      {balanceShort && " Not enough for this package."}
+                      <span className="tabular-nums">{formatMicrosUSD(pickedQuote.balance_micros)}</span> {copy("sekarang,", "now,")}{" "}
+                      <span className="tabular-nums">{formatMicrosUSD(Math.max(0, pickedQuote.balance_after_micros))}</span> {copy("setelah pembayaran.", "after.")}{balanceShort && copy(" Saldo tidak cukup untuk paket ini.", " Not enough for this package.")}
                     </>
                   ) : (
                     "Paid at once from your AI PAYG balance, no minimum."
@@ -629,18 +631,18 @@ function TokenBuy() {
                     clearRefusal();
                   }}
                   icon={CreditCard}
-                  title="Payment gateway"
+                  title={copy("Gerbang pembayaran", "Payment gateway")}
                 >
                   {gatewayAllowed
-                    ? "Pay by bank transfer or e-wallet on the payment page."
-                    : `Not available: this price is below the gateway minimum${minGateway ? ` of ${minGateway}` : ""}. Pay from your balance.`}
+                    ? copy("Bayar via transfer bank atau e-wallet di halaman pembayaran.", "Pay by bank transfer or e-wallet on the payment page.")
+                    : copy(`Tidak tersedia: harga di bawah batas minimum pembayaran${minGateway ? ` sebesar ${minGateway}` : ""}. Gunakan saldo.`, `Not available: this price is below the gateway minimum${minGateway ? ` of ${minGateway}` : ""}. Pay from your balance.`)}
                 </PayOption>
               </div>
               {method === "balance" && balanceShort && (
                 <p className="mt-2 text-[12.5px] text-fg">
-                  Your balance is too low.{" "}
-                  <Link to={portal("/topup")} className={TEXT_LINK}>Top up your balance</Link>
-                  {gatewayAllowed ? " or pay through the payment gateway." : "."}
+                  {copy("Saldo tidak mencukupi.", "Your balance is too low.")}{" "}
+                  <Link to={portal("/topup")} className={TEXT_LINK}>{copy("Isi saldo", "Top up your balance")}</Link>
+                  {gatewayAllowed ? copy(" atau bayar melalui gerbang pembayaran.", " or pay through the payment gateway.") : "."}
                 </p>
               )}
 
@@ -658,15 +660,14 @@ function TokenBuy() {
                     }}
                   />
                   <span>
-                    I have read and agree to the{" "}
+                    {copy("Saya telah membaca dan menyetujui", "I have read and agree to the")}{" "}
                     <a href="/ketentuan#paket-token" target="_blank" rel="noopener noreferrer" className={TEXT_LINK}>
-                      Paket Token terms
-                    </a>
+                      {copy("Ketentuan Paket Token", "Paket Token terms")}</a>
                     .
                   </span>
                 </label>
                 <p className="mt-1.5 pl-[26px] text-[12px] text-fg-muted">
-                  Tokens left when a family expires are forfeited.{offers.data.terms_version ? ` Version ${offers.data.terms_version}.` : ""}
+                  {copy("Sisa token hangus saat masa aktif keluarga model berakhir.", "Tokens left when a family expires are forfeited.")}{offers.data.terms_version ? copy(` Versi ${offers.data.terms_version}.`, ` Version ${offers.data.terms_version}.`) : ""}
                 </p>
               </div>
               {termsNotice && (
@@ -686,8 +687,8 @@ function TokenBuy() {
               <Button className={`mt-5 w-full ${CTA}`} onClick={() => picked && pickedQuote && buy.mutate({ pkg: picked, quoted: pickedQuote })} disabled={blocked}>
                 {method === "balance" ? <Wallet aria-hidden="true" /> : <CreditCard aria-hidden="true" />}
                 {buy.isPending
-                  ? method === "balance" ? "Paying…" : "Starting payment…"
-                  : method === "balance" ? "Pay from balance" : "Continue to payment"}
+                  ? method === "balance" ? "Paying…" : copy("Menyiapkan pembayaran…", "Starting payment…")
+                  : method === "balance" ? copy("Bayar dari saldo", "Pay from balance") : copy("Lanjut ke pembayaran", "Continue to payment")}
               </Button>
             </div>
           </div>
@@ -696,9 +697,9 @@ function TokenBuy() {
 
       {newKey && (
         <KeyShownModal
-          title="Your new token key"
+          title={copy("Key token barumu", "Your new token key")}
           value={newKey}
-          note="Copy it into your app now. You can show it again later from the Token keys page."
+          note={copy("Salin ke aplikasimu. Key dapat ditampilkan kembali dari halaman Key token.", "Copy it into your app now. You can show it again later from the Token keys page.")}
           onClose={() => {
             keyOnScreen.current = false;
             setNewKey(null);
@@ -709,4 +710,17 @@ function TokenBuy() {
       )}
     </div>
   );
+}
+
+const moduleTranslations: Record<string, readonly [string, string]> = {
+  "Buy Package": [
+    "Beli paket",
+    "Buy Package"
+  ]
+};
+const moduleCopy = (value: string) => { const pair = moduleTranslations[value]; return pair ? copy(...pair) : value; };
+
+function localizedNameError(name: string, required: boolean) {
+  const error = keyNameError(name, required);
+  return error ? copy(error === "Enter a name." ? "Masukkan nama." : `Gunakan maksimal ${KEY_NAME_MAX} karakter.`, error) : null;
 }

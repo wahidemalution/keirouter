@@ -1,3 +1,4 @@
+import { copy, usePublicLanguage } from "../../lib/portalCopy";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
@@ -19,15 +20,7 @@ import {
   BODY, CTA, ChoiceCell, Empty, FIGURE, LoadError, Notice, ORDER, PageHeader, PanelCard, SUMMARY, TD, TH, THEAD,
   formatDateTime, Spinner,
 } from "./components";
-import { LINK_BUTTON } from "./tokenPackage";
-
-function formatIDR(n: number): string {
-  return new Intl.NumberFormat("id-ID", {
-    style: "currency",
-    currency: "IDR",
-    maximumFractionDigits: 0,
-  }).format(n);
-}
+import { LINK_BUTTON, paymentStatus, formatIDR } from "./tokenPackage";
 
 const ORDER_STATUS_TONE: Record<PaymentOrder["status"], "success" | "warning" | "danger" | "neutral"> = {
   completed: "success",
@@ -55,6 +48,7 @@ function orderStatusLabel(o: PaymentOrder): PaymentOrder["status"] {
 }
 
 export function PortalTopupPage() {
+  usePublicLanguage();
   const qc = useQueryClient();
   const toast = useToast();
   const [params] = useSearchParams();
@@ -111,32 +105,32 @@ export function PortalTopupPage() {
     onSuccess: (order) => {
       const link = safeLink(order.payment_link_url);
       if (!link) {
-        toast.error("Invalid payment link");
+        toast.error(copy("Tautan pembayaran tidak valid", "Invalid payment link"));
         return;
       }
       if (order.reused) {
-        toast.info("You already have an unpaid order", `Opening the payment link for ${formatIDR(order.amount_idr)}.`);
+        toast.info(copy("Kamu masih punya tagihan yang belum dibayar", "You already have an unpaid order"), copy(`Membuka tautan pembayaran ${formatIDR(order.amount_idr)}.`, `Opening the payment link for ${formatIDR(order.amount_idr)}.`));
       }
       window.location.href = link;
     },
     onError: (e: Error) => {
-      toast.error("Payment failed", e.message);
+      toast.error(copy("Pembayaran gagal", "Payment failed"), e.message);
       setTurnstileToken("");
       setResetSignal((n) => n + 1);
     },
   });
 
   if (statusLoading) return <Spinner />;
-  if (!status) return <LoadError message="Failed to load portal status" />;
+  if (!status) return <LoadError message={copy("Gagal memuat status portal", "Failed to load portal status")} />;
 
   if (status.has_key === false) {
     return (
       <div className="tk-page">
-        <PageHeader title="Topup" />
+        <PageHeader title={copy("Isi saldo", "Topup")} />
         <Empty
-          title="No API key yet"
-          hint="Create an API key to see your top-up history."
-          action={<Link to={portal("/key")} className={LINK_BUTTON}>Create an API key</Link>}
+          title={copy("Belum punya API key", "No API key yet")}
+          hint={copy("Buat API key untuk melihat riwayat isi saldo.", "Create an API key to see your top-up history.")}
+          action={<Link to={portal("/key")} className={LINK_BUTTON}>{copy("Buat API key", "Create an API key")}</Link>}
         />
       </div>
     );
@@ -144,7 +138,7 @@ export function PortalTopupPage() {
 
   if (topup.isLoading) return <Spinner />;
   if (topup.isError) {
-    const msg = topup.error instanceof Error ? topup.error.message : "Failed to load top-ups";
+    const msg = topup.error instanceof Error ? topup.error.message : copy("Gagal memuat riwayat isi saldo", "Failed to load top-ups");
     return <LoadError message={msg} />;
   }
 
@@ -178,34 +172,34 @@ export function PortalTopupPage() {
 
   return (
     <div className="tk-page">
-      <PageHeader title="Topup" subtitle="Your balance, credit purchases and top-up history." />
+      <PageHeader title={copy("Isi saldo", "Topup")} subtitle={copy("Pantau saldo, lakukan top up, dan lihat riwayat pembayaran.", "Your balance, credit purchases and top-up history.")} />
 
       {returnStatus === "success" && (
-        <Notice tone="ok" icon={CheckCircle2}>Payment received. Your credit will appear here as soon as it is confirmed.</Notice>
+        <Notice tone="ok" icon={CheckCircle2}>{copy("Pembayaran diterima. Saldo akan bertambah setelah pembayaran terkonfirmasi.", "Payment received. Your credit will appear here as soon as it is confirmed.")}</Notice>
       )}
       {returnStatus === "cancel" && (
-        <Notice tone="neutral" icon={XCircle}>Payment cancelled. No charge was made.</Notice>
+        <Notice tone="neutral" icon={XCircle}>{copy("Pembayaran dibatalkan. Tidak ada biaya dipotong.", "Payment cancelled. No charge was made.")}</Notice>
       )}
 
       {balance ? (
-        <KpiGrid cols={3} label="Balance">
-          <Kpi label="Budget limit" value={formatSpendUSD(balance.limit_usd)} valueClassName={FIGURE} />
-          <Kpi label="Spent" value={formatSpendUSD(balance.spent_usd)} valueClassName={FIGURE} />
-          <Kpi label="Remaining" value={formatSpendUSD(balance.usd_remaining)} valueClassName={FIGURE} />
+        <KpiGrid cols={3} label={copy("Saldo", "Balance")}>
+          <Kpi label={copy("Batas anggaran", "Budget limit")} value={formatSpendUSD(balance.limit_usd)} valueClassName={FIGURE} />
+          <Kpi label={copy("Terpakai", "Spent")} value={formatSpendUSD(balance.spent_usd)} valueClassName={FIGURE} />
+          <Kpi label={copy("Tersisa", "Remaining")} value={formatSpendUSD(balance.usd_remaining)} valueClassName={FIGURE} />
         </KpiGrid>
       ) : (
-        <PanelCard title="Balance">
-          <p className={`text-[14px] text-fg-muted ${BODY}`}>No budget limit configured.</p>
+        <PanelCard title={copy("Saldo", "Balance")}>
+          <p className={`text-[14px] text-fg-muted ${BODY}`}>{copy("Belum ada batas anggaran.", "No budget limit configured.")}</p>
         </PanelCard>
       )}
 
       {showBuy && (
-        <PanelCard title="Buy credit">
+        <PanelCard title={copy("Isi saldo", "Buy credit")}>
           <div className={ORDER}>
             <div className="min-w-0">
               {packages.length > 0 && (
                 <fieldset className="min-w-0 overflow-hidden">
-                  <legend className="sr-only">Packages</legend>
+                  <legend className="sr-only">{copy("Pilihan nominal", "Packages")}</legend>
                   {/* Each cell draws its own right and bottom line, so an
                       unfinished last row stays open. */}
                   <div className="-mr-px grid grid-cols-2 sm:grid-cols-3">
@@ -230,13 +224,13 @@ export function PortalTopupPage() {
               )}
 
               <label className="block max-w-xl space-y-1.5 px-4 py-6 lg:px-6">
-                <span className="block text-[12.5px] font-medium text-fg">Custom amount (IDR)</span>
+                <span className="block text-[12.5px] font-medium text-fg">{copy("Nominal lain (IDR)", "Custom amount (IDR)")}</span>
                 <Input
                   type="number"
                   inputMode="numeric"
                   min={minIdr || undefined}
                   max={maxIdr || undefined}
-                  placeholder={minIdr ? `Min ${minIdr.toLocaleString("id-ID")}` : "Amount in IDR"}
+                  placeholder={minIdr ? `Min ${minIdr.toLocaleString("id-ID")}` : copy("Nominal dalam rupiah", "Amount in IDR")}
                   value={amount}
                   onChange={(e) => {
                     setPackageId(null);
@@ -257,15 +251,15 @@ export function PortalTopupPage() {
             <div className={SUMMARY}>
               <dl className="space-y-3">
                 <div className="flex items-baseline justify-between gap-3">
-                  <dt className="text-[13px] text-fg-muted">You pay</dt>
+                  <dt className="text-[13px] text-fg-muted">{copy("Total bayar", "You pay")}</dt>
                   <dd className="text-[18px] font-semibold tabular-nums text-fg">{amountIdr > 0 ? formatIDR(amountIdr) : "-"}</dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-3">
-                  <dt className="text-[13px] text-fg-muted">Estimated credit</dt>
+                  <dt className="text-[13px] text-fg-muted">{copy("Estimasi saldo masuk", "Estimated credit")}</dt>
                   <dd className="text-[18px] font-semibold tabular-nums text-link">{fxRate > 0 && amountIdr > 0 ? formatUSD(creditUsd) : "-"}</dd>
                 </div>
                 {config?.currency_source && (
-                  <p className="text-[12px] text-fg-faint">Rate source: {config.currency_source}</p>
+                  <p className="text-[12px] text-fg-faint">{copy("Sumber kurs: ", "Rate source: ")}{config.currency_source}</p>
                 )}
               </dl>
               {openOrder && openLink ? (
@@ -273,14 +267,12 @@ export function PortalTopupPage() {
                   <p role="status" className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2.5 text-[12.5px] text-fg">
                     <Clock className="mt-0.5 h-4 w-4 shrink-0 text-warn" strokeWidth={1.75} aria-hidden="true" />
                     <span>
-                      You have an unpaid order of {formatIDR(openOrder.amount_idr)}. Pay it before buying more
-                      {openOrder.expires_at ? `, or wait until it expires at ${formatDateTime(openOrder.expires_at)}` : ""}.
+                      {copy("Kamu masih punya tagihan sebesar ", "You have an unpaid order of ")}{formatIDR(openOrder.amount_idr)}{copy(". Selesaikan pembayaran sebelum mengisi saldo lagi", ". Pay it before buying more")}{openOrder.expires_at ? copy(`, atau tunggu hingga tagihan kedaluwarsa pada ${formatDateTime(openOrder.expires_at)}`, `, or wait until it expires at ${formatDateTime(openOrder.expires_at)}`) : ""}.
                     </span>
                   </p>
                   <Button className={`w-full ${CTA}`} onClick={() => (window.location.href = openLink)}>
                     <ExternalLink aria-hidden="true" />
-                    Continue payment
-                  </Button>
+                    {copy("Lanjutkan pembayaran", "Continue payment")}</Button>
                 </div>
               ) : (
                 <>
@@ -296,7 +288,7 @@ export function PortalTopupPage() {
                     disabled={!amountValid || !fxRate || buyMutation.isPending || (!!siteKey && !turnstileToken)}
                   >
                     <CreditCard aria-hidden="true" />
-                    {buyMutation.isPending ? "Starting payment…" : "Buy credit"}
+                    {buyMutation.isPending ? copy("Menyiapkan pembayaran…", "Starting payment…") : copy("Isi saldo", "Buy credit")}
                   </Button>
                 </>
               )}
@@ -306,22 +298,22 @@ export function PortalTopupPage() {
       )}
 
       {showBuy && (
-        <PanelCard title="Payment orders" count={orderList.length}>
+        <PanelCard title={copy("Tagihan pembayaran", "Payment orders")} count={orderList.length}>
           {orders.isError ? (
-            <LoadError message="Could not load payment orders" />
+            <LoadError message={copy("Gagal memuat tagihan pembayaran", "Could not load payment orders")} />
           ) : orderList.length === 0 ? (
-            <Empty title="No payment orders yet" />
+            <Empty title={copy("Belum ada tagihan pembayaran", "No payment orders yet")} />
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[620px] text-[13px]">
                 <thead className={THEAD}>
                   <tr>
-                    <th scope="col" className={`${TH} text-left`}>Date</th>
-                    <th scope="col" className={`${TH} text-right`}>Amount</th>
-                    <th scope="col" className={`${TH} text-right`}>Credit</th>
+                    <th scope="col" className={`${TH} text-left`}>{copy("Tanggal", "Date")}</th>
+                    <th scope="col" className={`${TH} text-right`}>{copy("Nominal", "Amount")}</th>
+                    <th scope="col" className={`${TH} text-right`}>{copy("Saldo", "Credit")}</th>
                     <th scope="col" className={`${TH} text-left`}>Status</th>
                     <th scope="col" className={`${TH} text-right`}>
-                      <span className="sr-only">Payment link</span>
+                      <span className="sr-only">{copy("Tautan pembayaran", "Payment link")}</span>
                     </th>
                   </tr>
                 </thead>
@@ -335,10 +327,10 @@ export function PortalTopupPage() {
                       <td className={`${TD} text-right tabular-nums text-fg`}>{formatIDR(o.amount_idr)}</td>
                       <td className={`${TD} text-right font-semibold tabular-nums text-fg`}>{formatUSD(o.credit_usd)}</td>
                       <td className={TD}>
-                        <Badge tone={ORDER_STATUS_TONE[label] ?? "neutral"}>{label}</Badge>
+                        <Badge tone={ORDER_STATUS_TONE[label] ?? "neutral"}>{paymentStatus(label)}</Badge>
                         {link && o.expires_at && (
                           <span className="mt-0.5 block whitespace-nowrap text-[11.5px] tabular-nums text-fg-muted">
-                            Expires {formatDateTime(o.expires_at)}
+                            {copy("Kedaluwarsa ", "Expires ")}{formatDateTime(o.expires_at)}
                           </span>
                         )}
                       </td>
@@ -350,8 +342,7 @@ export function PortalTopupPage() {
                             className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-line bg-surface px-3 py-1.5 text-[13px] font-medium text-fg hover:border-line-strong hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
                           >
                             <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                            Pay now
-                          </a>
+                            {copy("Bayar sekarang", "Pay now")}</a>
                         )}
                       </td>
                     </tr>
@@ -365,25 +356,24 @@ export function PortalTopupPage() {
       )}
 
       <PanelCard
-        title="Top-up history"
+        title={copy("Riwayat isi saldo", "Top-up history")}
         count={topups.length}
         footer={
           <p className="border-t border-line px-4 py-3 text-[12px] text-fg-muted lg:px-6">
-            Top-ups are applied by an administrator or automatically upon confirmed payment.
-          </p>
+            {copy("Saldo ditambahkan oleh admin atau otomatis setelah pembayaran terkonfirmasi.", "Top-ups are applied by an administrator or automatically upon confirmed payment.")}</p>
         }
       >
         {topups.length === 0 ? (
-          <Empty title="No top-ups yet" />
+          <Empty title={copy("Belum ada riwayat isi saldo", "No top-ups yet")} />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[520px] text-[13px]">
               <thead className={THEAD}>
                 <tr>
-                  <th scope="col" className={`${TH} text-left`}>Date</th>
-                  <th scope="col" className={`${TH} text-left`}>Reason</th>
+                  <th scope="col" className={`${TH} text-left`}>{copy("Tanggal", "Date")}</th>
+                  <th scope="col" className={`${TH} text-left`}>{copy("Keterangan", "Reason")}</th>
                   <th scope="col" className={`${TH} text-left`}>Status</th>
-                  <th scope="col" className={`${TH} text-right`}>Amount</th>
+                  <th scope="col" className={`${TH} text-right`}>{copy("Nominal", "Amount")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -392,7 +382,7 @@ export function PortalTopupPage() {
                     <td className={`${TD} whitespace-nowrap tabular-nums text-fg-muted`}>{formatDateTime(t.created_at)}</td>
                     <td className={`${TD} text-fg`}>{t.reason || "-"}</td>
                     <td className={TD}>
-                      <Badge tone="success">credited</Badge>
+                      <Badge tone="success">{copy("masuk", "credited")}</Badge>
                     </td>
                     <td className={`${TD} text-right font-semibold tabular-nums text-fg`}>{formatUSD(t.amount_usd)}</td>
                   </tr>

@@ -6,13 +6,15 @@ import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchPublicModels } from "../lib/publicApi";
 import { PublicLayout } from "../components/PublicLayout";
-import { ModelBrowser, fmtCount } from "../components/ModelCatalog";
+import { usePublicCopy } from "../lib/publicLanguage";
+import { ModelBrowser } from "../components/ModelCatalog";
 import { MODEL } from "../components/tk/heroLetters";
 import { robots } from "../components/tk/heroScenes";
 import { PageHero } from "../components/tk/PageHero";
 import { TkIntro } from "../components/tk/TkSection";
 
 export default function PublicModels() {
+  const { t, count: fmtCount, language } = usePublicCopy();
   const models = useQuery({
     queryKey: ["public-models"],
     queryFn: fetchPublicModels,
@@ -26,19 +28,20 @@ export default function PublicModels() {
   const available = modelList.filter((m) => !m.sold_out).length;
 
   useEffect(() => {
-    document.title = "Tokenizer - Model";
-  }, []);
+    document.title = language === "en" ? "Tokenizer - Models & Pricing" : "Tokenizer - Model & Harga";
+  }, [language]);
 
   return (
     <PublicLayout>
       <PageHero scene={robots} rows={MODEL} />
       <TkIntro
-        title="Model &amp; harga"
-        intro="Semua model yang bisa kamu pakai, dikelompokkan per penyedia. Harga dalam USD per 1 juta token, sesuai harga pasar terbaru. Klik ID model untuk menyalinnya."
+        label={t("tentang", "about")}
+        title={t("Temukan model yang tepat, dengan harga terbaik yang tersedia", "Find your model. See what it costs.")}
+        intro={t("Bandingkan model dari berbagai penyedia, lengkap dengan harga input, output, dan cache. Harga ditampilkan dalam USD per 1 juta token dan mengikuti pasar untuk model dengan tarif dinamis. Klik ID model untuk menyalinnya.", "Compare models across providers, with clear input, output, and cache rates. Prices are quoted in USD per million tokens; live-priced models follow current market rates. Click any model ID to copy it.")}
       >
         <p className="inline-flex items-center gap-2 text-[13px] text-[var(--muted)]">
           <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" aria-hidden="true" />
-          {fmtCount(available)} dari {fmtCount(modelList.length)} model tersedia
+          {t(`${fmtCount(available)} dari ${fmtCount(modelList.length)} model tersedia`, `${fmtCount(available)} of ${fmtCount(modelList.length)} ${modelList.length === 1 ? "model" : "models"} available`)}
         </p>
       </TkIntro>
 

@@ -4,18 +4,22 @@
 import type { ReactNode } from "react";
 import { Boxes, Coins, Gift, Home, Moon, Send, Server, Sun, type LucideIcon } from "lucide-react";
 import { TkLogo } from "./tk/TkLogo";
+import { publicCopy, type PublicLanguage } from "../lib/publicLanguage";
 import { SHOW_HOSTING } from "../lib/publicFlags";
 
 export const TELEGRAM_URL = "https://t.me/+F2C4PaeMgv1hYjE1";
 
-const TABS: { id: string; label: string; href: string; icon: LucideIcon }[] = [
-  { id: "overview", label: "Home", href: "/", icon: Home },
-  { id: "models", label: "Model", href: "/model", icon: Boxes },
-  { id: "tokens", label: "Token", href: "/token-pack", icon: Coins },
-  ...(SHOW_HOSTING ? [{ id: "hosting", label: "9router", href: "/9router", icon: Server }] : []),
-  { id: "bansos", label: "Bansos", href: "/bansos", icon: Gift },
-  { id: "telegram", label: "Telegram", href: TELEGRAM_URL, icon: Send },
-];
+const tabs = (language: PublicLanguage): { id: string; label: string; href: string; icon: LucideIcon }[] => {
+  const { t } = publicCopy(language);
+  return [
+    { id: "overview", label: t("Beranda", "Home"), href: "/", icon: Home },
+    { id: "models", label: t("Model", "Models"), href: "/model", icon: Boxes },
+    { id: "tokens", label: t("Token", "Tokens"), href: "/token-pack", icon: Coins },
+    ...(SHOW_HOSTING ? [{ id: "hosting", label: "9router", href: "/9router", icon: Server }] : []),
+    { id: "bansos", label: t("Bansos", "Free API"), href: "/bansos", icon: Gift },
+    { id: "telegram", label: "Telegram", href: TELEGRAM_URL, icon: Send },
+  ];
+};
 
 // Cells touch the frame's lines, so the focus ring is drawn inside them.
 export const CELL_FOCUS = "focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--green)]";
@@ -30,13 +34,18 @@ export function PublicNavBar({
   theme,
   onToggleTheme,
   brand,
+  language = "id",
+  onToggleLanguage,
 }: {
   active: string;
   theme: "light" | "dark";
   onToggleTheme: () => void;
   brand?: ReactNode;
+  language?: PublicLanguage;
+  onToggleLanguage?: () => void;
 }) {
-  const themeLabel = theme === "dark" ? "Mode terang" : "Mode gelap";
+  const { t } = publicCopy(language);
+  const themeLabel = theme === "dark" ? t("Mode terang", "Light mode") : t("Mode gelap", "Dark mode");
   return (
     <div className="tk-frame flex">
       <a href="/" className={`flex h-14 min-w-0 flex-1 items-center gap-2.5 px-4 no-underline lg:w-(--tk-rail) lg:flex-none lg:px-6 ${CELL_FOCUS}`}>
@@ -47,8 +56,8 @@ export function PublicNavBar({
           </>
         )}
       </a>
-      <nav className="hidden flex-1 lg:flex" aria-label="Navigasi utama">
-        {TABS.map((tab) => (
+      <nav className="hidden flex-1 lg:flex" aria-label={t("Navigasi utama", "Main navigation")}>
+        {tabs(language).map((tab) => (
           <a
             key={tab.id}
             href={tab.href}
@@ -64,6 +73,17 @@ export function PublicNavBar({
           </a>
         ))}
       </nav>
+      {onToggleLanguage && (
+        <button
+          type="button"
+          onClick={onToggleLanguage}
+          title={t("Ganti ke English", "Switch to Bahasa Indonesia")}
+          aria-label={t("Ganti ke English", "Switch to Bahasa Indonesia")}
+          className={`w-12 shrink-0 text-[12px] font-semibold text-[var(--ink)] hover:bg-[var(--paper)] ${CELL}`}
+        >
+          {language.toUpperCase()}
+        </button>
+      )}
       <button
         type="button"
         onClick={onToggleTheme}
@@ -86,20 +106,21 @@ export function PublicNavBar({
             : "text-[var(--ink)] hover:bg-[var(--ink)] hover:text-[var(--bg)]"
         }`}
       >
-        [ masuk<span className="sr-only"> portal</span> ]
+        [ {t("masuk", "login")}<span className="sr-only"> portal</span> ]
       </a>
     </div>
   );
 }
 
 /** Under 1024px the menu is a dock fixed to the bottom. */
-export function PublicDock({ active }: { active: string }) {
+export function PublicDock({ active, language = "id" }: { active: string; language?: PublicLanguage }) {
+  const { t } = publicCopy(language);
   return (
     <nav
       className="fixed inset-x-0 bottom-0 z-30 grid auto-cols-fr grid-flow-col border-t border-[var(--line)] bg-[var(--bg)] pb-[env(safe-area-inset-bottom)] lg:hidden"
-      aria-label="Navigasi utama"
+      aria-label={t("Navigasi utama", "Main navigation")}
     >
-      {TABS.map((tab) => (
+      {tabs(language).map((tab) => (
         <a
           key={tab.id}
           href={tab.href}

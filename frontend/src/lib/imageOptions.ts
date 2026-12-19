@@ -57,13 +57,14 @@ export function formatImagePriceMicro(micro: number): string {
 }
 
 /** Time left before a finished job's images are removed. */
-export function deletesIn(expiresAt: string | null | undefined, now: number = Date.now()): string {
+export function deletesIn(expiresAt: string | null | undefined, now: number = Date.now(), language: "id" | "en" = "id"): string {
   if (!expiresAt) return "";
   const ms = Date.parse(expiresAt) - now;
-  if (!Number.isFinite(ms) || ms <= 0) return "segera dihapus";
+  if (!Number.isFinite(ms) || ms <= 0) return language === "en" ? "deleting shortly" : "segera dihapus";
   const hours = Math.floor(ms / 3_600_000);
-  if (hours >= 1) return `dihapus dalam ${hours} jam`;
-  return `dihapus dalam ${Math.max(1, Math.floor(ms / 60_000))} menit`;
+  if (hours >= 1) return language === "en" ? `deletes in ${hours} hour${hours === 1 ? "" : "s"}` : `dihapus dalam ${hours} jam`;
+  const minutes = Math.max(1, Math.floor(ms / 60_000));
+  return language === "en" ? `deletes in ${minutes} minute${minutes === 1 ? "" : "s"}` : `dihapus dalam ${minutes} menit`;
 }
 
 const ALT_MAX = 120;
@@ -93,6 +94,25 @@ const ERROR_TEXT: Record<string, string> = {
 };
 
 /** User-facing sentence for an error code from the image endpoints. */
-export function imageErrorText(code: string | undefined, fallback: string): string {
-  return (code && ERROR_TEXT[code]) || fallback;
+const ERROR_TEXT_EN: Record<string, string> = {
+  empty_prompt: "Write a prompt to get started.",
+  prompt_too_long: "Your prompt is too long. Maximum 4,000 characters.",
+  invalid_n: "Choose between 1 and 4 images.",
+  invalid_size: "The selected model does not support this size.",
+  invalid_resolution: "The selected model does not support this resolution.",
+  invalid_aspect_ratio: "The selected model does not support this aspect ratio.",
+  chain_required: "Choose a model first.",
+  insufficient_balance: "Insufficient PAYG credit. You need at least $0.05 remaining in addition to the image price.",
+  key_disabled: "Your API key is disabled. Contact an administrator.",
+  model_not_available: "This model is no longer available to your account. Choose another model.",
+  too_many_active: "Two jobs are already running. Wait until one finishes, then try again.",
+  queue_full: "The queue is full. Try again in a few minutes.",
+  image_generation_unavailable: "Image generation is currently unavailable. Try again later.",
+  job_active: "This job is still running and cannot be deleted yet.",
+  request_too_large: "The request is too large. Shorten your prompt.",
+  price_changed: "The price has changed. Check the updated price and generate again.",
+};
+
+export function imageErrorText(code: string | undefined, fallback: string, language: "id" | "en" = "id"): string {
+  return (code && (language === "en" ? ERROR_TEXT_EN : ERROR_TEXT)[code]) || fallback;
 }

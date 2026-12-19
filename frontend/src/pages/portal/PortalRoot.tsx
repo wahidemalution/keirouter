@@ -1,5 +1,7 @@
-import { Suspense, useState } from "react";
+import { copy, usePublicLanguage } from "../../lib/portalCopy";
+import { Suspense, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { setPublicLanguage } from "../../lib/publicLanguage";
 import { Outlet } from "react-router-dom";
 import { devLoginPortal, fetchPortalStatus } from "../../lib/api";
 import { useBranding } from "../../contexts/BrandingContext";
@@ -20,6 +22,7 @@ import { useTkScope } from "../../lib/tk/scope";
 const CTA = "min-h-11 px-5 text-[14px] font-semibold";
 
 function SignInCard({ devLogin }: { devLogin: boolean }) {
+  const language = usePublicLanguage();
   const { branding, logoSrc } = useBranding();
   const { resolved, setTheme } = useTheme();
   const siteKey = useTurnstileSiteKey();
@@ -46,6 +49,8 @@ function SignInCard({ devLogin }: { devLogin: boolean }) {
       <header className="sticky top-0 z-30 bg-canvas pt-[env(safe-area-inset-top)]">
         <PublicNavBar
           active="portal"
+          language={language}
+          onToggleLanguage={() => setPublicLanguage(language === "id" ? "en" : "id")}
           theme={resolved}
           onToggleTheme={() => setTheme(resolved === "dark" ? "light" : "dark")}
           brand={
@@ -60,32 +65,30 @@ function SignInCard({ devLogin }: { devLogin: boolean }) {
           }
         />
       </header>
-      <PublicDock active="portal" />
+      <PublicDock active="portal" language={language} />
       <div className="tk-frame min-h-[calc(100dvh-var(--tk-header))] pb-[calc(72px+env(safe-area-inset-bottom))] lg:pb-0">
         <main className="tk-row">
           <PageHero scene={sharks} rows={PORTAL} />
           <div className="tk-row border-b border-line lg:grid lg:grid-cols-[var(--tk-rail)_minmax(0,1fr)]">
             <div className="px-4 pt-6 lg:px-6 lg:py-10">
-              <TkLabel>sign in</TkLabel>
+              <TkLabel>{copy("masuk", "sign in")}</TkLabel>
             </div>
             <div className="flex flex-col gap-6 px-4 pb-8 pt-4 md:flex-row md:items-center md:justify-between md:gap-10 lg:border-l lg:border-line lg:px-6 lg:py-8">
               <div className="max-w-md">
-                <h1 className="tk-display text-[26px] leading-tight lg:text-[30px]">Portal Access</h1>
+                <h1 className="tk-display text-[26px] leading-tight lg:text-[30px]">{copy("Masuk ke Portal", "Portal Access")}</h1>
                 <p className="mt-3 text-pretty text-[14px] leading-relaxed text-fg-muted">
-                  {branding.tagline || "Sign in with Google to manage your API key and monitor usage."}
+                  {branding.tagline || copy("Masuk dengan Google untuk mengelola API key dan memantau pemakaianmu.", "Sign in with Google to manage your API key and monitor usage.")}
                 </p>
               </div>
               <div className="w-full shrink-0 space-y-3 md:w-[300px]">
                 <TurnstileWidget siteKey={siteKey} onToken={setToken} />
                 {failed && (
                   <p role="alert" className="text-[13px] text-bad">
-                    Verification failed. Please complete the challenge and try again.
-                  </p>
+                    {copy("Verifikasi gagal. Selesaikan verifikasi lalu coba lagi.", "Verification failed. Please complete the challenge and try again.")}</p>
                 )}
                 <Button className={`w-full ${CTA}`} onClick={start} disabled={!ready}>
                   <GoogleGlyph />
-                  Sign in with Google
-                </Button>
+                  {copy("Masuk dengan Google", "Sign in with Google")}</Button>
                 {devLogin && (
                   <Button
                     variant="secondary"
@@ -93,7 +96,7 @@ function SignInCard({ devLogin }: { devLogin: boolean }) {
                     onClick={() => devSignIn.mutate()}
                     disabled={devSignIn.isPending}
                   >
-                    {devSignIn.isPending ? "Signing in" : "Dev sign-in"}
+                    {devSignIn.isPending ? copy("Sedang masuk", "Signing in") : copy("Masuk sebagai developer", "Dev sign-in")}
                   </Button>
                 )}
                 {devSignIn.isError && (
@@ -111,6 +114,7 @@ function SignInCard({ devLogin }: { devLogin: boolean }) {
 }
 
 function GoogleGlyph() {
+  usePublicLanguage();
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path fill="#4285F4" d="M22.6 12.3c0-.8-.1-1.6-.2-2.3H12v4.3h5.9a5 5 0 0 1-2.2 3.3v2.8h3.6c2.1-1.9 3.3-4.8 3.3-8.1Z" />
@@ -122,14 +126,17 @@ function GoogleGlyph() {
 }
 
 function FullPageSpinner() {
+  usePublicLanguage();
   return (
     <div className="flex h-dvh items-center justify-center bg-canvas">
-      <TkSpinner label="Loading" className="text-fg-muted" />
+      <TkSpinner label={copy("Memuat", "Loading")} className="text-fg-muted" />
     </div>
   );
 }
 
 export function PortalRootPage() {
+  const language = usePublicLanguage();
+  useEffect(() => { document.documentElement.lang = language; }, [language]);
   useTkScope();
   const { data: status, isLoading } = useQuery({
     queryKey: ["portal-status"],

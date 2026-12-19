@@ -81,3 +81,10 @@ test("noOffersText: neutral for an untrusted or any chain, trusted otherwise", (
   assert.equal(noOffersText({ ...base, offer_trust: "untrusted" }), "Belum ada penawaran saat ini");
   assert.equal(noOffersText({ ...base, offer_trust: "any" }), "Belum ada penawaran saat ini");
 });
+
+test("English market detail formatting preserves prices and uses English units", () => {
+  assert.equal(fmtPricePair(0.0003, 0.015, "en-US"), "$0.0003 / $0.015");
+  assert.equal(fmtLatency(2250, "en-US"), "2.25 s");
+  assert.equal(fmtTps(134, "en-US"), "134 tok/s");
+  assert.equal(fmtPct(97.5, "en-US"), "97.5%");
+});
