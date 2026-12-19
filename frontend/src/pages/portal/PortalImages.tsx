@@ -1,3 +1,5 @@
+import { getPublicLanguage } from "../../lib/publicLanguage";
+import { copy, usePublicLanguage } from "../../lib/portalCopy";
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
@@ -43,8 +45,8 @@ interface SubmitError {
 }
 
 function toSubmitError(e: unknown): SubmitError {
-  if (e instanceof PortalAPIError) return { status: e.status, text: imageErrorText(e.code, e.message) };
-  return { status: 0, text: e instanceof Error ? e.message : "Gagal membuat gambar." };
+  if (e instanceof PortalAPIError) return { status: e.status, text: imageErrorText(e.code, e.message, getPublicLanguage()) };
+  return { status: 0, text: e instanceof Error ? e.message : copy("Gagal membuat gambar.", "Could not generate images.") };
 }
 
 // pick keeps a value only when the family offers it, else the family default.
@@ -69,19 +71,20 @@ function useMinuteClock(): number {
 }
 
 export function PortalImagesPage() {
+  usePublicLanguage();
   const status = useQuery({ queryKey: ["portal-status"], queryFn: fetchPortalStatus, retry: false });
 
-  if (status.isLoading) return <Spinner label="Memuat akun" />;
-  if (!status.data) return <LoadError message="Gagal memuat status portal." />;
+  if (status.isLoading) return <Spinner label={copy("Memuat akun", "Loading account")} />;
+  if (!status.data) return <LoadError message={copy("Gagal memuat status portal.", "Could not load portal status.")} />;
 
   if (status.data.has_key === false) {
     return (
       <div className="tk-page">
-        <PageHeader title="Buat Gambar" />
+        <PageHeader title={copy("Buat Gambar", "Generate Images")} />
         <Empty
-          title="Belum punya API key"
-          hint="Gambar dibayar dari saldo PAYG API key Anda. Buat API key terlebih dahulu."
-          action={<Link to={portal("/key")} className={LINK_BUTTON}>Buat API key</Link>}
+          title={copy("Belum punya API key", "You don't have an API key yet")}
+          hint={copy("Gambar dibayar dari saldo PAYG API key Anda. Buat API key terlebih dahulu.", "Images are billed to your PAYG API key's balance. Create an API key to get started.")}
+          action={<Link to={portal("/key")} className={LINK_BUTTON}>{copy("Buat API key", "Create API key")}</Link>}
         />
       </div>
     );
@@ -91,6 +94,7 @@ export function PortalImagesPage() {
 }
 
 function ImageStudio() {
+  usePublicLanguage();
   const qc = useQueryClient();
   const now = useMinuteClock();
   const promptId = useId();
@@ -151,7 +155,7 @@ function ImageStudio() {
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
     if (!canSubmit) {
-      if (promptEmpty) setSubmitError({ status: 400, text: imageErrorText("empty_prompt", "") });
+      if (promptEmpty) setSubmitError({ status: 400, text: imageErrorText("empty_prompt", "", getPublicLanguage()) });
       return;
     }
     setNotice("");
@@ -179,8 +183,8 @@ function ImageStudio() {
     setSubmitError(null);
     setNotice(
       available
-        ? "Setelan dimuat ke formulir."
-        : "Prompt dimuat ke formulir. Model job ini tidak lagi tersedia, pilih model lain.",
+        ? copy("Setelan dimuat ke formulir.", "Settings loaded into the form.")
+        : copy("Prompt dimuat ke formulir. Model job ini tidak lagi tersedia, pilih model lain.", "Prompt loaded. This job's model is no longer available; choose another model."),
     );
     formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     document.getElementById(promptId)?.focus({ preventScroll: true });
@@ -191,22 +195,22 @@ function ImageStudio() {
   return (
     <div className="tk-page">
       <PageHeader
-        title="Buat Gambar"
-        subtitle="Tulis prompt, pilih model, lalu bayar per gambar dari saldo PAYG."
+        title={copy("Buat Gambar", "Generate Images")}
+        subtitle={copy("Tulis prompt, pilih model, lalu bayar per gambar dari saldo PAYG.", "Write your prompt, select a model and pay per image from your PAYG balance.")}
       />
 
-      <PanelCard title="Prompt dan setelan">
+      <PanelCard title={copy("Prompt dan setelan", "Prompt and settings")}>
         {models.isLoading ? (
-          <Spinner label="Memuat model gambar" />
+          <Spinner label={copy("Memuat model gambar", "Loading image models")} />
         ) : models.isError ? (
           <LoadError
-            message={models.error instanceof Error ? models.error.message : "Gagal memuat model gambar."}
-            action={<Button variant="ghost" onClick={() => void models.refetch()}>Coba lagi</Button>}
+            message={models.error instanceof Error ? models.error.message : copy("Gagal memuat model gambar.", "Could not load image models.")}
+            action={<Button variant="ghost" onClick={() => void models.refetch()}>{copy("Coba lagi", "Try again")}</Button>}
           />
         ) : list.length === 0 ? (
           <Empty
-            title="Belum ada model gambar yang tersedia"
-            hint="Model gambar muncul di sini setelah admin mengaktifkannya untuk akun Anda."
+            title={copy("Belum ada model gambar yang tersedia", "No image models available")}
+            hint={copy("Model gambar muncul di sini setelah admin mengaktifkannya untuk akun Anda.", "Image models will appear when an administrator enables them for your account.")}
           />
         ) : (
           <form ref={formRef} onSubmit={submit} className={ORDER} noValidate>
@@ -215,7 +219,7 @@ function ImageStudio() {
                 label="Prompt"
                 hint={
                   <span className="flex flex-wrap justify-between gap-x-3">
-                    <span>Tekan Ctrl+Enter (⌘+Enter di Mac) untuk membuat.</span>
+                    <span>{copy("Tekan Ctrl+Enter (⌘+Enter di Mac) untuk membuat.", "Press Ctrl+Enter (⌘+Enter on Mac) to generate.")}</span>
                     <span className="tabular-nums">{form.prompt.length}/{MAX_PROMPT}</span>
                   </span>
                 }
@@ -230,7 +234,7 @@ function ImageStudio() {
                   onKeyDown={onPromptKey}
                   maxLength={MAX_PROMPT}
                   rows={5}
-                  placeholder="Jelaskan gambar yang Anda inginkan"
+                  placeholder={copy("Jelaskan gambar yang Anda inginkan", "Describe the image you want to create")}
                   className="min-h-32 text-[14px]"
                 />
               </Field>
@@ -249,7 +253,7 @@ function ImageStudio() {
                     ))}
                   </Select>
                 </Field>
-                <Field label="Jumlah gambar">
+                <Field label={copy("Jumlah gambar", "Number of images")}>
                   <Select
                     value={String(form.n)}
                     onChange={(e) => setForm((f) => ({ ...f, n: Number(e.target.value) }))}
@@ -261,16 +265,16 @@ function ImageStudio() {
                   </Select>
                 </Field>
                 {opts.sizes && (
-                  <Field label="Ukuran">
+                  <Field label={copy("Ukuran", "Size")}>
                     <Select value={size} onChange={(e) => setForm((f) => ({ ...f, size: e.target.value }))} className={`tabular-nums ${TAP}`}>
                       {opts.sizes.map((s) => (
-                        <option key={s} value={s}>{s === "auto" ? "Otomatis" : s.replace("x", " × ")}</option>
+                        <option key={s} value={s}>{s === "auto" ? copy("Otomatis", "Automatic") : s.replace("x", " × ")}</option>
                       ))}
                     </Select>
                   </Field>
                 )}
                 {opts.aspectRatios && (
-                  <Field label="Rasio aspek">
+                  <Field label={copy("Rasio aspek", "Aspect ratio")}>
                     <Select value={aspect} onChange={(e) => setForm((f) => ({ ...f, aspect: e.target.value }))} className={`tabular-nums ${TAP}`}>
                       {opts.aspectRatios.map((a) => (
                         <option key={a} value={a}>{a}</option>
@@ -279,12 +283,12 @@ function ImageStudio() {
                   </Field>
                 )}
                 {resolutions && (
-                  <Field label="Resolusi">
+                  <Field label={copy("Resolusi", "Resolution")}>
                     <Select value={resolution} onChange={(e) => setForm((f) => ({ ...f, resolution: e.target.value }))} className={TAP}>
                       {resolutions.map((r) => (
                         <option key={r} value={r}>
                           {r.toUpperCase()}
-                          {r === "2k" && model?.price_2k_micro ? ` · ${formatImagePriceMicro(model.price_2k_micro)}/gambar` : ""}
+                          {r === "2k" && model?.price_2k_micro ? copy(` · ${formatImagePriceMicro(model.price_2k_micro)}/gambar`, ` · ${formatImagePriceMicro(model.price_2k_micro)}/image`) : ""}
                         </option>
                       ))}
                     </Select>
@@ -300,7 +304,7 @@ function ImageStudio() {
                   <dd className="min-w-0 truncate text-right font-medium text-fg" title={model?.name}>{model?.name}</dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-3">
-                  <dt className="text-fg-muted">Harga per gambar</dt>
+                  <dt className="text-fg-muted">{copy("Harga per gambar", "Price per image")}</dt>
                   <dd className="tabular-nums text-fg">
                     {model ? formatImagePriceMicro(unit) : ""}
                   </dd>
@@ -312,11 +316,10 @@ function ImageStudio() {
               </dl>
               <Button type="submit" disabled={create.isPending} className={`w-full ${CTA}`}>
                 <ImagePlus aria-hidden="true" />
-                {create.isPending ? "Mengirim…" : `Buat ${form.n} gambar · ${formatImagePriceMicro(total)}`}
+                {create.isPending ? "Mengirim…" : copy(`Buat ${form.n} gambar · ${formatImagePriceMicro(total)}`, `Generate ${form.n} image(s) · ${formatImagePriceMicro(total)}`)}
               </Button>
               <p className="text-[12px] leading-5 text-fg-muted">
-                Saldo dipotong hanya untuk gambar yang berhasil dibuat.
-              </p>
+                {copy("Saldo dipotong hanya untuk gambar yang berhasil dibuat.", "You only pay for images that are successfully generated.")}</p>
               {submitError && (
                 <ErrorBanner
                   message={submitError.text}
@@ -326,8 +329,7 @@ function ImageStudio() {
                         to={portal("/topup")}
                         className="inline-flex min-h-9 items-center whitespace-nowrap rounded-md px-1 text-[13px] font-medium text-link underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
                       >
-                        Isi saldo
-                      </Link>
+                        {copy("Isi saldo", "Top up")}</Link>
                     ) : undefined
                   }
                 />
@@ -339,26 +341,25 @@ function ImageStudio() {
       </PanelCard>
 
       <Notice tone="warn" icon={Clock}>
-        Gambar hanya disimpan 24 jam, lalu dihapus otomatis. Unduh gambar yang ingin Anda simpan segera.
-      </Notice>
+        {copy("Gambar hanya disimpan 24 jam, lalu dihapus otomatis. Unduh gambar yang ingin Anda simpan segera.", "Images are stored for 24 hours before being deleted automatically. Download any images you want to keep.")}</Notice>
 
       <section aria-labelledby={HISTORY_HEADING_ID}>
         <div className="flex items-baseline justify-between gap-3 px-4 pb-4 pt-6 lg:px-6">
-          <h2 id={HISTORY_HEADING_ID} tabIndex={-1} className="tk-display text-[18px] text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500">Riwayat</h2>
+          <h2 id={HISTORY_HEADING_ID} tabIndex={-1} className="tk-display text-[18px] text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500">{copy("Riwayat", "History")}</h2>
           {jobs.data?.some(isActive) && (
-            <p className="text-[12.5px] text-fg-muted">Diperbarui otomatis tiap 3 detik.</p>
+            <p className="text-[12.5px] text-fg-muted">{copy("Diperbarui otomatis tiap 3 detik.", "Updates automatically every 3 seconds.")}</p>
           )}
         </div>
 
         {jobs.isLoading ? (
-          <Spinner label="Memuat riwayat gambar" />
+          <Spinner label={copy("Memuat riwayat gambar", "Loading image history")} />
         ) : jobs.isError ? (
           <LoadError
-            message={jobs.error instanceof Error ? jobs.error.message : "Gagal memuat riwayat gambar."}
-            action={<Button variant="ghost" onClick={() => void jobs.refetch()}>Coba lagi</Button>}
+            message={jobs.error instanceof Error ? jobs.error.message : copy("Gagal memuat riwayat gambar.", "Could not load image history.")}
+            action={<Button variant="ghost" onClick={() => void jobs.refetch()}>{copy("Coba lagi", "Try again")}</Button>}
           />
         ) : (jobs.data ?? []).length === 0 ? (
-          <Empty title="Belum ada gambar" hint="Gambar yang Anda buat muncul di sini selama 24 jam." />
+          <Empty title={copy("Belum ada gambar", "No images yet")} hint={copy("Gambar yang Anda buat muncul di sini selama 24 jam.", "Your generated images will appear here for 24 hours.")} />
         ) : (
           // Each cell draws its own right and top line, so an unfinished last
           // row stays open.
@@ -383,6 +384,7 @@ function JobCard({ job, now, modelName, onReuse }: {
   modelName?: string;
   onReuse: (job: PortalImageJob) => void;
 }) {
+  usePublicLanguage();
   const qc = useQueryClient();
   const [confirming, setConfirming] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -403,7 +405,7 @@ function JobCard({ job, now, modelName, onReuse }: {
     },
     onError: (e) => {
       setConfirming(false);
-      setDeleteError(e instanceof PortalAPIError ? imageErrorText(e.code, e.message) : "Gagal menghapus gambar.");
+      setDeleteError(e instanceof PortalAPIError ? imageErrorText(e.code, e.message, getPublicLanguage()) : copy("Gagal menghapus gambar.", "Could not delete image."));
     },
   });
 
@@ -418,7 +420,7 @@ function JobCard({ job, now, modelName, onReuse }: {
   const active = isActive(job);
   const files = job.files ?? [];
   const alt = imageAlt(job.prompt);
-  const meta = [modelName, optionSummary(job), `${job.params.n} gambar`].filter(Boolean).join(" · ");
+  const meta = [modelName, optionSummary(job), copy(`${job.params.n} gambar`, `${job.params.n} image(s)`)].filter(Boolean).join(" · ");
 
   return (
     <article aria-labelledby={titleId} className="flex h-full flex-col">
@@ -434,7 +436,7 @@ function JobCard({ job, now, modelName, onReuse }: {
               >
                 <img
                   src={f.url}
-                  alt={files.length > 1 ? `${alt} (gambar ${i + 1} dari ${files.length})` : alt}
+                  alt={files.length > 1 ? copy(`${alt} (gambar ${i + 1} dari ${files.length})`, `${alt} (image ${i + 1} of ${files.length})`) : alt}
                   loading="lazy"
                   className="h-full w-full object-contain"
                 />
@@ -442,11 +444,11 @@ function JobCard({ job, now, modelName, onReuse }: {
               <a
                 href={`${f.url}?download=1`}
                 download
-                aria-label={files.length > 1 ? `Unduh gambar ${i + 1} dari ${files.length}` : "Unduh gambar"}
+                aria-label={files.length > 1 ? copy(`Unduh gambar ${i + 1} dari ${files.length}`, `Download image ${i + 1} of ${files.length}`) : copy("Unduh gambar", "Download image")}
                 className="flex min-h-9 items-center justify-center gap-1.5 border-t border-line bg-surface text-[12.5px] font-medium text-fg transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-500 [@media(pointer:coarse)]:min-h-11"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                Unduh{files.length > 1 ? ` ${i + 1}` : ""}
+                {copy("Unduh", "Download")}{files.length > 1 ? ` ${i + 1}` : ""}
               </a>
             </div>
           ))}
@@ -454,18 +456,18 @@ function JobCard({ job, now, modelName, onReuse }: {
       ) : active ? (
         <div className="flex aspect-[4/3] flex-col items-center justify-center gap-3 bg-subtle px-4 text-center" role="status">
           <TkSpinnerMark className="text-fg-muted" />
-          <p className="text-[13px] font-medium text-fg">{job.status === "queued" ? "Dalam antrean" : "Sedang dibuat"}</p>
-          <p className="text-[12px] text-fg-muted">Status diperbarui otomatis.</p>
+          <p className="text-[13px] font-medium text-fg">{job.status === "queued" ? copy("Dalam antrean", "Queued") : copy("Sedang dibuat", "Generating")}</p>
+          <p className="text-[12px] text-fg-muted">{copy("Status diperbarui otomatis.", "Status updates automatically.")}</p>
         </div>
       ) : job.status === "failed" ? (
         <div className="flex aspect-[4/3] flex-col items-center justify-center gap-2 bg-subtle px-4 text-center">
           <AlertCircle className="h-5 w-5 text-bad" strokeWidth={1.75} aria-hidden="true" />
-          <p className="text-[13px] font-medium text-fg">Gagal</p>
-          <p className="text-[12.5px] leading-5 text-fg-muted">{job.error || "Gambar tidak dapat dibuat."}</p>
+          <p className="text-[13px] font-medium text-fg">{copy("Gagal", "Failed")}</p>
+          <p className="text-[12.5px] leading-5 text-fg-muted">{job.error || copy("Gambar tidak dapat dibuat.", "The image could not be generated.")}</p>
         </div>
       ) : (
         <div className="flex aspect-[4/3] flex-col items-center justify-center bg-subtle px-4 text-center">
-          <p className="text-[12.5px] text-fg-muted">Gambar sudah tidak tersedia.</p>
+          <p className="text-[12.5px] text-fg-muted">{copy("Gambar sudah tidak tersedia.", "This image is no longer available.")}</p>
         </div>
       )}
 
@@ -476,12 +478,12 @@ function JobCard({ job, now, modelName, onReuse }: {
         <p className="break-words text-[12px] text-fg-muted">{meta}</p>
         <p className="flex flex-wrap gap-x-2 text-[12px] tabular-nums text-fg-muted">
           <span>{formatDateTime(job.created_at)}</span>
-          {job.status === "succeeded" && job.cost_micro > 0 && <span>Biaya {formatImagePriceMicro(job.cost_micro)}</span>}
+          {job.status === "succeeded" && job.cost_micro > 0 && <span>{copy("Biaya ", "Cost ")}{formatImagePriceMicro(job.cost_micro)}</span>}
         </p>
         {job.status === "succeeded" && job.expires_at && (
           <p className="flex items-center gap-1.5 text-[12px] font-medium text-warn">
             <Clock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-            {deletesIn(job.expires_at, now)}
+            {deletesIn(job.expires_at, now, getPublicLanguage())}
           </p>
         )}
         {deleteError && <p role="alert" className="text-[12.5px] text-bad">{deleteError}</p>}
@@ -494,19 +496,18 @@ function JobCard({ job, now, modelName, onReuse }: {
                 if (e.key === "Escape") cancelConfirm();
               }}
             >
-              <p className="w-full text-[12.5px] text-fg">Hapus job ini beserta gambarnya?</p>
+              <p className="w-full text-[12.5px] text-fg">{copy("Hapus job ini beserta gambarnya?", "Delete this job and its images?")}</p>
               <Button variant="danger" onClick={() => remove.mutate()} disabled={remove.isPending} className={TAP}>
                 <Trash2 aria-hidden="true" />
-                {remove.isPending ? "Menghapus…" : "Ya, hapus"}
+                {remove.isPending ? "Menghapus…" : copy("Ya, hapus", "Yes, delete")}
               </Button>
-              <Button id={cancelId} variant="ghost" onClick={cancelConfirm} className={TAP}>Batal</Button>
+              <Button id={cancelId} variant="ghost" onClick={cancelConfirm} className={TAP}>{copy("Batal", "Cancel")}</Button>
             </div>
           ) : (
             <>
               <Button variant="ghost" onClick={() => onReuse(job)} className={TAP}>
                 <RotateCcw aria-hidden="true" />
-                Pakai setelan ini
-              </Button>
+                {copy("Pakai setelan ini", "Reuse settings")}</Button>
               {!active && (
                 <Button
                   id={deleteId}
@@ -518,8 +519,7 @@ function JobCard({ job, now, modelName, onReuse }: {
                   className={TAP}
                 >
                   <Trash2 aria-hidden="true" />
-                  Hapus
-                </Button>
+                  {copy("Hapus", "Delete")}</Button>
               )}
             </>
           )}
@@ -530,23 +530,24 @@ function JobCard({ job, now, modelName, onReuse }: {
 }
 
 function PriceTable({ models }: { models: UseQueryResult<PortalImageModel[]> }) {
+  usePublicLanguage();
   const list = models.data ?? [];
   return (
-    <PanelCard title="Harga per gambar" count={models.isSuccess ? list.length : undefined}>
+    <PanelCard title={copy("Harga per gambar", "Price per image")} count={models.isSuccess ? list.length : undefined}>
       {models.isLoading ? (
-        <Spinner label="Memuat harga" />
+        <Spinner label={copy("Memuat harga", "Loading prices")} />
       ) : models.isError ? (
-        <LoadError message="Harga tidak dapat dimuat." />
+        <LoadError message={copy("Harga tidak dapat dimuat.", "Could not load pricing.")} />
       ) : list.length === 0 ? (
-        <Empty title="Belum ada model gambar yang tersedia" />
+        <Empty title={copy("Belum ada model gambar yang tersedia", "No image models available")} />
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[480px] text-[13px]">
             <thead className={THEAD}>
               <tr>
                 <th scope="col" className={`${TH} text-left`}>Model</th>
-                <th scope="col" className={`${TH} text-left`}>Keluarga</th>
-                <th scope="col" className={`${TH} text-right`}>Per gambar</th>
+                <th scope="col" className={`${TH} text-left`}>{copy("Keluarga", "Family")}</th>
+                <th scope="col" className={`${TH} text-right`}>{copy("Per gambar", "Per image")}</th>
                 <th scope="col" className={`${TH} text-right`}>2K</th>
               </tr>
             </thead>
@@ -561,7 +562,7 @@ function PriceTable({ models }: { models: UseQueryResult<PortalImageModel[]> }) 
                     <td className={`${TD} text-fg-muted`}>{FAMILY_LABELS[m.family] ?? m.family}</td>
                     <td className={`${TD} text-right tabular-nums text-fg`}>{formatImagePriceMicro(m.price_micro)}</td>
                     <td className={`${TD} text-right tabular-nums ${price2K ? "text-fg" : "text-fg-muted"}`}>
-                      {price2K ? formatImagePriceMicro(price2K) : "Tidak ada"}
+                      {price2K ? formatImagePriceMicro(price2K) : copy("Tidak ada", "None")}
                     </td>
                   </tr>
                 );

@@ -59,3 +59,7 @@ export function publicCopy(language: PublicLanguage) {
 export function usePublicCopy() {
   return publicCopy(usePublicLanguage());
 }
+
+export function getPublicLanguage(): PublicLanguage {
+  return language;
+}

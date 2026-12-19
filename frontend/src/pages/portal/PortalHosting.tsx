@@ -1,3 +1,4 @@
+import { copy, usePublicLanguage } from "../../lib/portalCopy";
 import { useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
@@ -59,7 +60,7 @@ function formatMMSS(seconds: number): string {
 function formatDateLong(value: string): string {
   const d = new Date(value);
   if (!value || Number.isNaN(d.getTime())) return "-";
-  return d.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" });
+  return d.toLocaleDateString(copy("id-ID", "en-GB"), { day: "numeric", month: "long", year: "numeric" });
 }
 
 type Tone = "success" | "warning" | "danger" | "neutral" | "accent";
@@ -74,17 +75,17 @@ function waitingActivation(s: PortalHostingInstance["status"]): boolean {
 function statusView(s: PortalHostingInstance["status"]): { label: string; tone: Tone } {
   switch (s) {
     case "awaiting_payment":
-      return { label: "Menunggu pembayaran", tone: "warning" };
+      return { label: copy("Menunggu pembayaran", "Awaiting payment"), tone: "warning" };
     case "paid":
     case "provisioning":
     case "failed":
-      return { label: "Menunggu aktivasi", tone: "accent" };
+      return { label: copy("Menunggu aktivasi", "Awaiting activation"), tone: "accent" };
     case "active":
-      return { label: "Aktif", tone: "success" };
+      return { label: copy("Aktif", "Active"), tone: "success" };
     case "expired":
-      return { label: "Kedaluwarsa", tone: "danger" };
+      return { label: copy("Kedaluwarsa", "Expired"), tone: "danger" };
     case "stopped":
-      return { label: "Dihentikan", tone: "neutral" };
+      return { label: copy("Dihentikan", "Stopped"), tone: "neutral" };
     default:
       return { label: s, tone: "neutral" };
   }
@@ -92,6 +93,7 @@ function statusView(s: PortalHostingInstance["status"]): { label: string; tone: 
 
 
 export function PortalHostingPage() {
+  usePublicLanguage();
   const qc = useQueryClient();
   const toast = useToast();
   const termsId = useId();
@@ -160,7 +162,7 @@ export function PortalHostingPage() {
     },
     onError: (e: Error) => {
       setCoupon(null);
-      setCouponError(e instanceof PortalAPIError && e.status === 429 ? "Terlalu banyak percobaan. Tunggu 1 menit." : "Gagal mengecek kupon. Coba lagi.");
+      setCouponError(e instanceof PortalAPIError && e.status === 429 ? copy("Terlalu banyak percobaan. Tunggu 1 menit.", "Too many attempts. Wait one minute.") : copy("Gagal mengecek kupon. Coba lagi.", "Could not verify the coupon. Try again."));
     },
   });
   const clearCoupon = () => {
@@ -201,7 +203,7 @@ export function PortalHostingPage() {
       if (link) {
         window.location.href = link;
       } else {
-        toast.error("Link pembayaran tidak valid");
+        toast.error(copy("Link pembayaran tidak valid", "Invalid payment link"));
       }
     },
     onError: (e: Error) => {
@@ -210,17 +212,17 @@ export function PortalHostingPage() {
       const code = e instanceof PortalAPIError ? e.code : undefined;
       if (code === "terms_outdated") {
         setAccepted(false);
-        setTermsNotice("Ketentuan layanan hosting baru saja diperbarui. Baca lagi ketentuannya, lalu centang persetujuan untuk melanjutkan.");
+        setTermsNotice(copy("Ketentuan layanan hosting baru saja diperbarui. Baca lagi ketentuannya, lalu centang persetujuan untuk melanjutkan.", "The hosting terms have been updated. Read them again and check the consent box to continue."));
         qc.invalidateQueries({ queryKey: HOSTING_QK });
         return;
       }
       if (code === "terms_required") {
         setAccepted(false);
-        setTermsNotice("Centang persetujuan Ketentuan Layanan Hosting 9router sebelum memesan.");
+        setTermsNotice(copy("Centang persetujuan Ketentuan Layanan Hosting 9router sebelum memesan.", "Accept the 9router Hosting Terms of Service before ordering."));
         return;
       }
       if (code === "region_sold_out" || code === "region_unavailable") {
-        toast.error("Region tidak tersedia", e.message);
+        toast.error(copy("Region tidak tersedia", "Region unavailable"), e.message);
         qc.invalidateQueries({ queryKey: HOSTING_QK });
         return;
       }
@@ -230,25 +232,25 @@ export function PortalHostingPage() {
         return;
       }
       if (e instanceof PortalAPIError && e.status === 503) {
-        toast.error("Hosting belum tersedia", "Pemesanan hosting sedang ditutup. Coba lagi nanti.");
+        toast.error(copy("Hosting belum tersedia", "Hosting unavailable"), copy("Pemesanan hosting sedang ditutup. Coba lagi nanti.", "Hosting orders are closed for now. Check back later."));
         qc.invalidateQueries({ queryKey: HOSTING_QK });
         return;
       }
-      toast.error("Pembayaran gagal dibuat", e.message);
+      toast.error(copy("Pembayaran gagal dibuat", "Could not create payment"), e.message);
     },
   });
 
   if (statusLoading) return <Spinner />;
-  if (!status) return <LoadError message="Gagal memuat status portal" />;
+  if (!status) return <LoadError message={copy("Gagal memuat status portal", "Could not load portal status")} />;
 
   if (status.has_key === false) {
     return (
       <div className="tk-page">
         <PageHeader title="Hosting 9router" />
         <Empty
-          title="Belum ada API key"
-          hint="Buat API key dulu untuk memesan hosting 9router."
-          action={<Link to={portal("/key")} className={LINK_BUTTON}>Buat API key</Link>}
+          title={copy("Belum ada API key", "You don't have an API key yet")}
+          hint={copy("Buat API key dulu untuk memesan hosting 9router.", "Create an API key to order 9router hosting.")}
+          action={<Link to={portal("/key")} className={LINK_BUTTON}>{copy("Buat API key", "Create API key")}</Link>}
         />
       </div>
     );
@@ -256,7 +258,7 @@ export function PortalHostingPage() {
 
   if (hosting.isLoading) return <Spinner />;
   if (hosting.isError || !hosting.data) {
-    const msg = hosting.error instanceof Error ? hosting.error.message : "Gagal memuat data hosting";
+    const msg = hosting.error instanceof Error ? hosting.error.message : copy("Gagal memuat data hosting", "Could not load hosting details");
     return <LoadError message={msg} />;
   }
 
@@ -279,25 +281,25 @@ export function PortalHostingPage() {
   const isFree = coupon?.kind === "free";
 
   const formBlocked = !accepted
-    ? "Centang persetujuan ketentuan dulu."
+    ? copy("Centang persetujuan ketentuan dulu.", "Accept the terms first.")
     : siteKey && !turnstileToken
-      ? "Selesaikan verifikasi di atas dulu."
+      ? copy("Selesaikan verifikasi di atas dulu.", "Complete the verification above.")
       : undefined;
   const blockedReason = !cfg.enabled
-    ? "Pemesanan hosting sedang ditutup."
+    ? copy("Pemesanan hosting sedang ditutup.", "Hosting orders are currently closed.")
     : region?.sold_out
-      ? `Stok region ${region.name} sedang habis.`
+      ? copy(`Stok region ${region.name} sedang habis.`, `${region.name} is currently out of stock.`)
       : !accepted
-      ? "Centang persetujuan ketentuan dulu."
+      ? copy("Centang persetujuan ketentuan dulu.", "Accept the terms first.")
       : siteKey && !turnstileToken
-        ? "Selesaikan verifikasi di atas dulu."
+        ? copy("Selesaikan verifikasi di atas dulu.", "Complete the verification above.")
         : undefined;
 
   return (
     <div className="tk-page">
       <PageHeader
         title="Hosting 9router"
-        subtitle="9router siap pakai di server kami, dengan subdomain HTTPS sendiri."
+        subtitle={copy("9router siap pakai di server kami, dengan subdomain HTTPS sendiri.", "Ready-to-use 9router on our servers, with your own HTTPS subdomain.")}
       />
 
       {freeOrdered && (
@@ -305,8 +307,7 @@ export function PortalHostingPage() {
           <div className="flex items-start gap-3">
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-ok" strokeWidth={1.75} aria-hidden="true" />
             <p className="text-[13px] text-fg">
-              Pesanan gratis diterima, tanpa pembayaran. Instance Anda berstatus <strong>Menunggu aktivasi</strong> dan akan diaktifkan admin paling lambat 1x24 jam pada hari kerja.
-            </p>
+              {copy("Pesanan gratis diterima, tanpa pembayaran. Instance Anda berstatus ", "Your free order is confirmed, with no payment required. Your instance is ")}<strong>{copy("Menunggu aktivasi", "Awaiting activation")}</strong> {copy("dan akan diaktifkan admin paling lambat 1x24 jam pada hari kerja.", "and will be activated by an administrator within 24 hours on business days.")}</p>
           </div>
           {supportUrl && <SupportLink href={supportUrl} />}
         </div>
@@ -321,8 +322,8 @@ export function PortalHostingPage() {
             )}
             <p className="text-[13px] text-fg">
               {confirmTimedOut
-                ? "Konfirmasi pembayaran belum kami terima. Jika saldo Anda sudah terpotong, hubungi admin dan sertakan bukti pembayaran."
-                : "Menunggu konfirmasi pembayaran dari gateway. Halaman ini diperbarui otomatis."}
+                ? copy("Konfirmasi pembayaran belum kami terima. Jika saldo Anda sudah terpotong, hubungi admin dan sertakan bukti pembayaran.", "We have not received payment confirmation yet. If you have been charged, contact an administrator with proof of payment.")
+                : copy("Menunggu konfirmasi pembayaran dari gateway. Halaman ini diperbarui otomatis.", "Waiting for payment confirmation from the gateway. This page refreshes automatically.")}
             </p>
           </div>
           {confirmTimedOut && supportUrl && <SupportLink href={supportUrl} />}
@@ -333,8 +334,7 @@ export function PortalHostingPage() {
           <div className="flex items-start gap-3">
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-ok" strokeWidth={1.75} aria-hidden="true" />
             <p className="text-[13px] text-fg">
-              Pembayaran diterima. Instance Anda berstatus <strong>Menunggu aktivasi</strong> dan akan diaktifkan admin paling lambat 1x24 jam pada hari kerja.
-            </p>
+              {copy("Pembayaran diterima. Instance Anda berstatus ", "Payment received. Your instance is ")}<strong>{copy("Menunggu aktivasi", "Awaiting activation")}</strong> {copy("dan akan diaktifkan admin paling lambat 1x24 jam pada hari kerja.", "and will be activated by an administrator within 24 hours on business days.")}</p>
           </div>
           {supportUrl && <SupportLink href={supportUrl} />}
         </div>
@@ -342,18 +342,18 @@ export function PortalHostingPage() {
       {returnStatus === "cancel" && (
         <div role="status" className="flex items-start gap-3 rounded-2xl border border-line bg-subtle px-4 py-3">
           <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden="true" />
-          <p className="text-[13px] text-fg-muted">Pembayaran dibatalkan, tidak ada biaya yang ditagih.</p>
+          <p className="text-[13px] text-fg-muted">{copy("Pembayaran dibatalkan, tidak ada biaya yang ditagih.", "Payment cancelled. No charge was made.")}</p>
         </div>
       )}
 
-      <PanelCard title="Pesan hosting">
+      <PanelCard title={copy("Pesan hosting", "Order hosting")}>
         <div className={ORDER}>
           <div className="min-w-0 space-y-4 px-4 py-6 lg:px-6">
             <ul className="list-disc space-y-1.5 pl-5 text-[13px] text-fg-muted">
-              <li>Satu container 9router di subdomain HTTPS acak milik Anda sendiri.</li>
-              <li>Masa aktif {periodDays} hari per pembayaran. Tidak ada perpanjangan otomatis.</li>
-              <li>Instance dibuat manual oleh admin setelah pembayaran berhasil, paling lambat 1x24 jam pada hari kerja.</li>
-              <li>Masa {periodDays} hari dihitung sejak instance aktif, bukan sejak pembayaran.</li>
+              <li>{copy("Satu container 9router di subdomain HTTPS acak milik Anda sendiri.", "One 9router container on your own randomly assigned HTTPS subdomain.")}</li>
+              <li>{copy("Masa aktif ", "Valid for ")}{periodDays} {copy("hari per pembayaran. Tidak ada perpanjangan otomatis.", "days per payment. No automatic renewal.")}</li>
+              <li>{copy("Instance dibuat manual oleh admin setelah pembayaran berhasil, paling lambat 1x24 jam pada hari kerja.", "An administrator provisions your instance after successful payment, within 24 hours on business days.")}</li>
+              <li>{copy("Masa ", "The ")}{periodDays} {copy("hari dihitung sejak instance aktif, bukan sejak pembayaran.", "-day period begins when your instance is activated, not when you pay.")}</li>
             </ul>
 
             <div className="rounded-xl border border-line bg-subtle px-3.5 py-3">
@@ -369,15 +369,14 @@ export function PortalHostingPage() {
                   }}
                 />
                 <span>
-                  Saya telah membaca dan menyetujui{" "}
+                  {copy("Saya telah membaca dan menyetujui", "I have read and agree to the")}{" "}
                   <a href={termsUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-link hover:underline">
-                    Ketentuan Layanan Hosting 9router
-                  </a>
+                    {copy("Ketentuan Layanan Hosting 9router", "9router Hosting Terms of Service")}</a>
                   .
                 </span>
               </label>
               <p className="mt-1.5 pl-[26px] text-[12px] text-fg-muted">
-                Berlaku untuk pesanan baru dan perpanjangan. Versi {cfg.terms_version}.
+                {copy("Berlaku untuk pesanan baru dan perpanjangan. Versi ", "Applies to new orders and renewals. Version ")}{cfg.terms_version}.
               </p>
             </div>
 
@@ -394,7 +393,7 @@ export function PortalHostingPage() {
               onCheck={() => {
                 const code = couponInput.trim();
                 if (!code) {
-                  setCouponError("Masukkan kode kupon.");
+                  setCouponError(copy("Masukkan kode kupon.", "Enter a coupon code."));
                   return;
                 }
                 checkCoupon.mutate(code);
@@ -428,7 +427,7 @@ export function PortalHostingPage() {
             )}
             <dl className="mt-4 space-y-1">
               <dt className="text-[13px] text-fg-muted">
-                Harga per {periodDays} hari{coupon?.bonus_days ? ` + ${coupon.bonus_days} hari bonus` : ""}
+                {copy("Harga per ", "Price per ")}{periodDays} {copy("hari", "days")}{coupon?.bonus_days ? copy(` + ${coupon.bonus_days} hari bonus`, ` + ${coupon.bonus_days} bonus days`) : ""}
               </dt>
               <dd className="flex flex-wrap items-baseline gap-x-2">
                 <span className="tk-display text-[22px] tabular-nums text-fg">{basePrice > 0 ? formatIDR(finalPrice) : "-"}</span>
@@ -438,19 +437,17 @@ export function PortalHostingPage() {
               </dd>
               {coupon && (
                 <dd className="text-[12.5px] text-ok">
-                  Kupon {coupon.coupon_code}:{" "}
-                  {coupon.discount_idr > 0 ? `hemat ${formatIDR(coupon.discount_idr)}` : `masa aktif ${periodDays + coupon.bonus_days} hari`}
+                  {copy("Kupon ", "Coupon ")}{coupon.coupon_code}:{" "}
+                  {coupon.discount_idr > 0 ? copy(`hemat ${formatIDR(coupon.discount_idr)}`, `save ${formatIDR(coupon.discount_idr)}`) : copy(`masa aktif ${periodDays + coupon.bonus_days} hari`, `valid for ${periodDays + coupon.bonus_days} days`)}
                 </dd>
               )}
             </dl>
             {!cfg.enabled ? (
               <p className="mt-2 text-[12.5px] text-fg-muted" role="status">
-                Pemesanan hosting sedang ditutup. Instance yang sudah ada tetap tampil di bawah.
-              </p>
+                {copy("Pemesanan hosting sedang ditutup. Instance yang sudah ada tetap tampil di bawah.", "Hosting orders are currently closed. Your existing instances remain listed below.")}</p>
             ) : region?.sold_out ? (
               <p className="mt-2 text-[12.5px] text-fg-muted" role="status">
-                Stok {region.name} sedang habis. Pilih region lain, atau cek lagi nanti. Perpanjangan instance tetap bisa.
-              </p>
+                {copy("Stok ", "The ")}{region.name} {copy("sedang habis. Pilih region lain, atau cek lagi nanti. Perpanjangan instance tetap bisa.", "region is out of stock. Choose another region or check back later. Existing instances can still be renewed.")}</p>
             ) : null}
             {canRenewAny && (
               <TurnstileWidget
@@ -464,26 +461,26 @@ export function PortalHostingPage() {
               {pendingFor === "" ? <TkSpinnerMark /> : <CreditCard aria-hidden="true" />}
               {pendingFor === ""
                 ? isFree
-                  ? "Memproses pesanan…"
-                  : "Membuka pembayaran…"
+                  ? copy("Memproses pesanan…", "Processing order…")
+                  : copy("Membuka pembayaran…", "Opening payment…")
                 : region?.sold_out
-                  ? "Stok habis"
+                  ? copy("Stok habis", "Out of stock")
                   : isFree
-                    ? "Pesan gratis"
-                    : "Pesan sekarang"}
+                    ? copy("Pesan gratis", "Order for free")
+                    : copy("Pesan sekarang", "Order now")}
             </Button>
             <p className="mt-2 text-center text-[12.5px] text-fg-muted">
               {isFree
-                ? "Tanpa pembayaran. Instance langsung masuk antrean aktivasi."
-                : `Link pembayaran berlaku ${CHECKOUT_MINUTES} menit. Slot Anda ditahan selama itu.`}
+                ? copy("Tanpa pembayaran. Instance langsung masuk antrean aktivasi.", "No payment required. Your instance goes straight into the activation queue.")
+                : copy(`Link pembayaran berlaku ${CHECKOUT_MINUTES} menit. Slot Anda ditahan selama itu.`, `The payment link is valid for ${CHECKOUT_MINUTES} minutes. Your slot is reserved for that time.`)}
             </p>
           </div>
         </div>
       </PanelCard>
 
-      <PanelCard title="Instance saya" count={instances.length}>
+      <PanelCard title={copy("Instance saya", "My instances")} count={instances.length}>
         {instances.length === 0 ? (
-          <Empty title="Belum ada instance" hint="Instance yang Anda pesan akan muncul di sini." />
+          <Empty title={copy("Belum ada instance", "No instances yet")} hint={copy("Instance yang Anda pesan akan muncul di sini.", "Your hosting instances will appear here after you place an order.")} />
         ) : (
           <ul className="divide-y divide-line border-t border-line">
             {instances.map((inst) => (
@@ -492,7 +489,7 @@ export function PortalHostingPage() {
                 inst={inst}
                 periodDays={periodDays}
                 canRenew={canRenewAny && formReady}
-                renewTitle={!cfg.enabled ? "Pemesanan hosting sedang ditutup." : formBlocked}
+                renewTitle={!cfg.enabled ? copy("Pemesanan hosting sedang ditutup.", "Hosting orders are currently closed.") : formBlocked}
                 pending={pendingFor === inst.id}
                 onRenew={() => order.mutate(inst.id)}
                 supportUrl={supportUrl}
@@ -522,6 +519,7 @@ function InstanceRow({
   onRenew: () => void;
   supportUrl: string | null;
 }) {
+  usePublicLanguage();
   const qc = useQueryClient();
   const view = statusView(inst.status);
   const url = safeHttpUrl(inst.url);
@@ -536,10 +534,10 @@ function InstanceRow({
 
   let period: string | null = null;
   if (inst.paid_until) {
-    period = `${inst.status === "expired" ? "Berakhir" : "Aktif sampai"} ${formatDateLong(inst.paid_until)}`;
-    if (inst.prepaid_days > 0) period += ` (+${inst.prepaid_days} hari berikutnya sudah dibayar)`;
+    period = copy(`${inst.status === "expired" ? "Berakhir" : "Aktif sampai"} ${formatDateLong(inst.paid_until)}`, `${inst.status === "expired" ? "Expired on" : "Active until"} ${formatDateLong(inst.paid_until)}`);
+    if (inst.prepaid_days > 0) period += copy(` (+${inst.prepaid_days} hari berikutnya sudah dibayar)`, ` (+${inst.prepaid_days} additional days already paid)`);
   } else if (inst.prepaid_days > 0) {
-    period = `${inst.prepaid_days} hari, dimulai saat instance aktif`;
+    period = copy(`${inst.prepaid_days} hari, dimulai saat instance aktif`, `${inst.prepaid_days} days, starting on activation`);
   }
 
   return (
@@ -561,43 +559,41 @@ function InstanceRow({
             <span className="text-[13px] text-fg-muted">
               {awaiting
                 ? payLink
-                  ? "Selesaikan pembayaran untuk memproses pesanan."
-                  : "Waktu pembayaran habis. Buat tagihan baru untuk melanjutkan."
+                  ? copy("Selesaikan pembayaran untuk memproses pesanan.", "Complete payment to process your order.")
+                  : copy("Waktu pembayaran habis. Buat tagihan baru untuk melanjutkan.", "The payment link has expired. Create a new invoice to continue.")
                 : waiting
-                  ? "Pembayaran diterima. Instance sedang menunggu aktivasi oleh admin."
+                  ? copy("Pembayaran diterima. Instance sedang menunggu aktivasi oleh admin.", "Payment received. Your instance is awaiting activation by an administrator.")
                   : inst.status === "stopped"
-                    ? "Instance tidak berjalan."
-                    : "Alamat muncul setelah instance aktif."}
+                    ? copy("Instance tidak berjalan.", "The instance is not running.")
+                    : copy("Alamat muncul setelah instance aktif.", "The address will appear when your instance is active.")}
             </span>
           )}
         </div>
         {payLink && secondsLeft !== null && (
           <p className="flex items-center gap-1.5 text-[12.5px] text-fg-muted">
             <Clock3 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-            Link pembayaran berlaku{" "}
+            {copy("Link pembayaran berlaku", "Payment link expires in")}{" "}
             <span role="timer" className="font-mono font-medium tabular-nums text-fg">
               {formatMMSS(secondsLeft)}
             </span>
-            lagi
-          </p>
+            {copy("lagi", "")}</p>
         )}
         {waiting && (
           <p className="flex items-start gap-1.5 text-[12.5px] text-fg-muted">
             <Clock3 className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-            Aktivasi paling lambat 1x24 jam pada hari kerja. URL dan password muncul di sini setelah aktif.
-          </p>
+            {copy("Aktivasi paling lambat 1x24 jam pada hari kerja. URL dan password muncul di sini setelah aktif.", "Activation takes up to 24 hours on business days. Your URL and password appear here once the instance is active.")}</p>
         )}
         {inst.region_name && (
           <p className="flex items-center gap-1.5 text-[12.5px] text-fg-muted">
             <MapPin className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
             {inst.region_name}
-            {inst.price_idr > 0 && ` · ${formatIDR(inst.price_idr)} per ${periodDays} hari`}
+            {inst.price_idr > 0 && copy(` · ${formatIDR(inst.price_idr)} per ${periodDays} hari`, ` · ${formatIDR(inst.price_idr)} per ${periodDays} days`)}
           </p>
         )}
         {period && <p className="text-[12.5px] text-fg-muted">{period}</p>}
         {inst.has_password && inst.status === "active" && <PasswordReveal instanceId={inst.id} />}
         {inst.status === "expired" && (
-          <p className="text-[12.5px] text-fg-muted">Perpanjang untuk menambah {periodDays} hari. Data dapat dihapus 7 hari setelah tanggal berakhir.</p>
+          <p className="text-[12.5px] text-fg-muted">{copy("Perpanjang untuk menambah ", "Renew to add ")}{periodDays} {copy("hari. Data dapat dihapus 7 hari setelah tanggal berakhir.", "days. Data may be deleted seven days after expiry.")}</p>
         )}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -608,13 +604,12 @@ function InstanceRow({
             className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[13px] font-medium text-fg transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
           >
             <CreditCard className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-            Lanjutkan pembayaran
-          </a>
+            {copy("Lanjutkan pembayaran", "Continue to payment")}</a>
         )}
         {!(awaiting && payLink) && !waiting && (
           <Button variant="secondary" onClick={onRenew} disabled={!canRenew} title={renewTitle}>
             {pending ? <TkSpinnerMark /> : <RefreshCw aria-hidden="true" />}
-            {awaiting ? "Buat tagihan baru" : "Perpanjang"}
+            {awaiting ? copy("Buat tagihan baru", "Create new invoice") : copy("Perpanjang", "Renew")}
           </Button>
         )}
       </div>
@@ -636,6 +631,7 @@ function RegionPicker({
   disabled: boolean;
   onChange: (id: string) => void;
 }) {
+  usePublicLanguage();
   const name = useId();
   return (
     <fieldset>
@@ -643,7 +639,7 @@ function RegionPicker({
       <div className="mt-2 grid grid-cols-1 gap-2">
         {regions.map((r) => {
           const checked = r.id === value;
-          const stock = r.sold_out ? "Habis" : r.stock < 0 ? "Tersedia" : `Sisa ${r.stock}`;
+          const stock = r.sold_out ? copy("Habis", "Out of stock") : r.stock < 0 ? copy("Tersedia", "Available") : copy(`Sisa ${r.stock}`, `${r.stock} left`);
           return (
             <label
               key={r.id}
@@ -665,8 +661,7 @@ function RegionPicker({
               <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-medium text-fg">{r.name}</span>
                 <span className="block text-[12px] tabular-nums text-fg-muted">
-                  {formatIDR(r.price_idr)} / {periodDays} hari
-                </span>
+                  {formatIDR(r.price_idr)} / {periodDays} {copy("hari", "days")}</span>
               </span>
               <span className={cn("shrink-0 text-[12px] tabular-nums", r.sold_out ? "text-bad" : "text-fg-muted")}>{stock}</span>
             </label>
@@ -679,6 +674,7 @@ function RegionPicker({
 
 /** Contact button for customers waiting on activation. */
 function SupportLink({ href }: { href: string }) {
+  usePublicLanguage();
   return (
     <a
       href={href}
@@ -687,8 +683,7 @@ function SupportLink({ href }: { href: string }) {
       className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[13px] font-medium text-fg transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
     >
       <MessageCircle className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-      Hubungi admin
-    </a>
+      {copy("Hubungi admin", "Contact administrator")}</a>
   );
 }
 
@@ -712,6 +707,7 @@ function CouponField({
   onCheck: () => void;
   onClear: () => void;
 }) {
+  usePublicLanguage();
   const inputId = useId();
   const msgId = useId();
   if (applied) {
@@ -720,21 +716,21 @@ function CouponField({
         <div className="flex min-w-0 items-center gap-2 text-[13px] text-fg">
           <Ticket className="h-4 w-4 shrink-0 text-ok" strokeWidth={1.75} aria-hidden="true" />
           <span className="min-w-0">
-            Kupon <span className="font-mono font-medium">{applied.coupon_code}</span> terpasang:{" "}
+            {copy("Kupon ", "Coupon ")}<span className="font-mono font-medium">{applied.coupon_code}</span> {copy("terpasang:", "applied:")}{" "}
             {applied.kind === "free"
-              ? `gratis ${applied.period_days} hari, tanpa pembayaran`
+              ? copy(`gratis ${applied.period_days} hari, tanpa pembayaran`, `free for ${applied.period_days} days, no payment required`)
               : applied.kind === "bonus_days"
-              ? `bonus ${applied.bonus_days} hari masa aktif`
+              ? copy(`bonus ${applied.bonus_days} hari masa aktif`, `${applied.bonus_days} bonus days`)
               : // A percent cut held at the minimum price shows the real amount.
                 applied.discount_type === "percent" && applied.discount_idr === Math.floor((applied.base_idr * applied.discount_value) / 100)
-                ? `diskon ${applied.discount_value}%`
-                : `potongan ${formatIDR(applied.discount_idr)}`}
+                ? copy(`diskon ${applied.discount_value}%`, `${applied.discount_value}% off`)
+                : copy(`potongan ${formatIDR(applied.discount_idr)}`, `save ${formatIDR(applied.discount_idr)}`)}
           </span>
         </div>
         <button
           type="button"
           onClick={onClear}
-          aria-label="Hapus kupon"
+          aria-label={copy("Hapus kupon", "Remove coupon")}
           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-fg-muted hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
         >
           <X className="h-4 w-4" aria-hidden="true" />
@@ -745,7 +741,7 @@ function CouponField({
   return (
     <div className="space-y-1.5">
       <label htmlFor={inputId} className="text-[13px] font-medium text-fg">
-        Kode kupon <span className="font-normal text-fg-muted">(opsional)</span>
+        {copy("Kode kupon ", "Coupon code ")}<span className="font-normal text-fg-muted">{copy("(opsional)", "(optional)")}</span>
       </label>
       <form
         className="flex gap-2"
@@ -758,7 +754,7 @@ function CouponField({
           id={inputId}
           value={value}
           onChange={(e) => onChange(e.target.value.toUpperCase())}
-          placeholder="KODEKUPON"
+          placeholder={copy("KODEKUPON", "COUPONCODE")}
           maxLength={32}
           autoComplete="off"
           spellCheck={false}
@@ -769,8 +765,7 @@ function CouponField({
         />
         <Button type="submit" variant="secondary" disabled={disabled || checking}>
           {checking ? <TkSpinnerMark /> : null}
-          Cek
-        </Button>
+          {copy("Cek", "Apply")}</Button>
       </form>
       {error && (
         <p id={msgId} role="alert" className="text-[12.5px] text-bad">
@@ -786,12 +781,13 @@ function CouponField({
  * API key. It is fetched on first reveal or copy and kept only in state.
  */
 function PasswordReveal({ instanceId }: { instanceId: string }) {
+  usePublicLanguage();
   const toast = useToast();
   const [password, setPassword] = useState<string | null>(null);
   const [visible, setVisible] = useState(false);
   const load = useMutation({
     mutationFn: () => fetchPortalHostingPassword(instanceId),
-    onError: () => toast.error("Gagal memuat password", "Coba lagi sebentar lagi."),
+    onError: () => toast.error(copy("Gagal memuat password", "Could not load password"), copy("Coba lagi sebentar lagi.", "Try again in a moment.")),
   });
 
   const ensure = async (): Promise<string | null> => {
@@ -822,7 +818,7 @@ function PasswordReveal({ instanceId }: { instanceId: string }) {
             }
             if (await ensure()) setVisible(true);
           }}
-          aria-label={visible ? "Sembunyikan password" : "Tampilkan password"}
+          aria-label={visible ? copy("Sembunyikan password", "Hide password") : copy("Tampilkan password", "Show password")}
           className="inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 disabled:opacity-60"
         >
           {load.isPending ? (
@@ -840,17 +836,17 @@ function PasswordReveal({ instanceId }: { instanceId: string }) {
             const pw = await ensure();
             if (!pw) return;
             navigator.clipboard?.writeText(pw).then(
-              () => toast.success("Password disalin"),
-              () => toast.error("Gagal menyalin password"),
+              () => toast.success(copy("Password disalin", "Password copied")),
+              () => toast.error(copy("Gagal menyalin password", "Could not copy password")),
             );
           }}
-          aria-label="Salin password"
+          aria-label={copy("Salin password", "Copy password")}
           className="inline-flex h-7 w-7 items-center justify-center rounded text-fg-muted hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 disabled:opacity-60"
         >
           <Copy className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
-      <p className="text-[12px] text-fg-muted">Segera ganti password ini dari dashboard 9router setelah login pertama.</p>
+      <p className="text-[12px] text-fg-muted">{copy("Segera ganti password ini dari dashboard 9router setelah login pertama.", "Change this password in the 9router dashboard immediately after your first login.")}</p>
     </div>
   );
 }

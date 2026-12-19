@@ -118,7 +118,7 @@ export default function PublicTokenPackages() {
             ))}
             <p className="border-t border-[var(--line)] px-4 py-4 text-[13px] leading-relaxed text-[var(--muted)] lg:px-6">
               {t("Saldo token hanya berlaku untuk kelompok model yang kamu pilih dan tidak dapat dipindahkan ke kelompok lain. Daftar model dapat berubah sewaktu-waktu. Baca selengkapnya di", "Tokens are valid only for your selected model group and cannot be transferred. Included models may change over time. See the full")}{" "}
-              <a href="/ketentuan#paket-token" className={LINK}>{t("ketentuan paket token", "token package terms (Indonesian)")}</a>.
+              <a href="/ketentuan#paket-token" className={LINK}>{t("ketentuan paket token", "token package terms")}</a>.
             </p>
           </>
         )}

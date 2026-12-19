@@ -74,7 +74,7 @@ const questions = (t: ReturnType<typeof usePublicCopy>["t"]): { title: string; b
     body: (
       <>
         {t("Saldo tidak dapat dikembalikan, kecuali terjadi pembayaran ganda atau saldo tidak masuk setelah pembayaran berhasil. Baca", "Credit is non-refundable except for duplicate invoice payments or credit not received after successful payment. See our")}{" "}
-        <a href="/ketentuan#saldo" className={LINK}>{t("ketentuan saldo", "credit policy (Indonesian)")}</a>.
+        <a href="/ketentuan#saldo" className={LINK}>{t("ketentuan saldo", "credit policy")}</a>.
       </>
     ),
   },

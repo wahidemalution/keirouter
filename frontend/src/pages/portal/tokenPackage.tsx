@@ -1,3 +1,5 @@
+import { getPublicLanguage, publicCopy } from "../../lib/publicLanguage";
+import { copy, usePublicLanguage } from "../../lib/portalCopy";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router-dom";
@@ -20,11 +22,11 @@ export const LINK_BUTTON =
 export function formatDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "-";
-  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" }).format(d);
+  return new Intl.DateTimeFormat(copy("id-ID", "en-GB"), { day: "numeric", month: "short", year: "numeric" }).format(d);
 }
 
 export function formatIDR(n: number): string {
-  return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n);
+  return publicCopy(getPublicLanguage()).idr(n);
 }
 
 export const ORDER_TONE: Record<PaymentOrder["status"], "success" | "warning" | "danger" | "neutral"> = {
@@ -57,24 +59,24 @@ export function discountPct(p: TokenPackageOffer, base?: TokenPackageOffer): num
  * pages render their content only once that key exists.
  */
 export function RequireCreditKey({ title, children }: { title: string; children: ReactNode }) {
+  usePublicLanguage();
   const { data, isLoading } = useQuery({ queryKey: ["portal-status"], queryFn: fetchPortalStatus, retry: false });
   // The key page sends the user back here, with the chosen package, once they
   // have a key.
   const { pathname, search } = useLocation();
 
   if (isLoading) return <Spinner />;
-  if (!data) return <LoadError message="Failed to load portal status" />;
+  if (!data) return <LoadError message={copy("Gagal memuat status portal", "Failed to load portal status")} />;
   if (!data.has_key) {
     return (
       <div className="tk-page">
         <PageHeader title={title} />
         <Empty
-          title="No API key yet"
-          hint="Create an API key before you buy a token package."
+          title={copy("Belum punya API key", "No API key yet")}
+          hint={copy("Buat API key sebelum membeli Paket Token.", "Create an API key before you buy a token package.")}
           action={
             <Link to={portal("/key")} state={{ returnTo: pathname + search }} className={LINK_BUTTON}>
-              Create an API key
-            </Link>
+              {copy("Buat API key", "Create an API key")}</Link>
           }
         />
       </div>
@@ -111,30 +113,31 @@ export function useCursorStack(resetKey: string) {
 /** Plain words for a refused token request. */
 export function errorInfo(e: unknown, minGatewayIDR?: string): TokenErrorInfo {
   const code = e instanceof PortalAPIError ? e.code : undefined;
-  return tokenErrorInfo(code, e instanceof Error ? e.message : "", minGatewayIDR);
+  return tokenErrorInfo(code, e instanceof Error ? e.message : "", minGatewayIDR, getPublicLanguage());
 }
 
 /** A refused request, with a link to what fixes it. */
 export function ErrorNote({ info }: { info: TokenErrorInfo }) {
+  usePublicLanguage();
   return (
     <p role="alert" className="border-b border-line bg-warn/10 px-4 py-3 text-[13px] leading-relaxed text-fg lg:px-6">
       {info.message}
       {info.action === "topup" && (
         <>
           {" "}
-          <Link to={portal("/topup")} className={TEXT_LINK}>Go to Topup</Link>
+          <Link to={portal("/topup")} className={TEXT_LINK}>{copy("Isi saldo", "Go to Topup")}</Link>
         </>
       )}
       {info.action === "orders" && (
         <>
           {" "}
-          <Link to={portal("/token/orders")} className={TEXT_LINK}>Check your orders</Link>
+          <Link to={portal("/token/orders")} className={TEXT_LINK}>{copy("Lihat pesanan", "Check your orders")}</Link>
         </>
       )}
       {info.action === "keys" && (
         <>
           {" "}
-          <Link to={portal("/token")} className={TEXT_LINK}>Open your token keys</Link>
+          <Link to={portal("/token")} className={TEXT_LINK}>{copy("Buka key token", "Open your token keys")}</Link>
         </>
       )}
     </p>
@@ -143,6 +146,7 @@ export function ErrorNote({ info }: { info: TokenErrorInfo }) {
 
 /** A key's plaintext right after it was made or rotated, with copy. */
 export function KeyShownModal({ title, value, note, onClose }: { title: string; value: string; note: string; onClose: () => void }) {
+  usePublicLanguage();
   // Only the button closes it, so a stray click or Escape cannot lose the key.
   return (
     <Modal open onClose={onClose} title={title} dismissible={false}>
@@ -151,8 +155,17 @@ export function KeyShownModal({ title, value, note, onClose }: { title: string; 
         <p className="text-[13px] leading-relaxed text-fg-muted">{note}</p>
       </div>
       <ModalFooter>
-        <Button type="button" onClick={onClose} data-modal-autofocus>I have copied it</Button>
+        <Button type="button" onClick={onClose} data-modal-autofocus>{copy("Sudah saya salin", "I have copied it")}</Button>
       </ModalFooter>
     </Modal>
   );
+}
+
+export function paymentStatus(status: string): string {
+  const labels: Record<string, [string, string]> = {
+    completed: ["Berhasil", "Completed"], manual: ["Manual", "Manual"],
+    pending: ["Menunggu pembayaran", "Pending"], failed: ["Gagal", "Failed"],
+    expired: ["Kedaluwarsa", "Expired"], cancelled: ["Dibatalkan", "Cancelled"],
+  };
+  return labels[status] ? copy(...labels[status]) : status;
 }

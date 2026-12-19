@@ -1,3 +1,4 @@
+import { copy, usePublicLanguage } from "../../lib/portalCopy";
 import { createContext, useContext, useId, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { NavLink } from "react-router-dom";
@@ -48,6 +49,7 @@ export function PageHeader({
   subtitle?: ReactNode;
   action?: ReactNode;
 }) {
+  usePublicLanguage();
   return (
     <div className="flex flex-col gap-5 px-4 py-6 sm:flex-row sm:items-center sm:justify-between sm:gap-8 lg:px-6 lg:py-8">
       <div className="min-w-0 max-w-2xl">
@@ -61,6 +63,7 @@ export function PageHeader({
 
 /** A state with nothing to show: what is missing and what to do about it. */
 export function Empty({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
+  usePublicLanguage();
   return (
     <div className="px-4 py-6 lg:px-6">
       <p className="text-[15px] font-semibold text-fg">{title}</p>
@@ -72,6 +75,7 @@ export function Empty({ title, hint, action }: { title: string; hint?: string; a
 
 /** A failed load as a row of a page or as a panel's body. */
 export function LoadError({ message, action }: { message: string; action?: ReactNode }) {
+  usePublicLanguage();
   return (
     <div className="px-4 py-6 lg:px-6">
       <ErrorBanner message={message} action={action} />
@@ -87,6 +91,7 @@ const NOTICE_TONE = {
 
 /** One full-width row of news, such as the result of a payment. */
 export function Notice({ tone, icon: Icon, children }: { tone: keyof typeof NOTICE_TONE; icon: LucideIcon; children: ReactNode }) {
+  usePublicLanguage();
   return (
     <div role="status" className={`flex items-start gap-3 px-4 py-4 lg:px-6 ${NOTICE_TONE[tone].row}`}>
       <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${NOTICE_TONE[tone].icon}`} strokeWidth={1.75} aria-hidden="true" />
@@ -106,6 +111,7 @@ export function PromptSelect({ label, value, onChange, children }: {
   onChange: (value: string) => void;
   children: ReactNode;
 }) {
+  usePublicLanguage();
   return (
     <label className={PROMPT}>
       <TkLabel>{label}</TkLabel>
@@ -122,6 +128,7 @@ export function PromptSearch({ label, value, onChange, placeholder }: {
   onChange: (value: string) => void;
   placeholder: string;
 }) {
+  usePublicLanguage();
   return (
     <label className={PROMPT}>
       <TkLabel>{label}</TkLabel>
@@ -137,6 +144,7 @@ export function ChoiceCell({ selected, onSelect, className = "", children }: {
   className?: string;
   children: ReactNode;
 }) {
+  usePublicLanguage();
   return (
     <button
       type="button"
@@ -169,6 +177,7 @@ export function PanelCard({
   footer?: ReactNode;
   className?: string;
 }) {
+  usePublicLanguage();
   const headingId = useId();
   return (
     <section aria-labelledby={headingId} className={`overflow-hidden rounded-2xl border border-line bg-surface shadow-[var(--shadow-card)] ${className}`}>
@@ -197,6 +206,7 @@ export function PanelCard({
 
 // IdField shows a monospace identifier with copy (and optional extra) controls.
 export function IdField({ value, children }: { value: string; children?: ReactNode }) {
+  usePublicLanguage();
   return (
     <div className="flex items-center gap-1 rounded-lg border border-line bg-subtle py-1 pl-3 pr-1">
       <code className="min-w-0 flex-1 break-all py-1 font-mono text-[13px] text-fg">{value}</code>
@@ -215,9 +225,10 @@ export function LeftBar({ label, left, total, format }: {
   total: number;
   format: (n: number) => string;
 }) {
+  usePublicLanguage();
   const pct = Math.min(100, (Math.max(0, left) / total) * 100);
   const share = formatShareLeft(left, total);
-  const amounts = `${format(Math.max(0, left))} of ${format(total)}`;
+  const amounts = copy(`${format(Math.max(0, left))} dari ${format(total)}`, `${format(Math.max(0, left))} of ${format(total)}`);
   const color = left <= 0 ? "text-bad" : pct <= LOW_PCT ? "text-warn" : "text-link";
   return (
     <div className="mt-3">
@@ -232,7 +243,7 @@ export function LeftBar({ label, left, total, format }: {
         <AsciiBar pct={pct} color={color} className="text-[14px]!" />
       </div>
       <p className="mt-2 flex justify-between gap-3 font-mono text-[13px] tabular-nums text-fg-muted" aria-hidden="true">
-        <span><span className="font-semibold text-fg">{share}</span> left</span>
+        <span><span className="font-semibold text-fg">{share}</span> {copy("tersisa", "left")}</span>
         <span>{amounts}</span>
       </p>
     </div>
@@ -241,6 +252,7 @@ export function LeftBar({ label, left, total, format }: {
 
 /** Pages that share one menu entry, as tabs under the page title. */
 export function SectionTabs({ label, tabs }: { label: string; tabs: { to: string; label: string }[] }) {
+  usePublicLanguage();
   return (
     // Part of the title row (no line above); the current tab is underlined on
     // the line below it.
@@ -265,18 +277,20 @@ export function SectionTabs({ label, tabs }: { label: string; tabs: { to: string
 
 /** Prices and Settings, the two pages under Models. */
 export function ModelTabs() {
+  usePublicLanguage();
   return (
     <SectionTabs
-      label="Models"
+      label={copy("Model", "Models")}
       tabs={[
-        { to: portal("/models"), label: "Prices" },
-        { to: portal("/models/settings"), label: "Settings" },
+        { to: portal("/models"), label: copy("Harga", "Prices") },
+        { to: portal("/models/settings"), label: copy("Pengaturan", "Settings") },
       ]}
     />
   );
 }
 
-export function Spinner({ label = "Loading" }: { label?: string }) {
+export function Spinner({ label = copy("Memuat", "Loading") }: { label?: string }) {
+  usePublicLanguage();
   return (
     <div className="flex justify-center py-10 text-fg-muted">
       <TkSpinner label={label} />
@@ -291,17 +305,18 @@ export function Spinner({ label = "Loading" }: { label?: string }) {
 export function RevealPanel({
   value,
   onDone,
-  doneLabel = "Continue",
+  doneLabel = copy("Lanjutkan", "Continue"),
 }: {
   value: string;
   onDone: () => void;
   doneLabel?: string;
 }) {
+  usePublicLanguage();
   return (
     <div className="tk-page">
       <PageHeader
-        title="Your API key is ready"
-        subtitle="Copy this key now and store it securely. For your protection it is shown only once and cannot be retrieved later."
+        title={copy("API key siap digunakan", "Your API key is ready")}
+        subtitle={copy("Salin dan simpan key ini dengan aman. Demi keamanan, key hanya ditampilkan sekali dan tidak dapat diambil kembali.", "Copy this key now and store it securely. For your protection it is shown only once and cannot be retrieved later.")}
       />
       <div className="space-y-4 px-4 py-6 lg:px-6">
         <IdField value={value} />
@@ -313,12 +328,13 @@ export function RevealPanel({
 
 // ClaimForm binds an existing key to the signed-in account.
 export function ClaimForm({
-  label = "I already have a key",
+  label = copy("Saya sudah punya key", "I already have a key"),
   submitLabel = "Claim existing key",
 }: {
   label?: string;
   submitLabel?: string;
 }) {
+  usePublicLanguage();
   const queryClient = useQueryClient();
   const [value, setValue] = useState("");
   const claim = useMutation({
@@ -379,21 +395,21 @@ export function SetupCard({
   creating: boolean;
   createError: string;
 }) {
+  usePublicLanguage();
   return (
-    <PanelCard title="Set up your API key">
+    <PanelCard title={copy("Siapkan API key", "Set up your API key")}>
       <div className={`space-y-4 ${BODY}`}>
         {provisioning ? (
           <>
             <p className="text-[14px] text-fg-muted">{description}</p>
             {createError && <p role="alert" className="text-[12.5px] text-bad">{createError}</p>}
             <Button onClick={onCreate} disabled={creating} className={CTA}>
-              {creating ? "Creating…" : "Create API key"}
+              {creating ? "Creating…" : copy("Buat API key", "Create API key")}
             </Button>
           </>
         ) : (
           <p className="text-[14px] text-fg-muted">
-            Automatic key provisioning is disabled. Contact an administrator to set up your key.
-          </p>
+            {copy("Pembuatan key otomatis nonaktif. Hubungi admin untuk menyiapkan key.", "Automatic key provisioning is disabled. Contact an administrator to set up your key.")}</p>
         )}
       </div>
 
@@ -417,9 +433,10 @@ export const DATE_RANGES = [
 
 // ─── Date Filter ───────────────────────────────────────────────────────────
 export function DateFilter({ days, onChange }: { days: number; onChange: (v: number) => void }) {
+  usePublicLanguage();
   return (
     <SegmentedControl<string>
-      label="Time range"
+      label={copy("Rentang waktu", "Time range")}
       value={String(days)}
       onChange={(v) => onChange(Number(v))}
       options={DATE_RANGES.map((r) => ({ value: String(r.value), label: r.label }))}
@@ -431,6 +448,7 @@ export function DateFilter({ days, onChange }: { days: number; onChange: (v: num
 
 /** A headline figure over its daily trend. */
 function Trended({ value, trend }: { value: string; trend: number[] }) {
+  usePublicLanguage();
   return (
     <>
       {value}
@@ -442,6 +460,7 @@ function Trended({ value, trend }: { value: string; trend: number[] }) {
 }
 
 export function OverviewSection({ d, days }: { d: KeyUsageData; days: number }) {
+  usePublicLanguage();
   // The filled window is for the sparklines only. Totals come from the days
   // the server returned, so a skewed browser clock cannot drop one.
   const daily = useMemo(() => fillDays(d.daily ?? [], days, Date.now(), emptyDay), [d.daily, days]);
@@ -461,41 +480,41 @@ export function OverviewSection({ d, days }: { d: KeyUsageData; days: number }) 
 
   return (
     <>
-      <KpiGrid cols={showCost ? 4 : 3} label="Period summary">
+      <KpiGrid cols={showCost ? 4 : 3} label={copy("Ringkasan periode", "Period summary")}>
         <Kpi
-          label="Requests"
+          label={copy("Request", "Requests")}
           valueClassName={FIGURE}
           value={<Trended value={formatNumber(t.requests)} trend={daily.map((x) => x.requests)} />}
-          hint={`${avgPerReq ? formatTokens(avgPerReq) : 0} tokens / req · ${activeDays} active day${activeDays === 1 ? "" : "s"}`}
+          hint={copy(`${avgPerReq ? formatTokens(avgPerReq) : 0} token / request · ${activeDays} hari aktif`, `${avgPerReq ? formatTokens(avgPerReq) : 0} tokens / req · ${activeDays} active day${activeDays === 1 ? "" : "s"}`)}
         />
         {showCost && (
           <Kpi
-            label="Total cost"
+            label={copy("Total biaya", "Total cost")}
             valueClassName={FIGURE}
             value={<Trended value={formatCostUSD(t.cost)} trend={daily.map((x) => x.cost_usd ?? 0)} />}
-            hint={`${activeDays ? `~${formatCostUSD(t.cost / activeDays)} / day` : "no spend yet"} · ${monthCost} this month`}
+            hint={copy(`${activeDays ? `~${formatCostUSD(t.cost / activeDays)} / hari` : "belum ada biaya"} · ${monthCost} bulan ini`, `${activeDays ? `~${formatCostUSD(t.cost / activeDays)} / day` : "no spend yet"} · ${monthCost} this month`)}
           />
         )}
         <Kpi
-          label="Input tokens"
+          label={copy("Token input", "Input tokens")}
           valueClassName={FIGURE}
           value={<Trended value={formatTokens(t.prompt)} trend={daily.map((x) => x.prompt_tokens)} />}
-          hint={`${inputPct}% of tokens`}
+          hint={copy(`${inputPct}% dari token`, `${inputPct}% of tokens`)}
         />
         <Kpi
-          label="Output tokens"
+          label={copy("Token output", "Output tokens")}
           valueClassName={FIGURE}
           value={<Trended value={formatTokens(t.completion)} trend={daily.map((x) => x.completion_tokens)} />}
-          hint={`${totalTokens ? 100 - inputPct : 0}% of tokens`}
+          hint={copy(`${totalTokens ? 100 - inputPct : 0}% dari token`, `${totalTokens ? 100 - inputPct : 0}% of tokens`)}
         />
       </KpiGrid>
 
       {budgets.length > 0 && (
         <PanelCard
-          title="Limits"
+          title={copy("Batas pemakaian", "Limits")}
           action={
             <Badge tone={budgets.some((b) => b.alert) ? "danger" : "neutral"}>
-              {budgets.length} limit{budgets.length === 1 ? "" : "s"}
+              {budgets.length} {copy("batas", "limit")}{budgets.length === 1 ? "" : "s"}
             </Badge>
           }
         >
@@ -504,19 +523,18 @@ export function OverviewSection({ d, days }: { d: KeyUsageData; days: number }) 
               <div key={i} className="space-y-4 px-4 py-4 lg:px-6">
                 <div className="flex items-center justify-between gap-3">
                   <p className="text-[13px] font-medium text-fg">
-                    {b.period === "total" ? "All-time" : b.period.charAt(0).toUpperCase() + b.period.slice(1)} limit
-                  </p>
+                    {b.period === "total" ? "All-time" : b.period.charAt(0).toUpperCase() + b.period.slice(1)} {copy("batas", "limit")}</p>
                   {b.alert && (
                     <Badge tone="danger">
-                      <span className="inline-flex items-center gap-1"><AlertTriangle className="h-3 w-3" aria-hidden="true" /> Exceeded</span>
+                      <span className="inline-flex items-center gap-1"><AlertTriangle className="h-3 w-3" aria-hidden="true" /> {copy("Melebihi batas", "Exceeded")}</span>
                     </Badge>
                   )}
                 </div>
                 {b.limit_tokens > 0 && (
-                  <BudgetProgress label="Tokens" used={b.tokens_used} limit={b.limit_tokens} pct={b.tokens_pct_used} alert={b.alert} remaining={b.tokens_remaining} format={formatTokens} />
+                  <BudgetProgress label={copy("Token", "Tokens")} used={b.tokens_used} limit={b.limit_tokens} pct={b.tokens_pct_used} alert={b.alert} remaining={b.tokens_remaining} format={formatTokens} />
                 )}
                 {showCost && b.limit_usd > 0 && (
-                  <BudgetProgress label="Spend" used={b.spent_usd} limit={b.limit_usd} pct={b.usd_pct_used} alert={b.alert} remaining={b.usd_remaining} format={formatCostUSD} />
+                  <BudgetProgress label={copy("Biaya", "Spend")} used={b.spent_usd} limit={b.limit_usd} pct={b.usd_pct_used} alert={b.alert} remaining={b.usd_remaining} format={formatCostUSD} />
                 )}
               </div>
             ))}
@@ -540,6 +558,7 @@ const METRIC_FORMAT: Record<Metric, (value: number) => string> = {
 const emptyDay = (date: string) => ({ date, requests: 0, prompt_tokens: 0, completion_tokens: 0, cost_usd: 0 });
 
 export function TrendSection({ daily, days }: { daily: NonNullable<KeyUsageData["daily"]>; days: number }) {
+  const language = usePublicLanguage();
   const [metric, setMetric] = useState<Metric>("tokens");
   const t = useMemo(() => aggregate(daily), [daily]);
   const showCost = useShowCost();
@@ -550,42 +569,42 @@ export function TrendSection({ daily, days }: { daily: NonNullable<KeyUsageData[
         { label: "Input", data: all.map((d) => d.prompt_tokens), color: C_INPUT },
         { label: "Output", data: all.map((d) => d.completion_tokens), color: C_OUTPUT },
       ],
-      requests: [{ label: "Requests", data: all.map((d) => d.requests), color: C_INPUT }],
-      cost: [{ label: "Cost", data: all.map((d) => d.cost_usd ?? 0), color: C_INPUT }],
+      requests: [{ label: copy("Request", "Requests"), data: all.map((d) => d.requests), color: C_INPUT }],
+      cost: [{ label: copy("Biaya", "Cost"), data: all.map((d) => d.cost_usd ?? 0), color: C_INPUT }],
     };
     return { labels: all.map((d) => d.date.slice(5)), series: bySeries[metric] };
-  }, [daily, days, metric]);
+  }, [daily, days, metric, language]);
 
   const headline =
-    metric === "tokens" ? formatTokens(t.prompt + t.completion) + " tokens"
-      : metric === "requests" ? formatNumber(t.requests) + " requests"
+    metric === "tokens" ? formatTokens(t.prompt + t.completion) + copy(" token", " tokens")
+      : metric === "requests" ? formatNumber(t.requests) + copy(" request", " requests")
         : formatCostUSD(t.cost);
 
   return (
     <PanelCard
-      title="Usage trend"
+      title={copy("Tren pemakaian", "Usage trend")}
       action={
         <SegmentedControl<Metric>
-          label="Chart metric"
+          label={copy("Metrik grafik", "Chart metric")}
           value={metric}
           onChange={setMetric}
           options={[
-            { value: "tokens", label: "Tokens" },
-            { value: "requests", label: "Requests" },
-            ...(showCost ? [{ value: "cost" as const, label: "Cost" }] : []),
+            { value: "tokens", label: copy("Token", "Tokens") },
+            { value: "requests", label: copy("Request", "Requests") },
+            ...(showCost ? [{ value: "cost" as const, label: copy("Biaya", "Cost") }] : []),
           ]}
         />
       }
     >
       <div className={BODY}>
         <div className="mb-5">
-          <p className="text-[12px] text-fg-muted">{days}-day total</p>
+          <p className="text-[12px] text-fg-muted">{days}{copy(" hari terakhir", "-day total")}</p>
           <p className="mt-0.5 tk-display text-[22px] tabular-nums text-fg">{headline}</p>
         </div>
         {/* The key draws the chart again for another metric or range. */}
         <AsciiAreaChart
           key={`${metric}-${days}`}
-          label={`${METRIC_LABEL[metric]} per day, last ${days} days`}
+          label={copy(`${(metric === "tokens" ? "Token" : metric === "requests" ? "Request" : "Biaya")} per hari, ${days} hari terakhir`, `${METRIC_LABEL[metric]} per day, last ${days} days`)}
           labels={labels}
           series={series}
           format={METRIC_FORMAT[metric]}
@@ -613,15 +632,16 @@ export function CursorPagination({ page, hasNext, onPrev, onNext, label }: {
   onNext: () => void;
   label: string;
 }) {
+  usePublicLanguage();
   if (page <= 1 && !hasNext) return null;
   const btn =
     "inline-flex h-9 items-center justify-center rounded-lg border border-transparent px-3 font-medium text-fg-muted transition-colors hover:border-line hover:bg-surface hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 disabled:cursor-not-allowed disabled:opacity-40";
   return (
     <nav aria-label={label} className="flex items-center justify-between gap-2 border-t border-line bg-subtle px-4 py-2.5 text-xs lg:px-6">
-      <span className="font-medium tabular-nums text-fg-muted" aria-live="polite" aria-atomic="true">Page {page}</span>
+      <span className="font-medium tabular-nums text-fg-muted" aria-live="polite" aria-atomic="true">{copy("Halaman ", "Page ")}{page}</span>
       <div className="flex items-center gap-1">
-        <button type="button" disabled={page <= 1} onClick={onPrev} className={btn}>Previous</button>
-        <button type="button" disabled={!hasNext} onClick={onNext} className={btn}>Next</button>
+        <button type="button" disabled={page <= 1} onClick={onPrev} className={btn}>{copy("Sebelumnya", "Previous")}</button>
+        <button type="button" disabled={!hasNext} onClick={onNext} className={btn}>{copy("Berikutnya", "Next")}</button>
       </div>
     </nav>
   );
@@ -636,16 +656,17 @@ export function RecentRequestsSection({ recent, showProvider = true, showFamily 
   showFamily?: boolean;
   action?: ReactNode;
 }) {
+  usePublicLanguage();
   const { page, pages, paged, setPage, total } = useClientPagination(recent, 15);
   const showCost = useShowCost();
 
   return (
     <PanelCard
-      title="Request log"
+      title={copy("Riwayat request", "Request log")}
       count={recent.length}
       action={action}
       footer={
-        <TablePagination page={page} pages={pages} total={total} onPage={setPage} label="Request log pages" />
+        <TablePagination page={page} pages={pages} total={total} onPage={setPage} label={copy("Halaman riwayat request", "Request log pages")} />
       }
     >
       <div className="overflow-x-auto">
@@ -655,20 +676,18 @@ export function RecentRequestsSection({ recent, showProvider = true, showFamily 
               <th scope="col" className={`${TH} text-left`}>Model</th>
               <th scope="col" className={`${TH} text-right`}>
                 <span className="inline-flex items-center justify-end gap-1">
-                  <ArrowDownRight className="h-3 w-3 text-[var(--tk-chart-1)]" aria-hidden="true" /> In
-                </span>
+                  <ArrowDownRight className="h-3 w-3 text-[var(--tk-chart-1)]" aria-hidden="true" /> {copy("Input", "In")}</span>
               </th>
               <th scope="col" className={`${TH} text-right`}>
                 <span className="inline-flex items-center justify-end gap-1">
-                  <ArrowUpRight className="h-3 w-3 text-[var(--tk-chart-2)]" aria-hidden="true" /> Out
-                </span>
+                  <ArrowUpRight className="h-3 w-3 text-[var(--tk-chart-2)]" aria-hidden="true" /> {copy("Output", "Out")}</span>
               </th>
-              {showFamily && <th scope="col" className={`${TH} text-left`}>Family</th>}
-              {showProvider && <th scope="col" className={`${TH} text-left`}>Provider</th>}
-              {showCost && <th scope="col" className={`${TH} text-right`}>Cost</th>}
-              {showCost && <th scope="col" className={`${TH} text-right`}>Discount</th>}
-              <th scope="col" className={`${TH} text-right`}>Latency</th>
-              <th scope="col" className={`${TH} text-right`}>Date</th>
+              {showFamily && <th scope="col" className={`${TH} text-left`}>{copy("Keluarga model", "Family")}</th>}
+              {showProvider && <th scope="col" className={`${TH} text-left`}>{copy("Penyedia", "Provider")}</th>}
+              {showCost && <th scope="col" className={`${TH} text-right`}>{copy("Biaya", "Cost")}</th>}
+              {showCost && <th scope="col" className={`${TH} text-right`}>{copy("Diskon", "Discount")}</th>}
+              <th scope="col" className={`${TH} text-right`}>{copy("Latensi", "Latency")}</th>
+              <th scope="col" className={`${TH} text-right`}>{copy("Tanggal", "Date")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
@@ -682,7 +701,7 @@ export function RecentRequestsSection({ recent, showProvider = true, showFamily 
                     </div>
                   </td>
                   {(r.image_count ?? 0) > 0 ? (
-                    <td colSpan={2} className={`${TD} text-right tabular-nums text-fg`}>{r.image_count} gambar</td>
+                    <td colSpan={2} className={`${TD} text-right tabular-nums text-fg`}>{r.image_count} {copy("gambar", "images")}</td>
                   ) : (
                     <>
                       <td className={`${TD} text-right font-mono text-[12.5px] tabular-nums text-fg`}>{formatTokens(r.prompt_tokens)}</td>
@@ -699,15 +718,15 @@ export function RecentRequestsSection({ recent, showProvider = true, showFamily 
                   {showCost && (
                   <td className={`${TD} text-right tabular-nums`}>
                     {r.cost_usd === 0 && r.prompt_tokens + r.completion_tokens > 0 ? (
-                      <span className="font-medium text-ok" title="Cost below $0.000001, nothing billed">
-                        Free<span className="sr-only">: cost below $0.000001, nothing billed</span>
+                      <span className="font-medium text-ok" title={copy("Biaya di bawah $0.000001, tidak ditagih", "Cost below $0.000001, nothing billed")}>
+                        {copy("Gratis", "Free")}<span className="sr-only">{copy(": biaya di bawah $0.000001, tidak ditagih", ": cost below $0.000001, nothing billed")}</span>
                       </span>
                     ) : r.discount_pct == null ? (
-                      <span className="text-fg-muted">n/a</span>
+                      <span className="text-fg-muted">{copy("tidak tersedia", "n/a")}</span>
                     ) : r.discount_pct > 0 ? (
-                      <span className="font-medium text-ok">{r.discount_pct}% off</span>
+                      <span className="font-medium text-ok">{r.discount_pct}{copy("% diskon", "% off")}</span>
                     ) : (
-                      <span className="text-fg-muted">None</span>
+                      <span className="text-fg-muted">{copy("Tidak ada", "None")}</span>
                     )}
                   </td>
                   )}
@@ -717,7 +736,7 @@ export function RecentRequestsSection({ recent, showProvider = true, showFamily 
                   <td className={`${TD} whitespace-nowrap text-right`}>
                     <div className="flex flex-col items-end leading-tight">
                       <span className="tabular-nums text-fg">{formatDateTime(r.created_at)}</span>
-                      <span className="text-[11.5px] tabular-nums text-fg-faint">{relTime(r.created_at)} ago</span>
+                      <span className="text-[11.5px] tabular-nums text-fg-faint">{relTime(r.created_at)} {copy("lalu", "ago")}</span>
                     </div>
                   </td>
                 </tr>
@@ -732,6 +751,7 @@ export function RecentRequestsSection({ recent, showProvider = true, showFamily 
 
 // ─── Token composition donut + activity highlights ────────────────────────
 export function InsightsSection({ d }: { d: KeyUsageData }) {
+  usePublicLanguage();
   const daily = d.daily ?? [];
   const t = aggregate(daily);
   const totalTokens = t.prompt + t.completion;
@@ -751,25 +771,25 @@ export function InsightsSection({ d }: { d: KeyUsageData }) {
 
   return (
     <div className="tk-split lg:grid-cols-2">
-      <PanelCard title="Token composition">
+      <PanelCard title={copy("Komposisi token", "Token composition")}>
         <div className={BODY}>
           {totalTokens > 0 ? (
-            <AsciiPieChart label="Token composition" unit="tokens" data={composition} format={formatTokens} />
+            <AsciiPieChart label={copy("Komposisi token", "Token composition")} unit={copy("token", "tokens")} data={composition} format={formatTokens} />
           ) : (
-            <p className="text-[14px] text-fg-muted">No token usage recorded yet.</p>
+            <p className="text-[14px] text-fg-muted">{copy("Belum ada pemakaian token.", "No token usage recorded yet.")}</p>
           )}
         </div>
       </PanelCard>
 
-      <PanelCard title="Highlights">
+      <PanelCard title={copy("Ringkasan", "Highlights")}>
         <dl className="grid grid-cols-2 gap-px border-t border-line bg-line">
-          <Highlight label="Busiest day" value={busiest && busiest.requests > 0 ? busiest.date.slice(5) : "-"} sub={busiest && busiest.requests > 0 ? `${formatNumber(busiest.requests)} requests` : "no activity"} />
-          <Highlight label="Models used" value={String(d.models?.length ?? 0)} sub="in period" />
-          <Highlight label="Avg / request" value={formatTokens(avgPerReq)} sub="tokens" />
+          <Highlight label={copy("Hari tersibuk", "Busiest day")} value={busiest && busiest.requests > 0 ? busiest.date.slice(5) : "-"} sub={busiest && busiest.requests > 0 ? copy(`${formatNumber(busiest.requests)} request`, `${formatNumber(busiest.requests)} requests`) : copy("belum ada aktivitas", "no activity")} />
+          <Highlight label={copy("Model digunakan", "Models used")} value={String(d.models?.length ?? 0)} sub="in period" />
+          <Highlight label={copy("Rata-rata / request", "Avg / request")} value={formatTokens(avgPerReq)} sub={copy("token", "tokens")} />
           <Highlight
-            label="This month"
+            label={copy("Bulan ini", "This month")}
             value={showCost ? formatCostUSD(d.current_period.cost_usd ?? 0) : formatTokens(monthTokens)}
-            sub={showCost ? `${formatNumber(d.current_period.total_requests)} requests` : `tokens · ${formatNumber(d.current_period.total_requests)} requests`}
+            sub={showCost ? copy(`${formatNumber(d.current_period.total_requests)} request`, `${formatNumber(d.current_period.total_requests)} requests`) : copy(`token · ${formatNumber(d.current_period.total_requests)} request`, `tokens · ${formatNumber(d.current_period.total_requests)} requests`)}
           />
         </dl>
       </PanelCard>
@@ -783,6 +803,7 @@ export function ModelSection({ models, showProvider = true }: {
   /** False for token packages, whose reports never name the provider. */
   showProvider?: boolean;
 }) {
+  usePublicLanguage();
   const showCost = useShowCost();
   const sorted = useMemo(() => [...models].sort((a, b) => b.total_requests - a.total_requests), [models]);
   const totals = useMemo(() => sorted.reduce(
@@ -796,17 +817,17 @@ export function ModelSection({ models, showProvider = true }: {
   ), [sorted]);
 
   return (
-    <PanelCard title="Model breakdown" count={sorted.length}>
+    <PanelCard title={copy("Rincian per model", "Model breakdown")} count={sorted.length}>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[720px] text-[13px]">
           <thead className={THEAD}>
             <tr>
               <th scope="col" className={`${TH} text-left`}>Model</th>
-              <th scope="col" className={`${TH} w-[26%] text-left`}>Requests</th>
+              <th scope="col" className={`${TH} w-[26%] text-left`}>{copy("Request", "Requests")}</th>
               <th scope="col" className={`${TH} text-right`}>Input</th>
               <th scope="col" className={`${TH} text-right`}>Output</th>
-              <th scope="col" className={`${TH} text-right`}>Avg / req</th>
-              {showCost && <th scope="col" className={`${TH} text-right`}>Cost</th>}
+              <th scope="col" className={`${TH} text-right`}>{copy("Rata-rata / request", "Avg / req")}</th>
+              {showCost && <th scope="col" className={`${TH} text-right`}>{copy("Biaya", "Cost")}</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
@@ -819,7 +840,7 @@ export function ModelSection({ models, showProvider = true }: {
                     <div className="flex items-center gap-2.5">
                       {showProvider && <ProviderIcon provider={m.provider} className="h-7 w-7" />}
                       <span className="truncate font-mono text-[12.5px] text-fg">{m.model}</span>
-                      {i === 0 && totals.requests > 0 && <Badge tone="accent" title="Most used model">Top</Badge>}
+                      {i === 0 && totals.requests > 0 && <Badge tone="accent" title={copy("Model paling banyak digunakan", "Most used model")}>{copy("Teratas", "Top")}</Badge>}
                     </div>
                   </td>
                   <td className={TD}>
@@ -840,7 +861,7 @@ export function ModelSection({ models, showProvider = true }: {
           {sorted.length > 1 && (
             <tfoot className="border-t border-line">
               <tr>
-                <td className={`${TD} font-medium text-fg`}>Total · {sorted.length} models</td>
+                <td className={`${TD} font-medium text-fg`}>{copy("Total · ", "Total · ")}{sorted.length} {copy("model", "models")}</td>
                 <td className={`${TD} font-medium tabular-nums text-fg`}>{formatNumber(totals.requests)}</td>
                 <td className={`${TD} text-right font-mono text-[12.5px] tabular-nums text-fg-muted`}>{formatTokens(totals.prompt)}</td>
                 <td className={`${TD} text-right font-mono text-[12.5px] tabular-nums text-fg-muted`}>{formatTokens(totals.completion)}</td>
@@ -857,9 +878,10 @@ export function ModelSection({ models, showProvider = true }: {
 
 // ─── Small presentational helpers ─────────────────────────────────────────
 
-export function CopyButton({ value, label = "Copy" }: { value: string; label?: string }) {
+export function CopyButton({ value, label = copy("Salin", "Copy") }: { value: string; label?: string }) {
+  usePublicLanguage();
   const [copied, setCopied] = useState(false);
-  const copy = async () => {
+  const copyValue = async () => {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(true);
@@ -871,10 +893,10 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
   return (
     <button
       type="button"
-      onClick={copy}
+      onClick={copyValue}
       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-hover hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
-      title={copied ? "Copied" : label}
-      aria-label={copied ? "Copied" : label}
+      title={copied ? copy("Tersalin", "Copied") : label}
+      aria-label={copied ? copy("Tersalin", "Copied") : label}
     >
       {copied ? <Check className="h-4 w-4 text-ok" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}
     </button>
@@ -884,6 +906,7 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
 export function BudgetProgress({ label, used, limit, pct, alert, remaining, format }: {
   label: string; used: number; limit: number; pct: number; alert: boolean; remaining: number; format: (v: number) => string;
 }) {
+  usePublicLanguage();
   if (limit <= 0) return null;
   const safePct = Math.min(Math.max(pct, 0), 100);
   const isWarning = safePct > 80 && !alert;
@@ -894,12 +917,12 @@ export function BudgetProgress({ label, used, limit, pct, alert, remaining, form
         <span className="text-fg-muted">{label}</span>
         <span className="tabular-nums">
           <span className="font-semibold text-fg">{format(used)}</span>
-          <span className="text-fg-muted"> of {format(limit)}</span>
+          <span className="text-fg-muted"> {copy("dari ", "of ")}{format(limit)}</span>
         </span>
       </div>
       <div
         role="progressbar"
-        aria-label={`${label} used`}
+        aria-label={copy(`${label} terpakai`, `${label} used`)}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(safePct)}
@@ -907,14 +930,15 @@ export function BudgetProgress({ label, used, limit, pct, alert, remaining, form
         <AsciiBar pct={safePct} color={barColor} />
       </div>
       <div className="mt-1.5 flex items-center justify-between text-[12px] tabular-nums text-fg-muted">
-        <span>{safePct.toFixed(1)}% used</span>
-        <span>{format(remaining)} left</span>
+        <span>{safePct.toFixed(1)}{copy("% terpakai", "% used")}</span>
+        <span>{format(remaining)} {copy("tersisa", "left")}</span>
       </div>
     </div>
   );
 }
 
 export function Highlight({ label, value, sub }: { label: string; value: string; sub: string }) {
+  usePublicLanguage();
   return (
     <div className="bg-surface px-4 py-3.5 lg:px-6">
       <dt className="text-[12px] font-medium text-fg-muted">{label}</dt>
@@ -925,6 +949,7 @@ export function Highlight({ label, value, sub }: { label: string; value: string;
 }
 
 export function ProviderIcon({ provider, className }: { provider: string; className?: string }) {
+  usePublicLanguage();
   const [errored, setErrored] = useState(false);
   const sizeClass = className || "h-9 w-9";
   if (errored) {
@@ -959,20 +984,20 @@ export function formatTokens(n: number): string {
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toLocaleString();
+  return n.toLocaleString(copy("id-ID", "en-US"));
 }
 
 export function formatNumber(n: number): string {
-  return Math.round(n).toLocaleString();
+  return Math.round(n).toLocaleString(copy("id-ID", "en-US"));
 }
 
 export function relativeTime(ts: number): string {
   const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (s < 10) return "just now";
-  if (s < 60) return `${s}s ago`;
+  if (s < 10) return copy("baru saja", "just now");
+  if (s < 60) return copy(`${s} detik`, `${s}s ago`);
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
-  return `${Math.floor(m / 60)}h ago`;
+  if (m < 60) return copy(`${m} menit`, `${m}m ago`);
+  return copy(`${Math.floor(m / 60)} jam`, `${Math.floor(m / 60)}h ago`);
 }
 
 export function relTime(iso: string): string {
@@ -980,12 +1005,12 @@ export function relTime(iso: string): string {
   if (Number.isNaN(t)) return "-";
   const diff = Date.now() - t;
   const s = Math.floor(diff / 1000);
-  if (s < 60) return `${s}s`;
+  if (s < 60) return copy(` ${s} detik`.trim(), `${s}s`);
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m`;
+  if (m < 60) return copy(`${m} menit`, `${m}m`);
   const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h`;
-  return `${Math.floor(h / 24)}d`;
+  if (h < 24) return copy(`${h} jam`, `${h}h`);
+  return copy(`${Math.floor(h / 24)} hari`, `${Math.floor(h / 24)}d`);
 }
 
 export function formatDateTime(iso: string): string {

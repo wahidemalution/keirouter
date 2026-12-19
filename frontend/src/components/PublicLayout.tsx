@@ -44,7 +44,7 @@ const footerLinks = (t: ReturnType<typeof usePublicCopy>["t"]): { label: string;
     label: t("Bantuan", "Support"),
     links: [
       { label: t("Komunitas Telegram", "Telegram community"), href: TELEGRAM_URL },
-      { label: t("Ketentuan Layanan", "Terms (Indonesian)"), href: "/ketentuan" },
+      { label: t("Ketentuan Layanan", "Terms of Service"), href: "/ketentuan" },
     ],
   },
 ];
@@ -52,7 +52,7 @@ const footerLinks = (t: ReturnType<typeof usePublicCopy>["t"]): { label: string;
 export function PublicLayout({ children }: { children: ReactNode }) {
   useTkScope();
   const { language: selectedLanguage } = usePublicCopy();
-  const isBilingual = /^\/(?:model|token-pack|bansos)?\/?$/.test(window.location.pathname);
+  const isBilingual = /^\/(?:model|token-pack|bansos|ketentuan|9router)?\/?$/.test(window.location.pathname);
   const language = isBilingual ? selectedLanguage : "id";
   const { t } = publicCopy(language);
   useEffect(() => {

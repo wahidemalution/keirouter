@@ -243,3 +243,11 @@ test("quoteIsComplete: a gateway price_changed quote built without a rate is not
   // A real quote may hold an empty balance; the rate is what tells.
   assert.equal(quoteIsComplete({ ...q, pay_micros: 3_687_500, rate_micros: 16_000_000_000 }), true);
 });
+
+test("token action errors can be displayed in Indonesian without changing their action codes", () => {
+  const english = tokenErrorInfo("insufficient_balance");
+  const indonesian = tokenErrorInfo("insufficient_balance", "", undefined, "id");
+  assert.equal(indonesian.action, english.action);
+  assert.match(indonesian.message, /Saldo tidak mencukupi/);
+  assert.equal(tokenErrorInfo("unknown_code", "Upstream error", undefined, "id").message, "Upstream error");
+});

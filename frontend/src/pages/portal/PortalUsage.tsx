@@ -1,3 +1,4 @@
+import { copy, usePublicLanguage } from "../../lib/portalCopy";
 import { useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -26,6 +27,7 @@ function UsageReport({
   /** A row under the title, such as the token key picker. */
   toolbar?: ReactNode;
 }) {
+  usePublicLanguage();
   const [days, setDays] = useState(30);
   const [family, setFamily] = useState("");
   const usage = useQuery({
@@ -36,7 +38,7 @@ function UsageReport({
 
   if (usage.isLoading) return <Spinner />;
   if (usage.isError) {
-    const msg = usage.error instanceof Error ? usage.error.message : "Failed to load usage";
+    const msg = usage.error instanceof Error ? usage.error.message : copy("Gagal memuat pemakaian", "Failed to load usage");
     return <LoadError message={msg} />;
   }
 
@@ -50,10 +52,10 @@ function UsageReport({
   const familyFilter =
     families && families.length > 1 ? (
       <SegmentedControl<string>
-        label="Family"
+        label={copy("Keluarga model", "Family")}
         value={family}
         onChange={setFamily}
-        options={[{ value: "", label: "All families" }, ...families.map((f) => ({ value: f.id, label: f.name }))]}
+        options={[{ value: "", label: copy("Semua keluarga", "All families") }, ...families.map((f) => ({ value: f.id, label: f.name }))]}
       />
     ) : undefined;
 
@@ -77,10 +79,9 @@ function UsageReport({
           <RecentRequestsSection recent={recent} showProvider={showProvider} showFamily={!!families} action={familyFilter} />
         ) : (
           family && (
-            <PanelCard title="Request log" count={0} action={familyFilter}>
+            <PanelCard title={copy("Riwayat request", "Request log")} count={0} action={familyFilter}>
               <p className="border-t border-line px-4 py-5 text-[13px] text-fg-muted lg:px-6">
-                No requests drew on {familyNames.get(family) ?? "this family"} in this range. Pick another family or a longer range.
-              </p>
+                {copy("Tidak ada request pada ", "No requests drew on ")}{familyNames.get(family) ?? copy("keluarga ini", "this family")} {copy("dalam rentang ini. Pilih keluarga lain atau rentang waktu lebih panjang.", "in this range. Pick another family or a longer range.")}</p>
             </PanelCard>
           )
         )}
@@ -96,6 +97,7 @@ function NoKeyState({ title, emptyTitle, hint, to, linkLabel }: {
   to: string;
   linkLabel: string;
 }) {
+  usePublicLanguage();
   return (
     <div className="tk-page">
       <PageHeader title={title} />
@@ -105,6 +107,7 @@ function NoKeyState({ title, emptyTitle, hint, to, linkLabel }: {
 }
 
 export function PortalUsagePage() {
+  usePublicLanguage();
   const { data: status, isLoading } = useQuery({
     queryKey: ["portal-status"],
     queryFn: fetchPortalStatus,
@@ -112,24 +115,24 @@ export function PortalUsagePage() {
   });
 
   if (isLoading) return <Spinner />;
-  if (!status) return <LoadError message="Failed to load portal status" />;
+  if (!status) return <LoadError message={copy("Gagal memuat status portal", "Failed to load portal status")} />;
 
   if (status.has_key === false) {
     return (
       <NoKeyState
-        title="Usage"
-        emptyTitle="No API key yet"
-        hint="Create an API key to start tracking usage."
+        title={copy("Pemakaian", "Usage")}
+        emptyTitle={copy("Belum punya API key", "No API key yet")}
+        hint={copy("Buat API key untuk mulai memantau pemakaian.", "Create an API key to start tracking usage.")}
         to={portal("/key")}
-        linkLabel="Create an API key"
+        linkLabel={copy("Buat API key", "Create an API key")}
       />
     );
   }
 
   return (
     <UsageReport
-      title="Usage"
-      subtitle="Daily trend, token mix and every recent request."
+      title={copy("Pemakaian", "Usage")}
+      subtitle={copy("Pantau tren harian, rincian token, dan request terbaru.", "Daily trend, token mix and every recent request.")}
       queryKey="portal-usage"
       fetchUsage={fetchPortalUsage}
     />
@@ -140,6 +143,7 @@ export function PortalUsagePage() {
 const USAGE_KEY_LIMIT = 100;
 
 export function PortalTokenUsagePage() {
+  usePublicLanguage();
   const keys = useQuery({
     queryKey: [...TOKEN_KEYS_QK, "usage"],
     queryFn: () => listPortalTokenKeys({ limit: USAGE_KEY_LIMIT }),
@@ -154,11 +158,11 @@ export function PortalTokenUsagePage() {
   if (list.length === 0) {
     return (
       <NoKeyState
-        title="Token usage"
-        emptyTitle="No token key yet"
-        hint="Usage shows up here once you buy a package and send requests with its key."
+        title={copy("Pemakaian token", "Token usage")}
+        emptyTitle={copy("Belum punya key token", "No token key yet")}
+        hint={copy("Pemakaian akan tampil setelah kamu membeli paket dan mengirim request dengan key-nya.", "Usage shows up here once you buy a package and send requests with its key.")}
         to={portal("/token/buy")}
-        linkLabel="Buy a package"
+        linkLabel={copy("Beli paket", "Buy a package")}
       />
     );
   }
@@ -168,8 +172,8 @@ export function PortalTokenUsagePage() {
     <UsageReport
       // A new key is a new report: its family filter starts at All families.
       key={key.id}
-      title="Token usage"
-      subtitle="Requests made with one token key. The request log names the family each request drew on."
+      title={copy("Pemakaian token", "Token usage")}
+      subtitle={copy("Request yang dibuat dengan satu key token beserta keluarga model yang digunakan.", "Requests made with one token key. The request log names the family each request drew on.")}
       queryKey={`portal-token-usage-${key.id}`}
       fetchUsage={(days, familyId) => fetchPortalTokenUsage(days, familyId, key.id)}
       showCost={false}
@@ -177,7 +181,7 @@ export function PortalTokenUsagePage() {
       families={(key.families ?? []).map((f) => ({ id: f.id, name: f.name }))}
       toolbar={
         list.length > 1 ? (
-          <PromptSelect label="key" value={key.id} onChange={setPicked}>
+          <PromptSelect label={copy("key", "key")} value={key.id} onChange={setPicked}>
             {list.map((k) => (
               <option key={k.id} value={k.id}>
                 {k.name.trim() ? `${keyLabel(k)} (${k.display})` : k.display}
