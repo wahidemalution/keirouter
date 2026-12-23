@@ -166,6 +166,9 @@ type Server struct {
 	// couponChecks limits coupon lookups per API key against code guessing.
 	couponChecks     *ipLimiter
 	couponChecksOnce sync.Once
+	// tokenCouponTries limits token coupon lookups per portal user.
+	tokenCouponTries     *ipLimiter
+	tokenCouponTriesOnce sync.Once
 	inflight         *inflight.Tracker // shared with the pipeline; nil-safe
 	fin              *finance.Loader   // admin finance dashboard data
 	turnstile        turnstileVerifier

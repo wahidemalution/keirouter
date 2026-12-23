@@ -23,6 +23,7 @@ import (
 
 func (s *Server) mountTokenPackages(r chi.Router) {
 	s.mountTokenFamilies(r)
+	s.mountTokenCoupons(r)
 	r.Get("/token-packages/settings", s.adminGetTokenSettings)
 	r.Put("/token-packages/settings", s.adminPutTokenSettings)
 	r.Get("/token-packages/overview", s.adminTokenOverview)

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mydisha/keirouter/backend/internal/budget"
+	"github.com/mydisha/keirouter/backend/internal/hosting"
 	"github.com/mydisha/keirouter/backend/internal/store"
 	"github.com/mydisha/keirouter/backend/internal/tokenpkg"
 )
@@ -72,17 +73,21 @@ type tokenQuote struct {
 	BalanceMicros      int64
 	BalanceAfterMicros int64
 	GatewayAllowed     bool
+	// CouponCode and CouponIDR are set when a coupon took CouponIDR off the
+	// price that was left after the user's own discount.
+	CouponCode string
+	CouponIDR  int64
 }
 
-// quoteTokenPackage prices pkg for user with the user's discount and the
-// current rate. The IDR price and its conversion both round up. The balance
+// quoteTokenPackage prices pkg for user with the user's discount, then the
+// coupon (nil for none), at the current rate. The IDR price and its conversion both round up. The balance
 // counts in-flight requests and is advisory: the purchase recomputes it under
 // the budget lock.
-func (s *Server) quoteTokenPackage(ctx context.Context, user store.PortalUser, pkg store.TokenPackage) (tokenQuote, error) {
+func (s *Server) quoteTokenPackage(ctx context.Context, user store.PortalUser, pkg store.TokenPackage, coupon *store.HostingCoupon) (tokenQuote, error) {
 	if pkg.PriceIDR <= 0 {
 		return tokenQuote{}, newAPIErr(http.StatusNotFound, "package_not_found", "package not found")
 	}
-	payIDR, err := discountedIDR(pkg.PriceIDR, user.TokenDiscountPct)
+	payIDR, couponIDR, err := s.tokenPriceIDR(pkg, user, coupon)
 	if err != nil {
 		return tokenQuote{}, err
 	}
@@ -108,7 +113,12 @@ func (s *Server) quoteTokenPackage(ctx context.Context, user store.PortalUser, p
 			return tokenQuote{}, err
 		}
 	}
+	code := ""
+	if coupon != nil {
+		code = coupon.Code
+	}
 	return tokenQuote{
+		CouponCode: code, CouponIDR: couponIDR,
 		PackageID: pkg.ID, NormalIDR: pkg.PriceIDR, PayIDR: payIDR, DiscountPct: user.TokenDiscountPct,
 		PayMicros: payMicros, RateMicros: rateMicros,
 		BalanceMicros: balance, BalanceAfterMicros: balance - payMicros,
@@ -123,6 +133,8 @@ type balanceOrderInput struct {
 	// ExpectedPayMicros, when set, is the USD the buyer was shown. Another
 	// price at purchase time refuses with price_changed. A replay ignores it.
 	ExpectedPayMicros *int64
+	// CouponCode is normalized; empty for none.
+	CouponCode string
 }
 
 // balanceOrderResult is the completed order and the token key it went to.
@@ -276,7 +288,18 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 		return balanceOrderResult{}, s.internalAPIErr(err)
 	}
 
-	quote, err := s.quoteTokenPackage(ctx, fresh, pkg)
+	var coupon *store.HostingCoupon
+	if in.CouponCode != "" {
+		c, held, aerr := s.tokenCouponFor(ctx, fresh, pkg, in.CouponCode, now)
+		if aerr != nil {
+			return balanceOrderResult{}, aerr
+		}
+		if held {
+			return balanceOrderResult{}, errTokenCoupon(hosting.CouponPending)
+		}
+		coupon = &c
+	}
+	quote, err := s.quoteTokenPackage(ctx, fresh, pkg, coupon)
 	var qerr *apiErr
 	if errors.As(err, &qerr) {
 		return balanceOrderResult{}, qerr
@@ -304,6 +327,9 @@ func (s *Server) buyTokenPackageFromBalance(ctx context.Context, user store.Port
 		Source: in.Source, PayMethod: store.PayMethodBalance, DiscountPct: quote.DiscountPct,
 		BalanceMicros: quote.PayMicros, TokenKeyID: in.TargetKeyID, TokenKeyName: targetName,
 		TokenNewKey: in.TargetKeyID == "",
+	}
+	if coupon != nil {
+		order.CouponID, order.CouponCode = coupon.ID, coupon.Code
 	}
 
 	if s.budgetEngine == nil {
@@ -430,6 +456,11 @@ func (s *Server) applyBalanceOrder(ctx context.Context, user store.PortalUser, p
 	if err != nil {
 		return "", "", err
 	}
+	if order.CouponID != "" {
+		if err := s.takeTokenCouponOnTx(ctx, tx, order, now); err != nil {
+			return "", "", err
+		}
+	}
 	if s.balanceOrderBeforeCommit != nil {
 		if err := s.balanceOrderBeforeCommit(); err != nil {
 			return "", "", err
@@ -465,7 +496,8 @@ func (s *Server) balanceOrderReplay(ctx context.Context, sub, idem string, in ba
 // plaintext is never sent again.
 func (s *Server) balanceOrderReplayOf(existing store.PaymentOrder, sub string, in balanceOrderInput) (balanceOrderResult, *apiErr) {
 	same := existing.GoogleSub == sub && existing.Product == store.ProductToken &&
-		existing.PayMethod == store.PayMethodBalance && existing.TokenPackageID == in.PackageID
+		existing.PayMethod == store.PayMethodBalance && existing.TokenPackageID == in.PackageID &&
+		existing.CouponCode == in.CouponCode
 	if same && in.TargetKeyID != "" {
 		same = !existing.TokenNewKey && existing.TokenKeyID == in.TargetKeyID
 	} else if same {

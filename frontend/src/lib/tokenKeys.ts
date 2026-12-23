@@ -233,6 +233,24 @@ export function tokenErrorInfo(code: string | undefined, serverMessage = "", min
       return { message: t("That family is not on sale any more. Pick a package from another family.", "Keluarga tersebut sudah tidak dijual. Pilih paket dari keluarga lain."), action: "buy" };
     case "no_active_package":
       return { message: t("Extra days need an active balance in their family on this key. Buy a tokens package of that family first.", "Perpanjangan membutuhkan saldo keluarga yang masih aktif pada key ini. Beli paket token keluarga tersebut terlebih dahulu."), action: "buy" };
+    case "coupon_not_found":
+      return { message: t("That coupon code does not exist. Check the spelling.", "Kode kupon tidak ditemukan. Periksa kembali penulisannya."), action: "none" };
+    case "coupon_inactive":
+      return { message: t("This coupon is no longer active.", "Kupon ini sudah tidak aktif."), action: "none" };
+    case "coupon_not_started":
+      return { message: t("This coupon cannot be used yet.", "Kupon ini belum mulai berlaku."), action: "none" };
+    case "coupon_expired":
+      return { message: t("This coupon has expired.", "Masa berlaku kupon ini sudah berakhir."), action: "none" };
+    case "coupon_exhausted":
+      return { message: t("This coupon has no uses left.", "Kuota kupon ini sudah habis."), action: "none" };
+    case "coupon_already_used":
+      return { message: t("You already used this coupon.", "Kamu sudah pernah memakai kupon ini."), action: "none" };
+    case "coupon_no_discount":
+      return { message: t("This coupon takes nothing off: the price is already at the payment minimum.", "Kupon ini tidak memberi potongan karena harga sudah di batas minimum pembayaran."), action: "none" };
+    case "coupon_wrong_package":
+      return { message: t("This coupon does not apply to the chosen package.", "Kupon ini tidak berlaku untuk paket yang dipilih."), action: "none" };
+    case "coupon_pending":
+      return { message: t("This coupon is held by a payment link you have not paid yet. Choose the same package, key and payment gateway to open that link again. If that payment failed or was cancelled, wait until the link expires (about 1 hour).", "Kupon ini sedang dipakai di tautan pembayaran yang belum kamu bayar. Pilih paket, key, dan gerbang pembayaran yang sama untuk membuka tautan itu lagi. Jika pembayarannya gagal atau dibatalkan, tunggu sampai tautannya kedaluwarsa (sekitar 1 jam)."), action: "none" };
     default:
       return { message: serverMessage || t("Something went wrong. Try again.", "Terjadi kendala. Coba lagi."), action: "none" };
   }
@@ -260,11 +278,12 @@ export interface PurchaseChoice {
   /** Top up this key; empty or absent makes a new key. */
   keyId?: string;
   newName?: string;
+  coupon?: string;
 }
 
 export function purchaseSig(c: PurchaseChoice): string {
   const keyId = c.keyId ?? "";
-  return JSON.stringify([c.packageId, c.payMethod, keyId, keyId ? "" : (c.newName ?? "").trim()]);
+  return JSON.stringify([c.packageId, c.payMethod, keyId, keyId ? "" : (c.newName ?? "").trim(), c.coupon ?? ""]);
 }
 
 /**
@@ -303,6 +322,14 @@ export function afterPurchase(prev: PurchaseAttempt | null, result: PurchaseResu
   if (result.kind === "success") return null;
   if (result.kind === "refused" && result.code === "idempotency_conflict") return null;
   return prev;
+}
+
+/**
+ * Refusals that prove an earlier try of the same purchase did not go through:
+ * the server looks for that purchase before it can answer with one of these.
+ */
+export function provesNotBought(code: string | undefined): boolean {
+  return !!code && (code.startsWith("coupon_") || ["price_changed", "insufficient_balance", "balance_changed", "idempotency_conflict"].includes(code));
 }
 
 /** The message for a purchase whose outcome is unknown. */

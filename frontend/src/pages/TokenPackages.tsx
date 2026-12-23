@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState, type FormEvent } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, BarChart3, Check, ChevronRight, Coins, KeyRound, Layers, LayoutDashboard, Loader2, Package, Pencil, Plus, Power, Receipt, Search, Settings2, ShoppingCart, SlidersHorizontal, Trash2, Users, Wallet } from "lucide-react";
+import { AlertTriangle, BarChart3, Check, ChevronRight, Coins, KeyRound, Layers, LayoutDashboard, Loader2, Package, Pencil, Plus, Power, Receipt, Search, Settings2, ShoppingCart, SlidersHorizontal, Ticket, Trash2, Users, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   api,
@@ -52,10 +52,11 @@ import {
   Toggle,
   useClientPagination,
 } from "../components/ui";
+import { CouponsTab } from "./hosting/HostingCoupons";
 import { ORDER_STATUS_LABEL, ORDER_STATUS_TONE, PortalOrders } from "./payments/PortalOrders";
 import { Panel, REFETCH_MS, TH, THEAD, count, dateID, errorText, idr } from "./payments/shared";
 
-const TABS = ["overview", "families", "packages", "users", "orders"] as const;
+const TABS = ["overview", "families", "packages", "coupons", "users", "orders"] as const;
 type Tab = (typeof TABS)[number];
 const TABS_ID = "token-package-tabs";
 
@@ -75,6 +76,7 @@ const DESCRIPTION: Record<Tab, string> = {
   overview: "Unspent tokens, subscriber count and daily token usage across all token package keys.",
   families: "Model families sold as token packages: the chains each family serves and the chain steps its requests may use. Balances never move between families.",
   packages: "Token packages sold in the portal, one family each: price, token amount, validity and rate limits.",
+  coupons: "Discount codes customers enter when they buy a token package: amount, validity, usage limit and the packages they apply to.",
   users: "Users who hold token keys: their keys, management keys and orders, a per-user discount and key limit, a balance correction per key, and switches to disable keys.",
   orders: "Token package payments from the portal. Approve one manually if the gateway missed it.",
 };
@@ -132,6 +134,7 @@ export function TokenPackagesPage() {
           { value: "overview", label: "Overview", icon: LayoutDashboard },
           { value: "families", label: "Families", icon: Layers },
           { value: "packages", label: "Packages", icon: Package },
+          { value: "coupons", label: "Coupons", icon: Ticket },
           { value: "users", label: "Users", icon: Users },
           { value: "orders", label: "Orders", icon: ShoppingCart },
         ]}
@@ -146,6 +149,8 @@ export function TokenPackagesPage() {
             <SettingsPanel />
             <PackagesPanel />
           </>
+        ) : tab === "coupons" ? (
+          <CouponsTab product="token" />
         ) : tab === "users" ? (
           <UsersPanel />
         ) : (
@@ -1623,7 +1628,10 @@ function UserOrders({ orders }: { orders: TokenOrderView[] }) {
                 <td className="px-3 py-2 text-fg">{sourceLabel(o.source)}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-fg">{payMethodLabel(o.pay_method)}</td>
                 <td className="px-3 py-2 text-right tabular-nums text-fg-muted">{idr(o.normal_idr)}</td>
-                <td className="px-3 py-2 text-right tabular-nums">{o.discount_pct > 0 ? `${o.discount_pct}%` : <span className="text-fg-muted">None</span>}</td>
+                <td className="px-3 py-2 text-right tabular-nums">
+                  {o.discount_pct > 0 ? `${o.discount_pct}%` : !o.coupon_code && <span className="text-fg-muted">None</span>}
+                  {o.coupon_code && <p className="text-[12px] text-fg-muted"><span className="font-mono">{o.coupon_code}</span> -{idr(o.coupon_idr ?? 0)}</p>}
+                </td>
                 <td className="px-3 py-2 text-right font-medium tabular-nums text-fg">{idr(o.amount_idr)}</td>
                 <td className="px-3 py-2">
                   <Badge tone={ORDER_STATUS_TONE[o.status] ?? "neutral"}>{ORDER_STATUS_LABEL[o.status] ?? o.status}</Badge>

@@ -67,18 +67,65 @@ function fromLocalInput(v: string): string {
   return new Date(asUTC - (seen - asUTC)).toISOString();
 }
 
-export function CouponsTab() {
+type CouponProduct = "hosting" | "token";
+
+/** What differs between the two products that take coupons. */
+const PRODUCT = {
+  hosting: {
+    queryKey: QK_HOSTING.coupons as readonly string[],
+    list: api.listHostingCoupons,
+    create: api.createHostingCoupon,
+    update: api.updateHostingCoupon,
+    remove: api.deleteHostingCoupon,
+    title: "Hosting coupons",
+    subtitle: "Price discounts or extra days of service. A use counts against the quota once payment is complete.",
+    empty: "Create a discount or extra-days coupon for customers to use at checkout.",
+    modal: "9router hosting coupon",
+  },
+  token: {
+    queryKey: ["token-coupons"] as readonly string[],
+    list: api.listTokenCoupons,
+    create: api.createTokenCoupon,
+    update: api.updateTokenCoupon,
+    remove: api.deleteTokenCoupon,
+    title: "Token package coupons",
+    subtitle: "Price discounts at token package checkout, on top of a user's own discount. An unpaid payment link holds one use for about an hour.",
+    empty: "Create a percentage or fixed rupiah discount for customers to use when they buy a package.",
+    modal: "Token package coupon",
+  },
+} as const;
+
+/** Token packages by id, for the coupon table and form. */
+function useTokenPackageNames(enabled: boolean) {
+  const packages = useQuery({ queryKey: ["token-packages"], queryFn: api.listTokenPackages, enabled });
+  const families = useQuery({ queryKey: ["token-families"], queryFn: api.listTokenFamilies, enabled });
+  const familyName = new Map((families.data ?? []).map((f) => [f.id, f.name]));
+  const options = (packages.data ?? []).map((p) => {
+    const family = familyName.get(p.family_id);
+    return { id: p.id, name: family ? `${family}, ${p.name}` : p.name, price: p.price_idr, enabled: p.enabled };
+  });
+  return { options, isLoading: packages.isLoading, error: packages.error };
+}
+
+export function CouponsTab({ product = "hosting" }: { product?: CouponProduct }) {
+  const cfg = PRODUCT[product];
+  const { options: packages } = useTokenPackageNames(product === "token");
+  const packagesLabel = (ids: string[]) => {
+    if (ids.length === 0) return "Every package";
+    const names = ids.map((id) => packages.find((p) => p.id === id)?.name ?? "deleted package");
+    return names.length > 2 ? `${names.slice(0, 2).join("; ")} and ${names.length - 2} more` : names.join("; ");
+  };
   const qc = useQueryClient();
   const toast = useToast();
   const confirm = useConfirm();
   const [editing, setEditing] = useState<HostingCoupon | "new" | null>(null);
-  const coupons = useQuery({ queryKey: QK_HOSTING.coupons, queryFn: api.listHostingCoupons, refetchInterval: REFETCH_MS });
+  const coupons = useQuery({ queryKey: cfg.queryKey, queryFn: cfg.list, refetchInterval: REFETCH_MS });
 
   const remove = useMutation({
-    mutationFn: (id: string) => api.deleteHostingCoupon(id),
+    mutationFn: (id: string) => cfg.remove(id),
     onSuccess: () => {
       toast.success("Coupon deleted");
-      qc.invalidateQueries({ queryKey: QK_HOSTING.coupons });
+      qc.invalidateQueries({ queryKey: cfg.queryKey });
     },
     onError: (e) => toast.error("Couldn't delete coupon", errorText(e)),
   });
@@ -99,8 +146,8 @@ export function CouponsTab() {
   return (
     <Panel
       icon={Ticket}
-      title="Hosting coupons"
-      subtitle="Price discounts or extra days of service. A use counts against the quota once payment is complete."
+      title={cfg.title}
+      subtitle={cfg.subtitle}
       action={
         <Button onClick={() => setEditing("new")}>
           <Plus aria-hidden="true" />
@@ -117,9 +164,9 @@ export function CouponsTab() {
           <ErrorBanner message={`Couldn't load coupons. ${errorText(coupons.error)}`} />
         </div>
       ) : list.length === 0 ? (
-        <EmptyState icon={Ticket} size="sm" title="No coupons yet" hint="Create a discount or extra-days coupon for customers to use at checkout." />
+        <EmptyState icon={Ticket} size="sm" title="No coupons yet" hint={cfg.empty} />
       ) : (
-        <div className="overflow-x-auto" role="region" aria-label="Hosting coupons table" tabIndex={0}>
+        <div className="overflow-x-auto" role="region" aria-label={`${cfg.title} table`} tabIndex={0}>
           <table className="w-full min-w-[860px] text-[13px]">
             <thead>
               <tr className={THEAD}>
@@ -140,7 +187,10 @@ export function CouponsTab() {
                     <p className="font-mono font-medium text-fg">{c.code}</p>
                     {c.note && <p className="max-w-[220px] break-words text-[12px] text-fg-muted">{c.note}</p>}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5">{benefit(c)}</td>
+                  <td className="px-4 py-2.5">
+                    <p className="whitespace-nowrap">{benefit(c)}</p>
+                    {product === "token" && <p className="max-w-[260px] break-words text-[12px] text-fg-muted">{packagesLabel(c.package_ids)}</p>}
+                  </td>
                   <td className="px-4 py-2.5">
                     <Badge tone={STATE_TONE[c.state]}>{STATE_LABEL[c.state]}</Badge>
                   </td>
@@ -179,12 +229,15 @@ export function CouponsTab() {
           </table>
         </div>
       )}
-      {editing && <CouponModal coupon={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+      {editing && <CouponModal product={product} coupon={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
     </Panel>
   );
 }
 
-function CouponModal({ coupon, onClose }: { coupon: HostingCoupon | null; onClose: () => void }) {
+function CouponModal({ product, coupon, onClose }: { product: CouponProduct; coupon: HostingCoupon | null; onClose: () => void }) {
+  const cfg = PRODUCT[product];
+  const [limited, setLimited] = useState((coupon?.package_ids ?? []).length > 0);
+  const [packageIds, setPackageIds] = useState<string[]>(coupon?.package_ids ?? []);
   const qc = useQueryClient();
   const toast = useToast();
   const [code, setCode] = useState(coupon?.code ?? "");
@@ -213,13 +266,14 @@ function CouponModal({ coupon, onClose }: { coupon: HostingCoupon | null; onClos
       : null;
   const daysError = touched && kind === "bonus_days" && (!Number.isInteger(daysNum) || daysNum < 1 || daysNum > 365) ? "Enter 1 to 365 days." : null;
   const usesError = touched && (maxUses.trim() === "" || !Number.isInteger(usesNum) || usesNum < 0) ? "Enter 0 (no limit) or more." : null;
+  const packagesError = touched && product === "token" && limited && packageIds.length === 0 ? "Choose at least one package." : null;
   const rangeError = startsAt && expiresAt && expiresAt <= startsAt ? "End time must be after the start time." : null;
 
   const save = useMutation({
-    mutationFn: (body: HostingCouponInput) => (coupon ? api.updateHostingCoupon(coupon.id, body) : api.createHostingCoupon(body)),
+    mutationFn: (body: HostingCouponInput) => (coupon ? cfg.update(coupon.id, body) : cfg.create(body)),
     onSuccess: () => {
       toast.success(coupon ? "Coupon updated" : "Coupon created");
-      qc.invalidateQueries({ queryKey: QK_HOSTING.coupons });
+      qc.invalidateQueries({ queryKey: cfg.queryKey });
       onClose();
     },
   });
@@ -231,6 +285,7 @@ function CouponModal({ coupon, onClose }: { coupon: HostingCoupon | null; onClos
     const ok =
       /^[A-Z0-9][A-Z0-9_-]{2,31}$/.test(c) &&
       !rangeError &&
+      !(product === "token" && limited && packageIds.length === 0) &&
       Number.isInteger(usesNum) &&
       usesNum >= 0 &&
       maxUses.trim() !== "" &&
@@ -247,6 +302,7 @@ function CouponModal({ coupon, onClose }: { coupon: HostingCoupon | null; onClos
         : kind === "bonus_days"
           ? { bonus_days: daysNum }
           : {}),
+      ...(product === "token" ? { package_ids: limited ? packageIds : [] } : {}),
       max_uses: usesNum,
       starts_at: fromLocalInput(startsAt),
       expires_at: fromLocalInput(expiresAt),
@@ -258,7 +314,7 @@ function CouponModal({ coupon, onClose }: { coupon: HostingCoupon | null; onClos
   const inUse = !!coupon && coupon.used_count + coupon.held_count > 0;
 
   return (
-    <Modal open onClose={save.isPending ? () => {} : onClose} title={coupon ? `Edit coupon ${coupon.code}` : "Add coupon"} subtitle="9router hosting coupon">
+    <Modal open onClose={save.isPending ? () => {} : onClose} title={coupon ? `Edit coupon ${coupon.code}` : "Add coupon"} subtitle={cfg.modal}>
       <form onSubmit={onSubmit} noValidate>
         <div className="space-y-4 px-5 py-4">
           <Field label="Coupon code" error={codeError} hint={codeError ? undefined : "Customers type this code. Not case-sensitive."} required>
@@ -273,13 +329,15 @@ function CouponModal({ coupon, onClose }: { coupon: HostingCoupon | null; onClos
               autoFocus
             />
           </Field>
-          <Field label="Coupon type" hint={inUse ? "Changing the benefit doesn't affect existing orders." : undefined}>
-            <Select value={kind} onChange={(e) => setKind(e.target.value as HostingCouponKind)}>
-              <option value="discount">Price discount</option>
-              <option value="bonus_days">Extra days</option>
-              <option value="free">Free period (no payment)</option>
-            </Select>
-          </Field>
+          {product === "hosting" && (
+            <Field label="Coupon type" hint={inUse ? "Changing the benefit doesn't affect existing orders." : undefined}>
+              <Select value={kind} onChange={(e) => setKind(e.target.value as HostingCouponKind)}>
+                <option value="discount">Price discount</option>
+                <option value="bonus_days">Extra days</option>
+                <option value="free">Free period (no payment)</option>
+              </Select>
+            </Field>
+          )}
           {kind === "discount" ? (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label="Discount type">
@@ -315,6 +373,9 @@ function CouponModal({ coupon, onClose }: { coupon: HostingCoupon | null; onClos
             <Field label="Extra days" error={daysError} hint={daysError ? undefined : "Added to the 30 days each payment covers."} required>
               <Input type="number" inputMode="numeric" min="1" max="365" step="1" value={bonusDays} onChange={(e) => setBonusDays(e.target.value)} placeholder="7" className="tabular-nums" />
             </Field>
+          )}
+          {product === "token" && (
+            <PackageLimit limited={limited} onLimited={setLimited} ids={packageIds} onIds={setPackageIds} error={packagesError} />
           )}
           <Field
             label="Usage limit"
@@ -357,5 +418,59 @@ function CouponModal({ coupon, onClose }: { coupon: HostingCoupon | null; onClos
         </ModalFooter>
       </form>
     </Modal>
+  );
+}
+
+/** Which token packages a coupon applies to: all of them, or a chosen list. */
+function PackageLimit({ limited, onLimited, ids, onIds, error }: {
+  limited: boolean;
+  onLimited: (v: boolean) => void;
+  ids: string[];
+  onIds: (ids: string[]) => void;
+  error: string | null;
+}) {
+  const { options, isLoading, error: loadError } = useTokenPackageNames(true);
+  // Deleted packages stay listed, so saving never widens the coupon by accident.
+  const gone = isLoading || loadError ? [] : ids.filter((id) => !options.some((p) => p.id === id));
+  const rows = [...options, ...gone.map((id) => ({ id, name: `Deleted package (${id})`, price: 0, enabled: false }))];
+  return (
+    <div className="space-y-2">
+      <Field label="Applies to">
+        <Select value={limited ? "some" : "all"} onChange={(e) => onLimited(e.target.value === "some")}>
+          <option value="all">Every package</option>
+          <option value="some">Chosen packages only</option>
+        </Select>
+      </Field>
+      {limited &&
+        (isLoading ? (
+          <LoadingRegion label="Loading packages">
+            <Skeleton className="h-24 w-full rounded-lg" />
+          </LoadingRegion>
+        ) : loadError ? (
+          <ErrorBanner message={`Couldn't load packages. ${errorText(loadError)}`} />
+        ) : rows.length === 0 ? (
+          <p className="text-[12.5px] text-fg-muted">There are no token packages yet. Add one on the Packages tab first.</p>
+        ) : (
+          <fieldset className="max-h-52 divide-y divide-line overflow-y-auto rounded-lg border border-line">
+            <legend className="sr-only">Packages this coupon applies to</legend>
+            {rows.map((p) => (
+              <label key={p.id} className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-[13px] text-fg hover:bg-hover">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 shrink-0 rounded border-input accent-accent-500"
+                  checked={ids.includes(p.id)}
+                  onChange={(e) => onIds(e.target.checked ? [...ids, p.id] : ids.filter((id) => id !== p.id))}
+                />
+                <span className="min-w-0 flex-1 break-words">
+                  {p.name}
+                  {!p.enabled && <span className="text-fg-muted"> (not on sale)</span>}
+                </span>
+                {p.price > 0 && <span className="shrink-0 tabular-nums text-fg-muted">{idr(p.price)}</span>}
+              </label>
+            ))}
+          </fieldset>
+        ))}
+      {error && <p role="alert" className="text-[12px] text-bad">{error}</p>}
+    </div>
   );
 }

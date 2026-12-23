@@ -88,7 +88,13 @@ function TokenOrders() {
                     <td className={`${TD} whitespace-nowrap text-fg`}>{o.pay_method === "balance" ? copy("Saldo", "Balance") : o.pay_method === "gateway" ? copy("Gerbang pembayaran", "Payment gateway") : payMethodLabel(o.pay_method)}</td>
                     <td className={`${TD} text-right tabular-nums text-fg-muted`}>{formatIDR(o.normal_idr)}</td>
                     <td className={`${TD} text-right tabular-nums`}>
-                      {o.discount_pct > 0 ? <span className="font-medium text-ok">{o.discount_pct}%</span> : <span className="text-fg-muted">{copy("Tidak ada", "None")}</span>}
+                      {o.discount_pct > 0 ? <span className="font-medium text-ok">{o.discount_pct}%</span> : !o.coupon_code && <span className="text-fg-muted">{copy("Tidak ada", "None")}</span>}
+                      {o.coupon_code && (
+                        <span className="block text-[12px]">
+                          <span className="text-fg-muted">{copy("Kupon ", "Coupon ")}</span><span className="font-mono">{o.coupon_code}</span>{" "}
+                          <span className="whitespace-nowrap font-medium text-ok">-{formatIDR(o.coupon_idr ?? 0)}</span>
+                        </span>
+                      )}
                     </td>
                     <td className={`${TD} text-right`}>
                       <span className="block font-semibold tabular-nums text-fg">{formatIDR(o.amount_idr)}</span>

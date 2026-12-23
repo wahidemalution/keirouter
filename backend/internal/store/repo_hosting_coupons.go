@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -39,11 +40,14 @@ var (
 	ErrCouponInUse       = errors.New("store: coupon has redemptions; deactivate it instead")
 )
 
-// HostingCoupon is an admin-defined coupon for the hosting product.
-// MaxUses 0 means unlimited. UsedCount counts paid redemptions; HeldCount
+// HostingCoupon is an admin-defined coupon for one product: ProductHosting
+// (the default when empty) or ProductToken. PackageIDs limits a token coupon
+// to those packages; empty means every package. MaxUses 0 means unlimited. UsedCount counts paid redemptions; HeldCount
 // counts redemptions whose payment is still pending.
 type HostingCoupon struct {
 	ID            string
+	Product       string
+	PackageIDs    []string
 	Code          string
 	Kind          string
 	DiscountType  string
@@ -60,22 +64,28 @@ type HostingCoupon struct {
 	UpdatedAt     time.Time
 }
 
-// HostingCouponRepo persists hosting coupons and their redemptions.
+// HostingCouponRepo persists coupons and their redemptions. A redemption
+// belongs to an API key for a hosting coupon and to a google_sub for a token
+// coupon; the keyID parameters below take either.
 type HostingCouponRepo struct{ db *DB }
 
 // HostingCoupons returns the hosting coupon repository.
 func (db *DB) HostingCoupons() *HostingCouponRepo { return &HostingCouponRepo{db: db} }
 
 const hostingCouponCols = `id, code, kind, discount_type, discount_value, bonus_days,
-	max_uses, used_count, held_count, starts_at, expires_at, active, note, created_at, updated_at`
+	max_uses, used_count, held_count, starts_at, expires_at, active, note, created_at, updated_at, product, package_ids`
 
 // Create inserts a coupon. A duplicate code returns ErrAlreadyExists.
 func (r *HostingCouponRepo) Create(ctx context.Context, c HostingCoupon) error {
+	packages, err := encodePackageIDs(c.PackageIDs)
+	if err != nil {
+		return err
+	}
 	q := r.db.rebind(`INSERT INTO hosting_coupons (` + hostingCouponCols + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`)
-	_, err := r.db.sql.ExecContext(ctx, q, c.ID, c.Code, c.Kind, c.DiscountType, c.DiscountValue,
+		VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	_, err = r.db.sql.ExecContext(ctx, q, c.ID, c.Code, c.Kind, c.DiscountType, c.DiscountValue,
 		c.BonusDays, c.MaxUses, formatTime(c.StartsAt), formatTime(c.ExpiresAt), boolToInt(c.Active),
-		c.Note, formatTime(c.CreatedAt), formatTime(c.UpdatedAt))
+		c.Note, formatTime(c.CreatedAt), formatTime(c.UpdatedAt), couponProduct(c.Product), packages)
 	if isUniqueViolation(err) {
 		return ErrAlreadyExists
 	}
@@ -85,14 +95,19 @@ func (r *HostingCouponRepo) Create(ctx context.Context, c HostingCoupon) error {
 	return nil
 }
 
-// Update changes a coupon's editable fields. Counters are never touched here.
+// Update changes a coupon's editable fields. Counters and the
+// product are never touched here.
 func (r *HostingCouponRepo) Update(ctx context.Context, c HostingCoupon) error {
+	packages, err := encodePackageIDs(c.PackageIDs)
+	if err != nil {
+		return err
+	}
 	q := r.db.rebind(`UPDATE hosting_coupons SET code = ?, kind = ?, discount_type = ?,
 		discount_value = ?, bonus_days = ?, max_uses = ?, starts_at = ?, expires_at = ?,
-		active = ?, note = ?, updated_at = ? WHERE id = ?`)
+		active = ?, note = ?, package_ids = ?, updated_at = ? WHERE id = ?`)
 	res, err := r.db.sql.ExecContext(ctx, q, c.Code, c.Kind, c.DiscountType, c.DiscountValue,
 		c.BonusDays, c.MaxUses, formatTime(c.StartsAt), formatTime(c.ExpiresAt), boolToInt(c.Active),
-		c.Note, formatTime(time.Now()), c.ID)
+		c.Note, packages, formatTime(time.Now()), c.ID)
 	if isUniqueViolation(err) {
 		return ErrAlreadyExists
 	}
@@ -108,7 +123,9 @@ func (r *HostingCouponRepo) Update(ctx context.Context, c HostingCoupon) error {
 // Delete removes a coupon that was never redeemed. A coupon with any
 // redemption history returns ErrCouponInUse; deactivate it instead.
 func (r *HostingCouponRepo) Delete(ctx context.Context, id string) error {
-	q := r.db.rebind(`DELETE FROM hosting_coupons WHERE id = ?
+	// The counters repeat the redemption check: a delete that waited for a
+	// checkout sees that checkout's counters, but not its redemption row.
+	q := r.db.rebind(`DELETE FROM hosting_coupons WHERE id = ? AND used_count = 0 AND held_count = 0
 		AND NOT EXISTS (SELECT 1 FROM hosting_coupon_redemptions WHERE coupon_id = ?)`)
 	res, err := r.db.sql.ExecContext(ctx, q, id, id)
 	if err != nil {
@@ -129,15 +146,16 @@ func (r *HostingCouponRepo) Get(ctx context.Context, id string) (HostingCoupon, 
 	return r.one(r.db.sql.QueryRowContext(ctx, q, id).Scan)
 }
 
-// GetByCode returns one coupon by its normalized code.
-func (r *HostingCouponRepo) GetByCode(ctx context.Context, code string) (HostingCoupon, error) {
-	q := r.db.rebind(`SELECT ` + hostingCouponCols + ` FROM hosting_coupons WHERE code = ?`)
-	return r.one(r.db.sql.QueryRowContext(ctx, q, code).Scan)
+// GetByCode returns one coupon of product by its normalized code.
+func (r *HostingCouponRepo) GetByCode(ctx context.Context, product, code string) (HostingCoupon, error) {
+	q := r.db.rebind(`SELECT ` + hostingCouponCols + ` FROM hosting_coupons WHERE product = ? AND code = ?`)
+	return r.one(r.db.sql.QueryRowContext(ctx, q, couponProduct(product), code).Scan)
 }
 
-// List returns every coupon, newest first.
-func (r *HostingCouponRepo) List(ctx context.Context) ([]HostingCoupon, error) {
-	rows, err := r.db.sql.QueryContext(ctx, `SELECT `+hostingCouponCols+` FROM hosting_coupons ORDER BY created_at DESC, id DESC`)
+// List returns every coupon of product, newest first.
+func (r *HostingCouponRepo) List(ctx context.Context, product string) ([]HostingCoupon, error) {
+	rows, err := r.db.sql.QueryContext(ctx, r.db.rebind(`SELECT `+hostingCouponCols+`
+		FROM hosting_coupons WHERE product = ? ORDER BY created_at DESC, id DESC`), couponProduct(product))
 	if err != nil {
 		return nil, fmt.Errorf("store: list hosting coupons: %w", err)
 	}
@@ -153,15 +171,20 @@ func (r *HostingCouponRepo) List(ctx context.Context) ([]HostingCoupon, error) {
 	return out, rows.Err()
 }
 
-// HasLiveRedemption reports whether key already holds or used the coupon.
-func (r *HostingCouponRepo) HasLiveRedemption(ctx context.Context, couponID, keyID string) (bool, error) {
-	q := r.db.rebind(`SELECT COUNT(*) FROM hosting_coupon_redemptions
+// LiveRedemption returns the status of keyID's live use of the coupon:
+// RedemptionReserved, RedemptionUsed, or "" when it has none.
+func (r *HostingCouponRepo) LiveRedemption(ctx context.Context, couponID, keyID string) (string, error) {
+	q := r.db.rebind(`SELECT status FROM hosting_coupon_redemptions
 		WHERE coupon_id = ? AND key_id = ? AND status IN (?, ?)`)
-	var n int
-	if err := r.db.sql.QueryRowContext(ctx, q, couponID, keyID, RedemptionReserved, RedemptionUsed).Scan(&n); err != nil {
-		return false, fmt.Errorf("store: hosting coupon redemption lookup: %w", err)
+	var status string
+	err := r.db.sql.QueryRowContext(ctx, q, couponID, keyID, RedemptionReserved, RedemptionUsed).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
 	}
-	return n > 0, nil
+	if err != nil {
+		return "", fmt.Errorf("store: hosting coupon redemption lookup: %w", err)
+	}
+	return status, nil
 }
 
 // ReserveOnTx takes one use of the coupon for orderID until reservedUntil.
@@ -226,29 +249,38 @@ func (r *HostingCouponRepo) ConsumeOnTx(ctx context.Context, tx *sql.Tx, orderID
 		}
 		return false, fmt.Errorf("store: load hosting coupon redemption: %w", err)
 	}
-	switch status {
-	case RedemptionUsed:
+	if status == RedemptionUsed {
 		return true, nil
-	case RedemptionReserved:
-		if ok, err := r.moveRedemption(ctx, tx, orderID, RedemptionReserved, RedemptionUsed, now); err != nil || !ok {
-			return false, err
-		}
-		return true, r.bumpCounters(ctx, tx, couponID, -1, 1, now)
-	default: // released
-		var live int
-		lq := r.db.rebind(`SELECT COUNT(*) FROM hosting_coupon_redemptions
-			WHERE coupon_id = ? AND key_id = ? AND order_id <> ? AND status IN (?, ?)`)
-		if err := tx.QueryRowContext(ctx, lq, couponID, keyID, orderID, RedemptionReserved, RedemptionUsed).Scan(&live); err != nil {
-			return false, fmt.Errorf("store: hosting coupon live lookup: %w", err)
-		}
-		if live > 0 {
-			return false, nil
-		}
-		if ok, err := r.moveRedemption(ctx, tx, orderID, RedemptionReleased, RedemptionUsed, now); err != nil || !ok {
-			return false, err
-		}
-		return true, r.bumpCounters(ctx, tx, couponID, 0, 1, now)
 	}
+	if status == RedemptionReserved {
+		ok, err := r.moveRedemption(ctx, tx, orderID, RedemptionReserved, RedemptionUsed, now)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			return true, r.bumpCounters(ctx, tx, couponID, -1, 1, now)
+		}
+		// The hold was released since the read above; reclaim it below.
+	}
+	// Lock the coupon before looking for another live use, as ReserveOnTx
+	// does. Otherwise a checkout running now could insert one after the
+	// lookup, and the unique index would fail the payment.
+	if err := r.bumpCounters(ctx, tx, couponID, 0, 0, now); err != nil {
+		return false, err
+	}
+	var live int
+	q = r.db.rebind(`SELECT COUNT(*) FROM hosting_coupon_redemptions
+		WHERE coupon_id = ? AND key_id = ? AND order_id <> ? AND status IN (?, ?)`)
+	if err := tx.QueryRowContext(ctx, q, couponID, keyID, orderID, RedemptionReserved, RedemptionUsed).Scan(&live); err != nil {
+		return false, fmt.Errorf("store: hosting coupon live lookup: %w", err)
+	}
+	if live > 0 {
+		return false, nil
+	}
+	if ok, err := r.moveRedemption(ctx, tx, orderID, RedemptionReleased, RedemptionUsed, now); err != nil || !ok {
+		return false, err
+	}
+	return true, r.bumpCounters(ctx, tx, couponID, 0, 1, now)
 }
 
 // ReleaseOnTx gives back the order's reserved coupon use. It is a no-op when
@@ -346,12 +378,21 @@ func scanHostingCoupon(scan func(dest ...any) error) (HostingCoupon, error) {
 	var (
 		c                                 HostingCoupon
 		starts, expires, created, updated string
+		packages                          string
 		active                            int
 	)
 	err := scan(&c.ID, &c.Code, &c.Kind, &c.DiscountType, &c.DiscountValue, &c.BonusDays,
-		&c.MaxUses, &c.UsedCount, &c.HeldCount, &starts, &expires, &active, &c.Note, &created, &updated)
+		&c.MaxUses, &c.UsedCount, &c.HeldCount, &starts, &expires, &active, &c.Note, &created, &updated,
+		&c.Product, &packages)
 	if err != nil {
 		return HostingCoupon{}, err
+	}
+	if packages != "" {
+		// Fail closed: a list that cannot be read must not widen the coupon
+		// to every package.
+		if err := json.Unmarshal([]byte(packages), &c.PackageIDs); err != nil {
+			return HostingCoupon{}, fmt.Errorf("store: hosting coupon %s packages: %w", c.ID, err)
+		}
 	}
 	c.Active = active == 1
 	c.StartsAt = parseTime(starts)
@@ -359,4 +400,22 @@ func scanHostingCoupon(scan func(dest ...any) error) (HostingCoupon, error) {
 	c.CreatedAt = parseTime(created)
 	c.UpdatedAt = parseTime(updated)
 	return c, nil
+}
+
+func couponProduct(p string) string {
+	if p == "" {
+		return ProductHosting
+	}
+	return p
+}
+
+func encodePackageIDs(ids []string) (string, error) {
+	if len(ids) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(ids)
+	if err != nil {
+		return "", fmt.Errorf("store: encode coupon packages: %w", err)
+	}
+	return string(b), nil
 }

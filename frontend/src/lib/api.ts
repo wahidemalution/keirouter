@@ -2454,6 +2454,7 @@ export interface TokenAdjustment {
 export interface PaymentOrderAdmin extends PaymentOrder {
   /** "hosting" for Hosting 9router orders; "" or "credit" for credit top-ups. */
   product?: string;
+  coupon_code?: string;
   hosting_instance_id?: string;
   terms_version?: string;
   terms_accepted_at?: string;
@@ -3029,6 +3030,8 @@ export interface HostingCoupon {
   discount_type: HostingCouponDiscountType | "";
   discount_value: number;
   bonus_days: number;
+  /** Token coupons only: the packages it applies to; empty = every package. */
+  package_ids: string[];
   /** 0 = unlimited. */
   max_uses: number;
   /** Paid uses. */
@@ -3052,6 +3055,8 @@ export interface HostingCouponInput {
   discount_type?: HostingCouponDiscountType;
   discount_value?: number;
   bonus_days?: number;
+  /** Token coupons only. */
+  package_ids?: string[];
   max_uses: number;
   /** RFC3339, or "" for none. */
   starts_at: string;
@@ -3285,6 +3290,11 @@ export const api = {
   updateTokenPackage: (id: string, input: TokenPackageInput) =>
     request<TokenPackage>("PUT", `/token-packages/${encodeURIComponent(id)}`, input),
   deleteTokenPackage: (id: string) => request<void>("DELETE", `/token-packages/${encodeURIComponent(id)}`),
+  listTokenCoupons: () => request<{ coupons: HostingCoupon[] }>("GET", "/token-packages/coupons"),
+  createTokenCoupon: (body: HostingCouponInput) => request<HostingCoupon>("POST", "/token-packages/coupons", body),
+  updateTokenCoupon: (id: string, body: HostingCouponInput) =>
+    request<HostingCoupon>("PUT", `/token-packages/coupons/${encodeURIComponent(id)}`, body),
+  deleteTokenCoupon: (id: string) => request<{ deleted: boolean }>("DELETE", `/token-packages/coupons/${encodeURIComponent(id)}`),
   getTokenOverview: () => request<TokenOverview>("GET", "/token-packages/overview"),
   listTokenFamilies: () => request<TokenFamily[]>("GET", "/token-packages/families"),
   createTokenFamily: (input: TokenFamilyInput) => request<TokenFamily>("POST", "/token-packages/families", input),
@@ -4328,6 +4338,9 @@ export interface TokenOrderView {
   /** Package price before the user's discount. */
   normal_idr: number;
   discount_pct: number;
+  /** Set when a coupon took coupon_idr off after the user's discount. */
+  coupon_code?: string;
+  coupon_idr?: number;
   /** What was paid (or is to be paid) in rupiah. */
   amount_idr: number;
   /** USD taken from the balance; 0 for a gateway order. */
@@ -4351,6 +4364,9 @@ export interface PortalTokenQuote {
   balance_after_micros: number;
   /** pay_idr meets the payment gateway minimum. */
   gateway_allowed: boolean;
+  /** Set when pay_idr includes a coupon, which took coupon_idr off. */
+  coupon_code?: string;
+  coupon_idr?: number;
 }
 
 /** A management key: spends the balance and manages token keys through /v1. */
@@ -4450,6 +4466,15 @@ export function getPortalTokenQuote(packageId: string): Promise<PortalTokenQuote
   return portalTokenJSON(`/portal/api/token/quote${pageQuery({ package_id: packageId })}`, undefined, "Failed to load price");
 }
 
+/** The price of a package with a coupon. It does not use the coupon up. */
+export function checkPortalTokenCoupon(code: string, packageId: string): Promise<PortalTokenQuote> {
+  return portalTokenJSON(
+    "/portal/api/token/coupons/check",
+    { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ code, package_id: packageId }) },
+    "Failed to check coupon",
+  );
+}
+
 export interface PortalTokenOrderInput {
   package_id: string;
   terms_version: string;
@@ -4464,6 +4489,7 @@ export interface PortalTokenOrderInput {
   expected_pay_micros?: number;
   /** Gateway: the rupiah price shown (pay_idr of the quote). */
   expected_pay_idr?: number;
+  coupon_code?: string;
 }
 
 /** The fresh quote a price_changed refusal carries, if any. */

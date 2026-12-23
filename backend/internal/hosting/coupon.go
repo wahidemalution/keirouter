@@ -74,6 +74,9 @@ const (
 	CouponExhausted   = "coupon_exhausted"
 	CouponAlreadyUsed = "coupon_already_used"
 	CouponNoDiscount  = "coupon_no_discount"
+	// CouponPending and CouponWrongPackage are used by token coupons only.
+	CouponPending      = "coupon_pending"
+	CouponWrongPackage = "coupon_wrong_package"
 )
 
 // CouponMessage is the customer-facing text for a rejection code.
@@ -93,6 +96,10 @@ func CouponMessage(code string) string {
 		return "Anda sudah memakai kupon ini."
 	case CouponNoDiscount:
 		return "Kupon ini tidak memberi potongan karena harga sudah di batas minimum pembayaran."
+	case CouponPending:
+		return "Kupon ini masih dipakai di tautan pembayaran yang belum dibayar. Pilih paket dan key yang sama untuk membuka tautan itu. Jika pembayarannya gagal atau dibatalkan, tunggu sampai tautannya kedaluwarsa."
+	case CouponWrongPackage:
+		return "Kupon ini tidak berlaku untuk paket yang dipilih."
 	}
 	return "Kupon tidak bisa dipakai."
 }

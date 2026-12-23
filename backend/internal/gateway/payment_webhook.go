@@ -132,8 +132,12 @@ func (s *Server) handleSumopodWebhook(w http.ResponseWriter, r *http.Request) {
 		if terr != nil {
 			s.log.Error("webhook: transition failed", "order", order.ID, "to", to, "err", terr)
 		}
-		// An unpaid coupon order gives its coupon use back.
-		if applied && order.CouponID != "" {
+		// An unpaid coupon order gives its coupon use back. A failed token
+		// order keeps it until the hold lapses: a payment may still succeed
+		// after a failed try (store.PaymentSettleable), so a second link
+		// with the same coupon could be paid as well.
+		keepHold := order.Product == store.ProductToken && to == store.PaymentFailed
+		if applied && order.CouponID != "" && !keepHold {
 			if _, rerr := s.db.HostingCoupons().ReleaseOnTx(r.Context(), tx, order.ID, time.Now()); rerr != nil {
 				_ = tx.Rollback()
 				s.log.Error("webhook: release coupon failed", "order", order.ID, "err", rerr)

@@ -599,7 +599,7 @@ func TestQuoteUsesDiscountAndGatewayMinimum(t *testing.T) {
 	pkg, err := s.db.TokenPackages().Get(ctx, "tp-20m")
 	require.NoError(t, err)
 
-	q, err := s.quoteTokenPackage(ctx, user, pkg)
+	q, err := s.quoteTokenPackage(ctx, user, pkg, nil)
 	require.NoError(t, err)
 	require.Equal(t, tokenQuote{
 		PackageID: "tp-20m", NormalIDR: 59000, PayIDR: 53100, DiscountPct: 10,
@@ -610,20 +610,20 @@ func TestQuoteUsesDiscountAndGatewayMinimum(t *testing.T) {
 	// In-flight holds count against the balance.
 	_, err = s.budgetEngine.Reserve(ctx, budget.Scope{TenantID: store.DefaultTenantID, APIKeyID: payg}, budget.Estimate{Micros: 1_000_000})
 	require.NoError(t, err)
-	q, err = s.quoteTokenPackage(ctx, user, pkg)
+	q, err = s.quoteTokenPackage(ctx, user, pkg, nil)
 	require.NoError(t, err)
 	require.Equal(t, int64(4_000_000), q.BalanceMicros)
 
 	require.NoError(t, s.db.PortalUsers().SetTokenDiscountPct(ctx, tokenTestSub, 90))
 	days, err := s.db.TokenPackages().Get(ctx, "tp-days-15")
 	require.NoError(t, err)
-	q, err = s.quoteTokenPackage(ctx, portalUser(t, s, tokenTestSub), days)
+	q, err = s.quoteTokenPackage(ctx, portalUser(t, s, tokenTestSub), days, nil)
 	require.NoError(t, err)
 	require.Equal(t, int64(1500), q.PayIDR)
 	require.False(t, q.GatewayAllowed, "1500 IDR is under the 10000 IDR gateway minimum")
 
 	s.currencySvc = nil
-	_, err = s.quoteTokenPackage(ctx, user, pkg)
+	_, err = s.quoteTokenPackage(ctx, user, pkg, nil)
 	var aerr *apiErr
 	require.True(t, errors.As(err, &aerr))
 	require.Equal(t, "rate_unavailable", aerr.Code)

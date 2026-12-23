@@ -18,6 +18,7 @@ import {
   afterPurchase,
   charCount,
   purchaseAttempt,
+  provesNotBought,
   purchaseResultOf,
   purchaseSig,
   quoteIsComplete,
@@ -187,6 +188,7 @@ test("the purchase signature is package, pay method, target key and new name", (
   const sig = purchaseSig(base);
   assert.equal(purchaseSig({ ...base, newName: "" }), sig);
   assert.notEqual(purchaseSig({ ...base, packageId: "p2" }), sig);
+  assert.notEqual(purchaseSig({ ...base, coupon: "HEMAT20" }), sig);
   assert.notEqual(purchaseSig({ ...base, payMethod: "gateway" }), sig);
   assert.notEqual(purchaseSig({ ...base, keyId: "k1" }), sig);
   assert.notEqual(purchaseSig({ ...base, newName: "a" }), sig);
@@ -250,4 +252,9 @@ test("token action errors can be displayed in Indonesian without changing their 
   assert.equal(indonesian.action, english.action);
   assert.match(indonesian.message, /Saldo tidak mencukupi/);
   assert.equal(tokenErrorInfo("unknown_code", "Upstream error", undefined, "id").message, "Upstream error");
+});
+
+test("only refusals sent after the replay lookup prove that nothing was bought", () => {
+  for (const code of ["coupon_already_used", "coupon_pending", "price_changed", "insufficient_balance"]) assert.equal(provesNotBought(code), true, code);
+  for (const code of [undefined, "rate_limited", "internal_error", "turnstile_failed"]) assert.equal(provesNotBought(code), false, code);
 });

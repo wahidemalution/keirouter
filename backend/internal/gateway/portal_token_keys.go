@@ -45,6 +45,7 @@ func (s *Server) mountPortalTokenRoutes(r chi.Router) {
 		r.Post("/portal/api/token/keys/{id}/reveal", s.handlePortalRevealTokenKey)
 		r.Delete("/portal/api/token/keys/{id}", s.handlePortalDeleteTokenKey)
 		r.Post("/portal/api/token/orders", s.handlePortalCreateTokenOrder)
+		r.Post("/portal/api/token/coupons/check", s.handlePortalCheckTokenCoupon)
 		r.Post("/portal/api/management-keys", s.handlePortalCreateManagementKey)
 		r.Post("/portal/api/management-keys/{id}/rotate", s.handlePortalRotateManagementKey)
 		r.Delete("/portal/api/management-keys/{id}", s.handlePortalDeleteManagementKey)
@@ -317,7 +318,7 @@ func (s *Server) handlePortalTokenQuote(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	q, aerr := s.quoteTokenOrder(r.Context(), u.GoogleSub, r.URL.Query().Get("package_id"))
+	q, aerr := s.quoteTokenOrder(r.Context(), u.GoogleSub, r.URL.Query().Get("package_id"), "")
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return

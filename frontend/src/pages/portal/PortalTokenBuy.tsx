@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AlertTriangle, CreditCard, Wallet } from "lucide-react";
 import {
+  checkPortalTokenCoupon,
   createPortalTokenOrder,
   fetchPortalPaymentConfig,
   getPortalTokenKey,
@@ -25,9 +26,10 @@ import { groupOffersByFamily } from "../../lib/publicApi";
 import { safeHttpUrl } from "../../lib/safeUrl";
 import {
   KEY_NAME_MAX, UNKNOWN_PURCHASE_OUTCOME, afterPurchase, discountedIDR, formatMicrosUSD, idrToMicrosUp, keyLabel, keyNameError, purchaseAttempt,
-  purchaseResultOf, purchaseSig, quoteIsComplete, type PurchaseAttempt, type TokenErrorInfo,
+  provesNotBought, purchaseResultOf, purchaseSig, quoteIsComplete, type PurchaseAttempt, type TokenErrorInfo,
 } from "../../lib/tokenKeys";
 import { portal } from "../../lib/portalRoutes";
+import { CouponField } from "./CouponField";
 import { CTA, ChoiceCell, Empty, LoadError, ORDER, PageHeader, PanelCard, SUMMARY, TEXT_LINK, Spinner } from "./components";
 import {
   ErrorNote, KeyShownModal, RequireCreditKey, TOKEN_KEYS_QK, TOKEN_ORDERS_QK, TOKEN_PACKAGES_QK, TOKEN_STATUS_QK, discountPct,
@@ -36,6 +38,7 @@ import {
 
 const TITLE = "Buy Package";
 const QUOTE_QK = "portal-token-quote";
+const COUPON_QK = "portal-token-coupon";
 /** The key picker lists this many keys; Top up on the key list reaches the rest. */
 const KEY_PICKER_LIMIT = 100;
 
@@ -243,6 +246,16 @@ function TokenBuy() {
   const [keyName, setKeyName] = useState("");
   const [payMethod, setPayMethod] = useState<PayMethod>("balance");
   const [refusal, setRefusal] = useState<TokenErrorInfo | null>(null);
+  const [couponInput, setCouponInput] = useState("");
+  /** The code being priced; "" for none. */
+  const [couponCode, setCouponCode] = useState("");
+  const [couponNote, setCouponNote] = useState<string | null>(null);
+  /**
+   * The coupon quote of a purchase whose outcome is unknown. If that purchase
+   * went through, a new check answers "already used"; falling back to the
+   * normal price then would make the next press of Pay a second purchase.
+   */
+  const [unconfirmedQuote, setUnconfirmedQuote] = useState<PortalTokenQuote | null>(null);
   const siteKey = useTurnstileSiteKey();
   const [turnstileToken, setTurnstileToken] = useState("");
   const [resetSignal, setResetSignal] = useState(0);
@@ -293,7 +306,23 @@ function TokenBuy() {
   const userDiscount = q?.discount_pct ?? 0;
   // The admin's USD rate, manual or auto-refreshed, as the quote used it.
   const rateMicros = q?.rate_micros ?? 0;
-  const pickedQuote = picked && q?.package_id === picked.id ? q : undefined;
+  const plainQuote = picked && q?.package_id === picked.id ? q : undefined;
+
+  // The coupon is priced again for each package it is tried on.
+  const pickedPkgId = picked?.id ?? "";
+  const couponQuery = useQuery({
+    queryKey: [COUPON_QK, couponCode, pickedPkgId],
+    queryFn: () => checkPortalTokenCoupon(couponCode, pickedPkgId),
+    enabled: !!couponCode && !!pickedPkgId && onSale,
+    retry: false,
+  });
+  const couponChecking = !!couponCode && !!pickedPkgId && couponQuery.isFetching;
+  // A refused coupon keeps its reason in the field, and the price shown (and
+  // paid) is the one without it.
+  const heldQuote = unconfirmedQuote && unconfirmedQuote.package_id === pickedPkgId ? unconfirmedQuote : undefined;
+  const couponQuote = heldQuote ?? (couponCode && pickedPkgId && !couponQuery.isError ? couponQuery.data : undefined);
+  const couponError = couponNote ?? (!heldQuote && couponCode && pickedPkgId && couponQuery.isError && !couponQuery.isFetching ? errorInfo(couponQuery.error).message : null);
+  const pickedQuote = couponQuote ?? plainQuote;
 
   const minGateway = payCfg.data?.min_topup_idr ? formatIDR(payCfg.data.min_topup_idr) : undefined;
   const gatewayAllowed = pickedQuote ? pickedQuote.gateway_allowed : true;
@@ -314,6 +343,7 @@ function TokenBuy() {
     qc.invalidateQueries({ queryKey: TOKEN_KEYS_QK });
     qc.invalidateQueries({ queryKey: [QUOTE_QK] });
     qc.invalidateQueries({ queryKey: ["portal-topups"] });
+    qc.invalidateQueries({ queryKey: [COUPON_QK] });
   };
   const buy = useMutation({
     // The answer can hold a new key's plaintext; keep it out of the cache.
@@ -321,7 +351,7 @@ function TokenBuy() {
     mutationFn: ({ pkg, quoted }: { pkg: TokenPackageOffer; quoted: PortalTokenQuote }) => {
       const keyIdArg = target === "existing" ? keyId : undefined;
       const newName = target === "existing" ? undefined : keyName.trim() || undefined;
-      const sig = purchaseSig({ packageId: pkg.id, payMethod: method, keyId: keyIdArg, newName });
+      const sig = purchaseSig({ packageId: pkg.id, payMethod: method, keyId: keyIdArg, newName, coupon: quoted.coupon_code });
       attempt.current = purchaseAttempt(attempt.current, sig, () => crypto.randomUUID());
       return createPortalTokenOrder({
         package_id: pkg.id,
@@ -331,10 +361,12 @@ function TokenBuy() {
         pay_method: method,
         ...(method === "balance" ? { expected_pay_micros: quoted.pay_micros } : { expected_pay_idr: quoted.pay_idr }),
         ...(target === "existing" ? { key_id: keyId } : { key_name: newName }),
+        ...(quoted.coupon_code ? { coupon_code: quoted.coupon_code } : {}),
       });
     },
     onSuccess: (res) => {
       attempt.current = afterPurchase(attempt.current, { kind: "success" });
+      setUnconfirmedQuote(null);
       setTurnstileToken("");
       setResetSignal((n) => n + 1);
       refreshAfterPurchase();
@@ -357,14 +389,16 @@ function TokenBuy() {
       toast.success(copy("Paket berhasil dibeli", "Package bought"), target === "existing" && targetKey ? copy(`Token ditambahkan ke ${keyLabel(targetKey)}.`, `Tokens added to ${keyLabel(targetKey)}.`) : copy("Key barumu sudah siap. Buka dari daftar untuk melihatnya.", "Your new key is ready. Open it in the list to show it."));
       navigate(portal("/token"));
     },
-    onError: (e: Error) => {
+    onError: (e: Error, { quoted }) => {
       setTurnstileToken("");
       setResetSignal((n) => n + 1);
       const status = e instanceof PortalAPIError ? e.status : undefined;
       const code = e instanceof PortalAPIError ? e.code : undefined;
       const result = purchaseResultOf(status, code);
       attempt.current = afterPurchase(attempt.current, result);
+      if (provesNotBought(code)) setUnconfirmedQuote(null);
       if (result.kind === "unknown") {
+        if (quoted.coupon_code) setUnconfirmedQuote(quoted);
         setRefusal({ ...UNKNOWN_PURCHASE_OUTCOME, message: copy("Pembelian ini belum dapat dikonfirmasi. Aman untuk menekan Bayar lagi tanpa mengubah pilihan: transaksi yang sama akan diulang dan tidak akan ditagih dua kali. Kamu juga bisa memeriksa pesanan terlebih dahulu.", UNKNOWN_PURCHASE_OUTCOME.message) });
         refreshAfterPurchase();
         return;
@@ -378,8 +412,9 @@ function TokenBuy() {
       const fresh = priceChangedQuote(e);
       if (fresh) {
         // Show the new price; buying at it takes another press of Pay.
-        if (quoteIsComplete(fresh)) qc.setQueryData([QUOTE_QK, fresh.package_id], fresh);
-        else qc.invalidateQueries({ queryKey: [QUOTE_QK] });
+        const freshKey = fresh.coupon_code ? [COUPON_QK, fresh.coupon_code, fresh.package_id] : [QUOTE_QK, fresh.package_id];
+        if (quoteIsComplete(fresh)) qc.setQueryData(freshKey, fresh);
+        else qc.invalidateQueries({ queryKey: freshKey });
         setRefusal({
           message: copy(`Harga berubah menjadi ${formatIDR(fresh.pay_idr)}${method === "balance" && fresh.pay_micros > 0 ? ` (${formatMicrosUSD(fresh.pay_micros)} dari saldo)` : ""}. Periksa lalu tekan Bayar kembali jika setuju dengan harga baru.`, `The price changed to ${formatIDR(fresh.pay_idr)}${
             method === "balance" && fresh.pay_micros > 0 ? ` (${formatMicrosUSD(fresh.pay_micros)} from your balance)` : ""
@@ -389,14 +424,22 @@ function TokenBuy() {
         return;
       }
       setRefusal(errorInfo(e, minGateway));
-      if (code === "price_changed") qc.invalidateQueries({ queryKey: [QUOTE_QK] });
+      if (code === "price_changed") {
+        qc.invalidateQueries({ queryKey: [QUOTE_QK] });
+        qc.invalidateQueries({ queryKey: [COUPON_QK] });
+      }
+      // The check gives the same refusal and brings the normal price back.
+      if (code?.startsWith("coupon_")) qc.invalidateQueries({ queryKey: [COUPON_QK] });
       if (code === "no_active_package" || code === "family_not_on_sale" || code === "package_not_found") {
         setPickedId(null);
         qc.invalidateQueries({ queryKey: TOKEN_PACKAGES_QK });
       }
       if (code === "token_key_disabled" || code === "key_not_found") qc.invalidateQueries({ queryKey: TOKEN_KEYS_QK });
       if (code === "below_gateway_minimum") setPayMethod("balance");
-      if (code === "insufficient_balance" || code === "balance_changed") qc.invalidateQueries({ queryKey: [QUOTE_QK] });
+      if (code === "insufficient_balance" || code === "balance_changed") {
+        qc.invalidateQueries({ queryKey: [QUOTE_QK] });
+        qc.invalidateQueries({ queryKey: [COUPON_QK] });
+      }
     },
   });
 
@@ -423,9 +466,34 @@ function TokenBuy() {
     setRefusal(null);
     buy.reset();
   };
+  const applyCoupon = () => {
+    const code = couponInput.trim();
+    clearRefusal();
+    if (!code || !picked) {
+      setCouponNote(code ? copy("Pilih paket terlebih dahulu, lalu cek kuponnya.", "Choose a package first, then apply the coupon.") : copy("Masukkan kode kupon.", "Enter a coupon code."));
+      return;
+    }
+    setCouponNote(null);
+    if (code === couponCode) void couponQuery.refetch();
+    else setCouponCode(code);
+  };
+  const pay = () => {
+    if (!picked || !pickedQuote) return;
+    const typed = couponInput.trim();
+    if (typed && typed !== couponCode) {
+      // A code typed but never applied would be paid at the normal price.
+      applyCoupon();
+      setRefusal({
+        message: copy("Kode kupon belum dicek, jadi kami cek dulu. Periksa totalnya, lalu tekan Bayar lagi.", "The coupon code was not applied yet, so we are checking it first. Check the total, then press Pay again."),
+        action: "none",
+      });
+      return;
+    }
+    buy.mutate({ pkg: picked, quoted: pickedQuote });
+  };
   const blocked =
     !onSale || !picked || !accepted || buy.isPending || buy.isSuccess || (!!siteKey && !turnstileToken) ||
-    !!nameError || targetMissing || !pickedQuote || quote.isFetching || (method === "balance" && balanceShort);
+    !!nameError || targetMissing || !pickedQuote || quote.isFetching || couponChecking || (method === "balance" && balanceShort);
 
   return (
     <div className="tk-page">
@@ -565,6 +633,36 @@ function TokenBuy() {
                 </div>
               )}
 
+              <div className="mt-5 border-t border-line pt-5">
+                <CouponField
+                  value={couponInput}
+                  onChange={(v) => {
+                    setCouponInput(v);
+                    setCouponNote(null);
+                    // The code being typed is no longer the one priced.
+                    setCouponCode("");
+                    setUnconfirmedQuote(null);
+                    clearRefusal();
+                  }}
+                  applied={
+                    couponQuote?.coupon_code
+                      ? { code: couponQuote.coupon_code, benefit: copy(`potongan ${formatIDR(couponQuote.coupon_idr ?? 0)}`, `${formatIDR(couponQuote.coupon_idr ?? 0)} off`) }
+                      : null
+                  }
+                  error={couponError}
+                  checking={couponChecking}
+                  disabled={!onSale || buy.isPending}
+                  onCheck={applyCoupon}
+                  onClear={() => {
+                    setCouponInput("");
+                    setCouponCode("");
+                    setCouponNote(null);
+                    setUnconfirmedQuote(null);
+                    clearRefusal();
+                  }}
+                />
+              </div>
+
               <dl className="mt-5 space-y-3 border-t border-line pt-5">
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-[13px] text-fg-muted">{copy("Paket", "Package")}</dt>
@@ -574,6 +672,12 @@ function TokenBuy() {
                   <div className="flex items-baseline justify-between gap-3">
                     <dt className="text-[13px] text-fg-muted">{copy("Diskonmu", "Your discount")}</dt>
                     <dd className="text-[13px] font-medium tabular-nums text-ok">{pickedQuote.discount_pct}{copy("% diskon", "% off")}</dd>
+                  </div>
+                )}
+                {pickedQuote?.coupon_code && (
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="min-w-0 text-[13px] text-fg-muted [overflow-wrap:anywhere]">{copy("Kupon ", "Coupon ")}{pickedQuote.coupon_code}</dt>
+                    <dd className="shrink-0 text-[13px] font-medium tabular-nums text-ok">-{formatIDR(pickedQuote.coupon_idr ?? 0)}</dd>
                   </div>
                 )}
                 <div className="flex items-baseline justify-between gap-3">
@@ -684,10 +788,10 @@ function TokenBuy() {
                   className="mt-4 flex justify-center"
                 />
               )}
-              <Button className={`mt-5 w-full ${CTA}`} onClick={() => picked && pickedQuote && buy.mutate({ pkg: picked, quoted: pickedQuote })} disabled={blocked}>
+              <Button className={`mt-5 w-full ${CTA}`} onClick={pay} disabled={blocked}>
                 {method === "balance" ? <Wallet aria-hidden="true" /> : <CreditCard aria-hidden="true" />}
                 {buy.isPending
-                  ? method === "balance" ? "Paying…" : copy("Menyiapkan pembayaran…", "Starting payment…")
+                  ? method === "balance" ? copy("Memproses pembayaran…", "Paying…") : copy("Menyiapkan pembayaran…", "Starting payment…")
                   : method === "balance" ? copy("Bayar dari saldo", "Pay from balance") : copy("Lanjut ke pembayaran", "Continue to payment")}
               </Button>
             </div>

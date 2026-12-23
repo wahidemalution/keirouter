@@ -35,7 +35,7 @@ const STATUS_LABEL = ORDER_STATUS_LABEL;
 
 /** Whether an order matches a lowercase search across who paid and which payment it is. */
 function orderMatches(o: PaymentOrderAdmin, q: string): boolean {
-  return [o.user_email, o.google_sub, o.key_display, o.key_id, o.order_id, o.provider_payment_id, STATUS_LABEL[o.status] ?? o.status, String(o.amount_idr)].some((v) =>
+  return [o.user_email, o.google_sub, o.key_display, o.key_id, o.order_id, o.provider_payment_id, o.coupon_code, STATUS_LABEL[o.status] ?? o.status, String(o.amount_idr)].some((v) =>
     v?.toLowerCase().includes(q),
   );
 }
@@ -184,7 +184,10 @@ export function PortalOrders({ product, searchable = false }: { product?: "token
                       <p className="font-mono text-[11px] text-fg-muted">{o.provider_payment_id}</p>
                     </td>
                     <td className="px-4 py-2.5 font-mono text-[12px] text-fg-muted">{o.key_display || o.key_id}</td>
-                    <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">{idr(o.amount_idr)}</td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">
+                      {idr(o.amount_idr)}
+                      {o.coupon_code && <p className="text-[11px] text-fg-muted">Coupon <span className="font-mono">{o.coupon_code}</span></p>}
+                    </td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right font-semibold tabular-nums">
                       {o.product === "hosting" || o.product === "token" ? <span className="font-normal text-fg-muted">-</span> : usd(o.credit_usd)}
                     </td>

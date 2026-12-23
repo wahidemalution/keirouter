@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mydisha/keirouter/backend/internal/budget"
+	"github.com/mydisha/keirouter/backend/internal/hosting"
 	"github.com/mydisha/keirouter/backend/internal/payment"
 	"github.com/mydisha/keirouter/backend/internal/store"
 	"github.com/mydisha/keirouter/backend/internal/tokenpkg"
@@ -288,6 +289,7 @@ type createTokenOrderRequest struct {
 	// the buyer was shown; another price refuses with price_changed.
 	ExpectedPayMicros *int64 `json:"expected_pay_micros"`
 	ExpectedPayIDR    *int64 `json:"expected_pay_idr"`
+	CouponCode        string `json:"coupon_code"`
 }
 
 var errTermsNotAccepted = newAPIErr(http.StatusBadRequest, "terms_not_accepted", "accept the current token package terms first")
@@ -337,6 +339,12 @@ func (s *Server) handlePortalCreateTokenOrder(w http.ResponseWriter, r *http.Req
 		fail(aerr)
 		return
 	}
+	body.CouponCode = hosting.NormalizeCouponCode(body.CouponCode)
+	if body.CouponCode != "" && !s.allowTokenCoupon(u.GoogleSub) {
+		w.Header().Set("Retry-After", "60")
+		fail(errTokenCouponRate)
+		return
+	}
 	if !s.turnstileVerify(w, r, body.TurnstileToken) {
 		return
 	}
@@ -345,7 +353,7 @@ func (s *Server) handlePortalCreateTokenOrder(w http.ResponseWriter, r *http.Req
 		res, aerr := s.buyTokenPackageFromBalance(r.Context(), u, balanceOrderInput{
 			PackageID: body.PackageID, TargetKeyID: body.KeyID, NewKeyName: body.KeyName,
 			TermsVersion: body.TermsVersion, IdempotencyKey: idem, Source: store.OrderSourcePortal,
-			ExpectedPayMicros: body.ExpectedPayMicros,
+			ExpectedPayMicros: body.ExpectedPayMicros, CouponCode: body.CouponCode,
 		})
 		if aerr != nil {
 			fail(aerr)
@@ -385,6 +393,7 @@ func tokenOrderAuditDetails(o store.PaymentOrder, keyID string) map[string]strin
 		"amount_idr":     strconv.FormatInt(o.AmountIDR, 10),
 		"discount_pct":   strconv.Itoa(o.DiscountPct),
 		"balance_micros": strconv.FormatInt(o.BalanceMicros, 10),
+		"coupon_code":    o.CouponCode,
 	}
 }
 
@@ -452,7 +461,7 @@ func (s *Server) checkoutTokenOrder(r *http.Request, u store.PortalUser, body cr
 	existing, err := s.db.PaymentOrders().GetByIdempotencyKey(ctx, idem)
 	if err == nil {
 		if existing.KeyID != payg.ID || existing.GoogleSub != u.GoogleSub || existing.Product != store.ProductToken || existing.PayMethod == store.PayMethodBalance ||
-			existing.TokenPackageID != pkgID || !target.matches(existing) {
+			existing.TokenPackageID != pkgID || existing.CouponCode != body.CouponCode || !target.matches(existing) {
 			return o, false, errIdempotencyConflict
 		}
 		return existing, false, nil
@@ -493,12 +502,21 @@ func (s *Server) checkoutTokenOrder(r *http.Request, u store.PortalUser, body cr
 	} else if aerr != nil {
 		return o, false, aerr
 	}
-	pay, err := discountedIDR(pkg.PriceIDR, fresh.TokenDiscountPct)
+	var coupon *store.HostingCoupon
+	couponID, couponHeld := "", false
+	if body.CouponCode != "" {
+		c, held, aerr := s.tokenCouponFor(ctx, fresh, pkg, body.CouponCode, now)
+		if aerr != nil {
+			return o, false, aerr
+		}
+		coupon, couponID, couponHeld = &c, c.ID, held
+	}
+	pay, _, err := s.tokenPriceIDR(pkg, fresh, coupon)
 	if err != nil {
 		return o, false, s.internalAPIErr(err)
 	}
 	if body.ExpectedPayIDR != nil && *body.ExpectedPayIDR != pay {
-		return o, false, s.gatewayPriceChanged(ctx, fresh, pkg, pay)
+		return o, false, s.gatewayPriceChanged(ctx, fresh, pkg, coupon, pay)
 	}
 	if pay < s.cfg.Payment.MinTopupIDR {
 		return o, false, newAPIErr(http.StatusBadRequest, "below_gateway_minimum",
@@ -509,9 +527,14 @@ func (s *Server) checkoutTokenOrder(r *http.Request, u store.PortalUser, body cr
 	if err != nil {
 		return o, false, s.internalAPIErr(err)
 	}
-	checkout := tokenCheckout{sub: fresh.GoogleSub, pkg: pkg, payIDR: pay, discountPct: fresh.TokenDiscountPct, target: target}
+	checkout := tokenCheckout{sub: fresh.GoogleSub, pkg: pkg, payIDR: pay, discountPct: fresh.TokenDiscountPct, couponID: couponID, target: target}
 	if open, found := s.openTokenOrder(orders, checkout, now); found {
 		return open, false, nil
+	}
+	if couponHeld {
+		// The hold belongs to another open link of this user: a second link
+		// with the same coupon could be paid as well.
+		return o, false, errTokenCoupon(hosting.CouponPending)
 	}
 	if target.keyID == "" {
 		// Each payable new-key link may still become a key, so it counts
@@ -531,9 +554,15 @@ func (s *Server) checkoutTokenOrder(r *http.Request, u store.PortalUser, body cr
 	p := s.cfg.Payment
 	orderID := uuid.NewString()
 	base := s.publicBaseURL(r)
+	linkHours := p.ExpiresInHours
+	if coupon != nil {
+		// The link holds one use of the coupon until it expires, so it gets
+		// the gateway's shortest lifetime.
+		linkHours = 1
+	}
 	link, err := s.paymentClient.CreatePayment(ctx, payment.CreateRequest{
 		OrderID: orderID, AmountIDR: pay, Currency: "IDR",
-		ExpiresInHours:        p.ExpiresInHours,
+		ExpiresInHours:        linkHours,
 		SuccessReturnURL:      base + "/portal/token?status=success",
 		CancelReturnURL:       base + "/portal/token?status=cancel",
 		PaymentMethodTypeCode: p.PaymentMethodTypeCode,
@@ -545,7 +574,7 @@ func (s *Server) checkoutTokenOrder(r *http.Request, u store.PortalUser, body cr
 	now = time.Now()
 	expires := link.ExpiresAt
 	if _, perr := time.Parse(time.RFC3339, expires); perr != nil {
-		expires = now.Add(time.Duration(paymentLinkHours(p.ExpiresInHours)) * time.Hour).UTC().Format(time.RFC3339)
+		expires = now.Add(time.Duration(paymentLinkHours(linkHours)) * time.Hour).UTC().Format(time.RFC3339)
 	}
 	o = store.PaymentOrder{
 		ID: orderID, TenantID: adminTenant, KeyID: payg.ID, GoogleSub: fresh.GoogleSub,
@@ -560,7 +589,13 @@ func (s *Server) checkoutTokenOrder(r *http.Request, u store.PortalUser, body cr
 		Source: store.OrderSourcePortal, PayMethod: store.PayMethodGateway,
 		TokenKeyID: target.keyID, TokenKeyName: targetName, TokenNewKey: target.keyID == "",
 	}
-	if err := s.db.PaymentOrders().Create(ctx, o); err != nil {
+	if coupon != nil {
+		o.CouponID, o.CouponCode = coupon.ID, coupon.Code
+	}
+	if err := s.createTokenOrder(ctx, o, now); err != nil {
+		if reject := couponReserveRejection(err); reject != "" {
+			return store.PaymentOrder{}, false, errTokenCoupon(reject)
+		}
 		// Another user's order may hold this idempotency key.
 		if existing, gerr := s.db.PaymentOrders().GetByIdempotencyKey(ctx, idem); gerr == nil && existing.ID != orderID {
 			return store.PaymentOrder{}, false, errIdempotencyConflict
@@ -572,12 +607,15 @@ func (s *Server) checkoutTokenOrder(r *http.Request, u store.PortalUser, body cr
 
 // gatewayPriceChanged is the price_changed refusal of a gateway checkout.
 // Without a rate the quote still names the rupiah price; its USD fields are 0.
-func (s *Server) gatewayPriceChanged(ctx context.Context, u store.PortalUser, pkg store.TokenPackage, pay int64) *apiErr {
-	q, err := s.quoteTokenPackage(ctx, u, pkg)
+func (s *Server) gatewayPriceChanged(ctx context.Context, u store.PortalUser, pkg store.TokenPackage, coupon *store.HostingCoupon, pay int64) *apiErr {
+	q, err := s.quoteTokenPackage(ctx, u, pkg, coupon)
 	if err != nil {
 		q = tokenQuote{
 			PackageID: pkg.ID, NormalIDR: pkg.PriceIDR, PayIDR: pay, DiscountPct: u.TokenDiscountPct,
 			GatewayAllowed: pay >= s.cfg.Payment.MinTopupIDR,
+		}
+		if coupon != nil {
+			q.CouponCode = coupon.Code
 		}
 	}
 	return errPriceChanged(q)
@@ -608,12 +646,13 @@ type tokenCheckout struct {
 	pkg         store.TokenPackage
 	payIDR      int64
 	discountPct int
+	couponID    string
 	target      tokenCheckoutTarget
 }
 
 // openTokenOrder returns the newest gateway order of c's package whose
 // payment link can still be paid and that matches c in full: the package
-// terms copied at checkout, the price, the discount and the target. An order
+// terms copied at checkout, the price, the discount, the coupon and the target. An order
 // that differs in any of them is left alone, so a checkout after an admin
 // edit or a discount change pays the new terms.
 func (s *Server) openTokenOrder(orders []store.PaymentOrder, c tokenCheckout, now time.Time) (store.PaymentOrder, bool) {
@@ -625,7 +664,7 @@ func (s *Server) openTokenOrder(orders []store.PaymentOrder, c tokenCheckout, no
 			o.TokenPackageID != pkg.ID || o.TokenFamilyID != pkg.FamilyID || !s.paymentLinkOpen(o, now) {
 			continue
 		}
-		if o.AmountIDR != c.payIDR || o.BaseAmountIDR != pkg.PriceIDR || o.DiscountPct != c.discountPct ||
+		if o.AmountIDR != c.payIDR || o.BaseAmountIDR != pkg.PriceIDR || o.DiscountPct != c.discountPct || o.CouponID != c.couponID ||
 			o.TokenKind != string(pkg.Kind) || o.TokenAmount != pkg.Tokens || o.TokenDays != pkg.Days ||
 			!sameLimit(o.TokenRPMLimit, pkg.RPMLimit) || !sameLimit(o.TokenConcurrencyLimit, pkg.ConcurrencyLimit) {
 			continue

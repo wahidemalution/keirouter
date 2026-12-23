@@ -63,6 +63,16 @@ func (s *Server) markTokenOrderPaid(ctx context.Context, order store.PaymentOrde
 	if err != nil {
 		return false, err
 	}
+	if order.CouponID != "" {
+		counted, err := s.db.HostingCoupons().ConsumeOnTx(ctx, tx, order.ID, now)
+		if err != nil {
+			return false, err
+		}
+		if !counted {
+			s.log.Warn("token: paid coupon order could not be counted against the coupon",
+				"order", order.ID, "coupon", order.CouponCode)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
@@ -336,6 +346,12 @@ func (s *Server) markTokenOrderManualOnTx(ctx context.Context, tx *sql.Tx, order
 	moved, err := s.db.PaymentOrders().TransitionFromOnTx(ctx, tx, order.ID, store.PaymentSettleable, store.PaymentManual, actor, reason, time.Now().UTC().Format(time.RFC3339))
 	if err != nil || !moved {
 		return false, err
+	}
+	if order.CouponID != "" {
+		// The payment is refunded, so the coupon use goes back too.
+		if _, err := s.db.HostingCoupons().ReleaseOnTx(ctx, tx, order.ID, time.Now()); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err

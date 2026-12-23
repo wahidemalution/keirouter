@@ -51,7 +51,7 @@ func couponHoldUntil(expiresAt time.Time) time.Time {
 // Lapsed holds on the coupon are released first so they do not block it.
 func (s *Server) lookupHostingCoupon(ctx context.Context, code, keyID string, now time.Time) (store.HostingCoupon, string, error) {
 	repo := s.db.HostingCoupons()
-	c, err := repo.GetByCode(ctx, code)
+	c, err := repo.GetByCode(ctx, store.ProductHosting, code)
 	if errors.Is(err, store.ErrNotFound) {
 		return store.HostingCoupon{}, hosting.CouponNotFound, nil
 	}
@@ -65,11 +65,11 @@ func (s *Server) lookupHostingCoupon(ctx context.Context, code, keyID string, no
 			return store.HostingCoupon{}, "", err
 		}
 	}
-	used, err := repo.HasLiveRedemption(ctx, c.ID, keyID)
+	live, err := repo.LiveRedemption(ctx, c.ID, keyID)
 	if err != nil {
 		return store.HostingCoupon{}, "", err
 	}
-	if used {
+	if live != "" {
 		return store.HostingCoupon{}, hosting.CouponAlreadyUsed, nil
 	}
 	if reject := hosting.CouponUsable(c, now); reject != "" {
@@ -185,6 +185,22 @@ func (s *Server) mountHostingCoupons(r chi.Router) {
 	r.Delete("/hosting/coupons/{id}", s.adminDeleteHostingCoupon)
 }
 
+func (s *Server) adminListHostingCoupons(w http.ResponseWriter, r *http.Request) {
+	s.adminListCoupons(w, r, store.ProductHosting)
+}
+
+func (s *Server) adminCreateHostingCoupon(w http.ResponseWriter, r *http.Request) {
+	s.adminCreateCoupon(w, r, store.ProductHosting)
+}
+
+func (s *Server) adminUpdateHostingCoupon(w http.ResponseWriter, r *http.Request) {
+	s.adminUpdateCoupon(w, r, store.ProductHosting)
+}
+
+func (s *Server) adminDeleteHostingCoupon(w http.ResponseWriter, r *http.Request) {
+	s.adminDeleteCoupon(w, r, store.ProductHosting)
+}
+
 func hostingCouponView(c store.HostingCoupon, now time.Time) map[string]any {
 	remaining := -1 // unlimited
 	if c.MaxUses > 0 {
@@ -201,8 +217,13 @@ func hostingCouponView(c store.HostingCoupon, now time.Time) map[string]any {
 	case hosting.CouponExhausted:
 		state = "exhausted"
 	}
+	packages := c.PackageIDs
+	if packages == nil {
+		packages = []string{}
+	}
 	return map[string]any{
 		"id":             c.ID,
+		"package_ids":    packages,
 		"code":           c.Code,
 		"kind":           c.Kind,
 		"discount_type":  c.DiscountType,
@@ -222,13 +243,13 @@ func hostingCouponView(c store.HostingCoupon, now time.Time) map[string]any {
 	}
 }
 
-func (s *Server) adminListHostingCoupons(w http.ResponseWriter, r *http.Request) {
+func (s *Server) adminListCoupons(w http.ResponseWriter, r *http.Request, product string) {
 	now := time.Now()
 	// Show true remaining counts: give back holds whose payment lapsed.
 	if _, err := s.db.HostingCoupons().ReleaseExpired(r.Context(), "", now); err != nil {
-		s.log.Warn("hosting: release lapsed coupon holds failed", "err", err)
+		s.log.Warn("coupons: release lapsed coupon holds failed", "err", err)
 	}
-	list, err := s.db.HostingCoupons().List(r.Context())
+	list, err := s.db.HostingCoupons().List(r.Context(), product)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
@@ -251,6 +272,8 @@ type hostingCouponRequest struct {
 	ExpiresAt     string `json:"expires_at"`
 	Active        *bool  `json:"active"`
 	Note          string `json:"note"`
+	// PackageIDs limits a token coupon to those packages; empty is all.
+	PackageIDs []string `json:"package_ids"`
 }
 
 func parseCouponTime(field, v string) (time.Time, error) {
@@ -280,18 +303,31 @@ func couponFromRequest(body hostingCouponRequest, c *store.HostingCoupon) error 
 	if body.Active != nil {
 		c.Active = *body.Active
 	}
+	if c.Product == store.ProductToken {
+		if c.Kind != store.CouponKindDiscount {
+			return errors.New("a token package coupon is a discount: kind must be discount")
+		}
+		c.PackageIDs = body.PackageIDs
+	}
 	return hosting.ValidateCoupon(c)
 }
 
-func (s *Server) adminCreateHostingCoupon(w http.ResponseWriter, r *http.Request) {
+func (s *Server) adminCreateCoupon(w http.ResponseWriter, r *http.Request, product string) {
 	var body hostingCouponRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
 	now := time.Now()
-	c := store.HostingCoupon{ID: uuid.NewString(), Active: true, CreatedAt: now, UpdatedAt: now}
+	c := store.HostingCoupon{ID: uuid.NewString(), Product: product, Active: true, CreatedAt: now, UpdatedAt: now}
 	if err := couponFromRequest(body, &c); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if msg, err := s.checkCouponPackages(r.Context(), c, nil); err != nil {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	} else if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	if err := s.db.HostingCoupons().Create(r.Context(), c); err != nil {
@@ -305,13 +341,16 @@ func (s *Server) adminCreateHostingCoupon(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusCreated, hostingCouponView(c, now))
 }
 
-func (s *Server) adminUpdateHostingCoupon(w http.ResponseWriter, r *http.Request) {
+func (s *Server) adminUpdateCoupon(w http.ResponseWriter, r *http.Request, product string) {
 	var body hostingCouponRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
 	repo := s.db.HostingCoupons()
 	c, err := repo.Get(r.Context(), chi.URLParam(r, "id"))
+	if err == nil && c.Product != product {
+		err = store.ErrNotFound
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "coupon not found")
@@ -320,8 +359,16 @@ func (s *Server) adminUpdateHostingCoupon(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
 		return
 	}
+	had := c.PackageIDs
 	if err := couponFromRequest(body, &c); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if msg, err := s.checkCouponPackages(r.Context(), c, had); err != nil {
+		writeError(w, http.StatusInternalServerError, sanitizeError(s.log, err, "internal server error"))
+		return
+	} else if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	if err := repo.Update(r.Context(), c); err != nil {
@@ -340,8 +387,15 @@ func (s *Server) adminUpdateHostingCoupon(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, hostingCouponView(updated, time.Now()))
 }
 
-func (s *Server) adminDeleteHostingCoupon(w http.ResponseWriter, r *http.Request) {
-	err := s.db.HostingCoupons().Delete(r.Context(), chi.URLParam(r, "id"))
+func (s *Server) adminDeleteCoupon(w http.ResponseWriter, r *http.Request, product string) {
+	repo := s.db.HostingCoupons()
+	c, err := repo.Get(r.Context(), chi.URLParam(r, "id"))
+	if err == nil && c.Product != product {
+		err = store.ErrNotFound
+	}
+	if err == nil {
+		err = repo.Delete(r.Context(), c.ID)
+	}
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true})

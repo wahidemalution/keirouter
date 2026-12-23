@@ -355,6 +355,9 @@ func (s *Server) orderView(o store.PaymentOrder) map[string]any {
 		"created_at": o.CreatedAt, "paid_at": o.PaidAt,
 		"product": productOrCredit(o.Product),
 	}
+	if o.CouponCode != "" {
+		v["coupon_code"] = o.CouponCode
+	}
 	if s.creditLinkOpen(o, time.Now()) {
 		v["payable"] = true
 		v["payment_link_url"] = o.PaymentLinkURL

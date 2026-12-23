@@ -81,10 +81,13 @@ type tokenOrderView struct {
 	DiscountPct int     `json:"discount_pct"`
 	AmountIDR   int64   `json:"amount_idr"`
 	BalanceUSD  float64 `json:"balance_usd"`
-	Status      string  `json:"status"`
-	TokenKeyID  string  `json:"token_key_id"`
-	CreatedAt   string  `json:"created_at"`
-	PaidAt      *string `json:"paid_at"`
+	// CouponIDR is what CouponCode took off after the user discount.
+	CouponCode string  `json:"coupon_code,omitempty"`
+	CouponIDR  int64   `json:"coupon_idr,omitempty"`
+	Status     string  `json:"status"`
+	TokenKeyID string  `json:"token_key_id"`
+	CreatedAt  string  `json:"created_at"`
+	PaidAt     *string `json:"paid_at"`
 }
 
 // tokenOrderPage is one page of a user's token orders.
@@ -104,6 +107,8 @@ type tokenQuoteJSON struct {
 	BalanceMicros      int64  `json:"balance_micros"`
 	BalanceAfterMicros int64  `json:"balance_after_micros"`
 	GatewayAllowed     bool   `json:"gateway_allowed"`
+	CouponCode         string `json:"coupon_code,omitempty"`
+	CouponIDR          int64  `json:"coupon_idr,omitempty"`
 }
 
 func (q tokenQuote) json() tokenQuoteJSON {
@@ -111,6 +116,7 @@ func (q tokenQuote) json() tokenQuoteJSON {
 		PackageID: q.PackageID, NormalIDR: q.NormalIDR, PayIDR: q.PayIDR, DiscountPct: q.DiscountPct,
 		PayMicros: q.PayMicros, RateMicros: q.RateMicros, BalanceMicros: q.BalanceMicros,
 		BalanceAfterMicros: q.BalanceAfterMicros, GatewayAllowed: q.GatewayAllowed,
+		CouponCode: q.CouponCode, CouponIDR: q.CouponIDR,
 	}
 }
 
@@ -355,7 +361,7 @@ func (s *Server) deleteTokenKey(ctx context.Context, sub, keyID string) *apiErr 
 }
 
 // quoteTokenOrder prices packageID for the portal user sub right now.
-func (s *Server) quoteTokenOrder(ctx context.Context, sub, packageID string) (tokenQuote, *apiErr) {
+func (s *Server) quoteTokenOrder(ctx context.Context, sub, packageID, couponCode string) (tokenQuote, *apiErr) {
 	settings, err := tokenpkg.Load(ctx, s.db.Settings())
 	if err != nil {
 		return tokenQuote{}, s.internalAPIErr(err)
@@ -378,7 +384,15 @@ func (s *Server) quoteTokenOrder(ctx context.Context, sub, packageID string) (to
 	if err != nil {
 		return tokenQuote{}, s.internalAPIErr(err)
 	}
-	q, err := s.quoteTokenPackage(ctx, user, pkg)
+	var coupon *store.HostingCoupon
+	if couponCode != "" {
+		c, _, aerr := s.tokenCouponFor(ctx, user, pkg, couponCode, time.Now())
+		if aerr != nil {
+			return tokenQuote{}, aerr
+		}
+		coupon = &c
+	}
+	q, err := s.quoteTokenPackage(ctx, user, pkg, coupon)
 	var aerr *apiErr
 	if errors.As(err, &aerr) {
 		return tokenQuote{}, aerr
@@ -436,6 +450,12 @@ func tokenOrderViewOf(o store.PaymentOrder, packageNames map[string]string) toke
 		Source: o.Source, PayMethod: o.PayMethod, NormalIDR: normal, DiscountPct: o.DiscountPct,
 		AmountIDR: o.AmountIDR, Status: string(o.Status), TokenKeyID: o.TokenKeyID,
 		CreatedAt: o.CreatedAt.UTC().Format(time.RFC3339),
+	}
+	if o.CouponCode != "" {
+		v.CouponCode = o.CouponCode
+		if before, err := discountedIDR(normal, o.DiscountPct); err == nil {
+			v.CouponIDR = max(before-o.AmountIDR, 0)
+		}
 	}
 	if v.Source == "" {
 		v.Source = store.OrderSourcePortal
