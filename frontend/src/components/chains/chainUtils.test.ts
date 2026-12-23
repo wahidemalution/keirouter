@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoMarketSlug, imageSellPrice, formatImagePrice, checkImageCost, imageMarkupProblem, imageStepProblem, imageFamily, showsImagePrice, deriveCacheRates, resolveSurplusProvider, discountStepPreview, estimateFromOfficial, reconcileDraftEstimate, EMPTY_FALLBACK_PRICE, fallbackPriceDraft, fallbackPricePayload, fallbackPricePreview, makeDraftStep, staticStepPreview, stepKey, stepPayload, surplusProviderOf, toDraftSteps, cnyDraftToUSD } from "./chainUtils.ts";
+import { autoMarketSlug, imageSellPrice, formatImagePrice, checkImageCost, imageMarkupProblem, imageStepProblem, imageFamily, showsImagePrice, deriveCacheRates, resolveSurplusProvider, discountStepPreview, estimateFromOfficial, percentOfOfficial, stepOfficialPrice, reconcileDraftEstimate, EMPTY_FALLBACK_PRICE, fallbackPriceDraft, fallbackPricePayload, fallbackPricePreview, makeDraftStep, staticStepPreview, stepKey, stepPayload, surplusProviderOf, toDraftSteps, cnyDraftToUSD } from "./chainUtils.ts";
 
 test("deriveCacheRates derives write 1.25x and read 0.1x from input", () => {
   assert.deepEqual(deriveCacheRates(2, { cacheWritePerM: 0, cacheReadPerM: 0 }), {
@@ -453,4 +453,26 @@ test("reconcileDraftEstimate uses any set multiplier, as the gateway does, even 
   const big = reconcileDraftEstimate(discountDraft({ staticInputPerM: "1", staticOutputPerM: "2", staticCacheReadPerM: "", staticCacheWritePerM: "", costMultiplier: "1.5" }));
   assert.equal(big.staticInputPerM, "1.5");
   assert.equal(big.staticOutputPerM, "3");
+});
+
+const listed = { input_per_m: 0.15, output_per_m: 0.6, cache_read_per_m: 0.003, cache_write_per_m: null };
+
+test("stepOfficialPrice prefers the chain's manual price and keeps the listing's cache ratio", () => {
+  assert.deepEqual(stepOfficialPrice(null, listed), listed);
+  const manual = stepOfficialPrice({ input: 0.3, output: 1.2 }, listed);
+  assert.deepEqual(manual, { input_per_m: 0.3, output_per_m: 1.2, cache_read_per_m: 0.006, cache_write_per_m: null });
+  assert.deepEqual(estimateFromOfficial(manual!, 10), { staticInputPerM: "0.03", staticOutputPerM: "0.12", staticCacheReadPerM: "0.0006", staticCacheWritePerM: "" });
+});
+
+test("stepOfficialPrice works without a listing and converts to CNY", () => {
+  assert.deepEqual(stepOfficialPrice({ input: 0.3, output: 1.2 }, null), { input_per_m: 0.3, output_per_m: 1.2, cache_read_per_m: null, cache_write_per_m: null });
+  assert.equal(stepOfficialPrice(null, null), null);
+  assert.deepEqual(stepOfficialPrice({ input: 0.3, output: 1.2 }, listed, 7), { input_per_m: 2.1, output_per_m: 8.4, cache_read_per_m: 0.042, cache_write_per_m: null });
+});
+
+test("percentOfOfficial reads a typed rate against the official one", () => {
+  assert.equal(percentOfOfficial("0.0225", 0.3), 7.5);
+  assert.equal(percentOfOfficial("", 0.3), null);
+  assert.equal(percentOfOfficial("abc", 0.3), null);
+  assert.equal(percentOfOfficial("0.03", undefined), null);
 });

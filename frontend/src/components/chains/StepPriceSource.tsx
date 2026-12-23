@@ -1,12 +1,12 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useId, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button, Field, Input, Select } from "../ui";
 import { DiscountPriceFields } from "./DiscountPriceFields";
 import { FieldMessage } from "./FieldMessage";
 import { RateGroup, SyntaxHelp } from "./RateGroup";
-import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, checkImageCost, estimateFromOfficial, reconcileDraftEstimate, formatImagePrice, imageFamily, imageSellPrice, imageStepProblem, showsImagePrice, type DraftChainStep, type StepPriceSource as Source, staticStepPreview, cnyDraftToUSD } from "./chainUtils";
+import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, checkImageCost, estimateFromOfficial, percentOfOfficial, stepOfficialPrice, reconcileDraftEstimate, formatImagePrice, imageFamily, imageSellPrice, imageStepProblem, showsImagePrice, type DraftChainStep, type StepPriceSource as Source, staticStepPreview, cnyDraftToUSD } from "./chainUtils";
 
 const focusRing = "peer-focus-visible:ring-2 peer-focus-visible:ring-accent-500";
 
@@ -41,72 +41,105 @@ function isAnyFormOf(current: string, suggested: string): boolean {
   return !!trusted && !!any && trusted[1].toLowerCase() === any[1].toLowerCase() && trusted[2] === any[2];
 }
 
+/** The chain's manual official price: undefined when it is off, null while it
+ * is on but not filled in correctly. */
+export type ManualOfficial = { input: number; output: number } | null | undefined;
+
+// useStepOfficial resolves the official price a cost-lookup step is estimated
+// from: the chain's manual one, else the model's models.dev listing.
+function useStepOfficial(model: string, manual: ManualOfficial, cnyRate: number | null | undefined, enabled: boolean) {
+  const listing = useQuery({
+    queryKey: ["model-reference", model],
+    queryFn: () => api.modelReference(model),
+    enabled: enabled && model !== "",
+    retry: false,
+    staleTime: 5 * 60_000,
+  });
+  const noRate = cnyRate === null;
+  const price = manual === null || noRate ? null : stepOfficialPrice(manual ?? null, listing.data ?? null, cnyRate ?? 1);
+  return { price, listing, noRate };
+}
+
 // EstimateFill writes a cost-lookup step's estimated rates as a percent of the
-// models.dev official price. On a CNY provider the USD price is converted at
-// the provider rate, since step prices there are entered in CNY.
-function EstimateFill({ model, cnyRate, onFill }: {
+// official price, and names that price. On a CNY provider the USD price is
+// converted at the provider rate, since step prices there are entered in CNY.
+function EstimateFill({ model, manual, cnyRate, official, onFill }: {
   model: string;
+  manual: ManualOfficial;
   cnyRate?: number | null;
+  official: ReturnType<typeof useStepOfficial>;
   onFill: (rates: ReturnType<typeof estimateFromOfficial>) => void;
 }) {
   const uid = useId();
   const statusId = `${uid}-status`;
   const [percent, setPercent] = useState("");
-  const [filled, setFilled] = useState("");
   const pct = Number(percent);
   const pctOk = percent.trim() !== "" && Number.isFinite(pct) && pct > 0 && pct <= 100;
-  const cny = cnyRate !== undefined;
-  // latest guards a fetch that returns after the model changed or another step
-  // was selected: its price belongs to the old model and must not fill this step.
-  const latest = useRef<string | null>(model);
-  useEffect(() => {
-    latest.current = model;
-    setFilled("");
-    return () => { latest.current = null; };
-  }, [model]);
-  const fetchPrice = useMutation({
-    mutationFn: ({ model: m }: { model: string; pct: number }) => api.modelReference(m),
-    onSuccess: (ref, { model: m, pct }) => {
-      if (m !== latest.current) return;
-      onFill(estimateFromOfficial(ref, pct * (cny && cnyRate ? cnyRate : 1)));
-      const from = ref.provider ? `${m} (${ref.provider} listing)` : m;
-      setFilled(cny && cnyRate ? `Filled at ${pct}% of the official price of ${from}, converted at ¥${Number(cnyRate.toFixed(4))} per $1.` : `Filled at ${pct}% of the official price of ${from}.`);
-    },
-  });
-  // A result or error belongs to the model it was fetched for; once the step's
-  // model changes it no longer describes the rates.
-  const current = fetchPrice.variables?.model === model;
-  const blocked = !model ? "Pick a model first." : cny && !cnyRate ? "This provider has no CNY rate yet, so the USD price cannot be converted." : !pctOk && percent.trim() !== "" ? "Enter a percent above 0, up to 100." : "";
+  const { price, listing, noRate } = official;
+  // The manual price also waits for the listing: its cache rates come from there.
+  const loading = model !== "" && listing.isFetching;
+  const failed = !price && listing.isError;
+  const blocked = !model
+    ? "Pick a model first."
+    : noRate
+      ? "This provider has no CNY rate yet, so the USD price cannot be converted."
+      : manual === null
+        ? "Finish the manual official price on the Chain pricing tab first."
+        : !pctOk && percent.trim() !== ""
+          ? "Enter a percent above 0, up to 100."
+          : "";
+  const money = cnyRate === undefined ? usd : (v: number) => `¥${Number(v.toFixed(6))}`;
+  const source = manual ? "set on the Chain pricing tab" : listing.data?.provider ? `models.dev, ${listing.data.provider} listing` : "models.dev";
 
   return (
     <div className="space-y-1.5">
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="w-full">
-          <Field label="% of official" hint="20 sets every rate to 20% of the official price. Keep it at or above the real cost.">
-            <Input inputMode="decimal" value={percent} onChange={(event) => { setPercent(event.target.value); setFilled(""); }} placeholder="20" aria-invalid={(percent.trim() !== "" && !pctOk) || undefined} aria-describedby={statusId} />
-          </Field>
-        </div>
+      <div className="rounded-lg border border-line bg-subtle px-3 py-2" role="status">
+        <p className="text-[12px] text-fg-muted">Official price per 1M{price ? ` (${source})` : ""}</p>
+        {price ? (
+          <>
+            <p className="text-[13px] text-fg">
+              <span className="font-medium tabular-nums">{money(price.input_per_m)}</span> input · <span className="font-medium tabular-nums">{money(price.output_per_m)}</span> output
+            </p>
+            {(price.cache_read_per_m !== null || price.cache_write_per_m !== null) && (
+              <p className="text-[12px] leading-5 text-fg-muted">
+                {[
+                  price.cache_read_per_m !== null && `Cache read ${money(price.cache_read_per_m)}`,
+                  price.cache_write_per_m !== null && `cache write ${money(price.cache_write_per_m)}`,
+                ].filter(Boolean).join(" · ")}
+                {manual ? ", scaled from the models.dev listing" : ""}
+              </p>
+            )}
+            {cnyRate ? <p className="text-[12px] leading-5 text-fg-muted">Converted at ¥{Number(cnyRate.toFixed(4))} per $1.</p> : null}
+          </>
+        ) : (
+          <p className="text-[12px] leading-5 text-fg-muted">
+            {loading ? "Loading…" : failed ? "Not found on models.dev. Set it on the Chain pricing tab, or enter the estimate by hand." : "Not available yet."}
+          </p>
+        )}
+      </div>
+      <Field label="% of official" hint="Your cost as a percent of the official price: a 90% discount is 10. Keep it at or above the real cost.">
+        <Input inputMode="decimal" value={percent} onChange={(event) => setPercent(event.target.value)} placeholder="e.g. 20" aria-invalid={(percent.trim() !== "" && !pctOk) || undefined} aria-describedby={statusId} />
+      </Field>
+      {failed && !loading && blocked === "" ? (
+        <Button type="button" variant="secondary" onClick={() => void listing.refetch()} className="min-h-11 sm:min-h-9">Look up the price again</Button>
+      ) : (
         <Button
           type="button"
           variant="secondary"
-          onClick={() => fetchPrice.mutate({ model, pct })}
-          disabled={!pctOk || blocked !== "" || fetchPrice.isPending}
-          aria-busy={fetchPrice.isPending || undefined}
+          onClick={() => price && onFill(estimateFromOfficial(price, pct))}
+          disabled={!pctOk || blocked !== "" || loading || !price}
+          aria-busy={loading || undefined}
           aria-describedby={statusId}
           className="min-h-11 sm:min-h-9"
         >
-          {fetchPrice.isPending ? "Fetching price…" : "Fill from official price"}
+          {loading ? "Loading price…" : "Fill from official price"}
         </Button>
-      </div>
+      )}
       <div id={statusId} role="status">
         {blocked ? (
           <FieldMessage tone={model ? undefined : "muted"}>{blocked}</FieldMessage>
-        ) : current && fetchPrice.isError ? (
-          <FieldMessage>
-            {(fetchPrice.error instanceof Error && fetchPrice.error.message ? fetchPrice.error.message : "Could not load the official price").replace(/\.?$/, ".")} Enter the estimate by hand.
-          </FieldMessage>
-        ) : current && filled ? (
-          <FieldMessage tone="muted">{filled}</FieldMessage>
+        ) : percent.trim() === "" && price ? (
+          <FieldMessage tone="muted">Enter a percent to use the button.</FieldMessage>
         ) : null}
       </div>
     </div>
@@ -129,11 +162,13 @@ export function StepPriceSource({
   cnyRate,
   accounts = [],
   costLookup = false,
+  manualOfficial,
   onChange: emit,
 }: {
   step: DraftChainStep;
   /** The step provider bills from its usage log: the price is an estimate. */
   costLookup?: boolean;
+  manualOfficial?: ManualOfficial;
   /** Set on a CNY provider: the effective CNY per USD rate, null before the
    * first fetch. Undefined on a USD provider. */
   cnyRate?: number | null;
@@ -158,6 +193,15 @@ export function StepPriceSource({
     emit({ ...converted, ...next });
   };
   const sources = costLookup ? COST_LOOKUP_SOURCES : SOURCES;
+  const official = useStepOfficial(step.model.trim(), manualOfficial, cnyRate, costLookup && step.priceSource === "static");
+  // Always a text on a cost-lookup step: Field changes its markup when a hint
+  // appears, which would drop the focus after the first typed digit.
+  const shareHint = (raw: string, of: number | undefined) => {
+    if (!costLookup) return undefined;
+    if (!of) return "No official price";
+    const share = percentOfOfficial(raw, of);
+    return `${share === null ? "Official" : `${share}% of official`} ${cny ? "¥" : "$"}${Number(of.toFixed(6))}`;
+  };
   const markupPending = inheritedMarkup === null && step.stepMarkup.trim() === "";
   const cny = cnyRate !== undefined;
   const cur = cny ? "CNY" : "USD";
@@ -228,12 +272,12 @@ export function StepPriceSource({
         <DiscountPriceFields step={step} onChange={onChange} />
       ) : (
         <div className="space-y-2">
-          {costLookup && <EstimateFill model={step.model.trim()} cnyRate={cnyRate} onFill={onChange} />}
+          {costLookup && <EstimateFill model={step.model.trim()} manual={manualOfficial} cnyRate={cnyRate} official={official} onFill={onChange} />}
           <RateGroup legend={`Price per 1M (${cur})`}>
-            <Field label="Input">
+            <Field label="Input" hint={shareHint(step.staticInputPerM, official.price?.input_per_m)}>
               <Input inputMode="decimal" value={step.staticInputPerM} onChange={(event) => onChange({ staticInputPerM: event.target.value })} placeholder="0.5" aria-invalid={invalid || undefined} aria-describedby={previewId} />
             </Field>
-            <Field label="Output">
+            <Field label="Output" hint={shareHint(step.staticOutputPerM, official.price?.output_per_m)}>
               <Input inputMode="decimal" value={step.staticOutputPerM} onChange={(event) => onChange({ staticOutputPerM: event.target.value })} placeholder="2" aria-invalid={invalid || undefined} aria-describedby={previewId} />
             </Field>
             <Field label="Cache read" optional>

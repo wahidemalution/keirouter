@@ -901,6 +901,7 @@ export function ChainEditorPage() {
                 cnyRate={cnyRateFor(selectedStep.provider)}
                 accounts={accountsFor(selectedStep.provider)}
                 costLookup={costLookupFor(selectedStep.provider)}
+                manualOfficial={officialManual ? officialRef : undefined}
                 onChange={(next) => updateStep(selectedStep.id, next)}
               />
             </div>

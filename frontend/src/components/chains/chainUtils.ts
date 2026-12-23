@@ -327,6 +327,41 @@ export const estimateFromOfficial = (
   };
 };
 
+export interface OfficialPrice {
+  input_per_m: number;
+  output_per_m: number;
+  cache_read_per_m: number | null;
+  cache_write_per_m: number | null;
+}
+
+// stepOfficialPrice is the official price a step's estimate is measured
+// against, in the step's currency (rate is CNY per USD, 1 on a USD provider).
+// The chain's manual price wins over the models.dev listing. It has no cache
+// rates, so those keep the listing's ratio to its input price.
+export const stepOfficialPrice = (
+  manual: { input: number; output: number } | null,
+  listed: OfficialPrice | null,
+  rate = 1,
+): OfficialPrice | null => {
+  if (!manual && !listed) return null;
+  const cacheFactor = !manual ? rate : listed && listed.input_per_m > 0 ? (manual.input / listed.input_per_m) * rate : null;
+  const cache = (v: number | null | undefined) => (v == null || cacheFactor === null ? null : Number((v * cacheFactor).toPrecision(12)));
+  return {
+    input_per_m: Number(((manual?.input ?? listed!.input_per_m) * rate).toPrecision(12)),
+    output_per_m: Number(((manual?.output ?? listed!.output_per_m) * rate).toPrecision(12)),
+    cache_read_per_m: cache(listed?.cache_read_per_m),
+    cache_write_per_m: cache(listed?.cache_write_per_m),
+  };
+};
+
+// percentOfOfficial is a typed rate as a percent of the official one, to one
+// decimal; null when either is missing.
+export const percentOfOfficial = (raw: string, official: number | null | undefined): number | null => {
+  const v = parseOptional(raw);
+  if (v === undefined || !Number.isFinite(v) || v <= 0 || !official) return null;
+  return Number(((v / official) * 100).toFixed(1));
+};
+
 // reconcileDraftEstimate mirrors the gateway's ReconcileEstimate for a draft:
 // on a cost-lookup provider a discount step becomes a plain static estimate.
 // Rates scale by the cost multiplier whenever set (any number, as in Go),
