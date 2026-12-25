@@ -19,6 +19,7 @@ import {
 } from "../lib/api";
 import { REPORT_PERIODS } from "../lib/periods";
 import { formatDateTime, relDelta, type Delta } from "../lib/format";
+import { formatMarkup, requestMargin } from "../lib/requestMargin";
 import { cn } from "@/lib/utils";
 import { dashboard } from "../lib/dashboardRoutes";
 import { PageHeader } from "../components/Layout";
@@ -29,6 +30,7 @@ import { ProviderLogo } from "../components/ProviderLogo";
 import { TrafficCard } from "../components/charts/TrafficChart";
 import { TokenSavingsBreakdown, prettyClient } from "../components/SavingsBreakdown";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "../components/ui/sheet";
+import { InfoTip } from "../components/ui/tooltip";
 import { useToast } from "../components/Toast";
 
 // Health telemetry is windowed differently from usage; pick the closest range.
@@ -1073,8 +1075,8 @@ function RecentRequests({
                     <th scope="col" className={TH}>User</th>
                     <th scope="col" className={TH}>Model</th>
                     <th scope="col" className={cn(TH, "text-right")}>Tokens in → out</th>
-                    <th scope="col" className={cn(TH, "text-right")}>Cost</th>
-                    <th scope="col" className={cn(TH, "text-right")}>Discount</th>
+                    <th scope="col" className={cn(TH, "pr-8 text-right")}>Cost</th>
+                    <th scope="col" className={cn(TH, "pl-2 text-right")}>Discount</th>
                     <th scope="col" className={cn(TH, "text-right")}>Latency</th>
                   </tr>
                 </thead>
@@ -1139,11 +1141,12 @@ function RecentRequests({
                         ) : (
                           <Cell main={`${fmtInteger(r.prompt_tokens)} → ${fmtInteger(r.completion_tokens)}`} sub={tokenNotes || undefined} />
                         )}
-                        <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">
+                        <td className="relative whitespace-nowrap py-2.5 pl-4 pr-8 text-right tabular-nums">
                           <div className={cn(r.pricing_status === "missing" ? "text-warn" : "text-fg")}>{requestCharged(r)}</div>
                           {r.pricing_status !== "priced" && r.pricing_status !== "missing" && <div className="text-[11.5px] text-fg-muted">{humanize(r.pricing_status)}</div>}
+                          <RequestCostTip record={r} />
                         </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">
+                        <td className="whitespace-nowrap py-2.5 pl-2 pr-4 text-right tabular-nums">
                           <RequestDiscount record={r} />
                         </td>
                         <Cell main={fmtMs(r.end_to_end_latency_ms)} sub={`upstream ${fmtMs(r.upstream_latency_ms)}`} />
@@ -1208,6 +1211,31 @@ function RequestDiscount({ record: r }: { record: RecentActivity }) {
   }
   if (r.discount_pct > 0) return <span className="font-medium text-ok">{r.discount_pct}% off</span>;
   return <span className="text-fg-muted">None</span>;
+}
+
+// RequestCostTip is the (i) beside a price: upstream cost, what the customer
+// pays, and the markup between them.
+function RequestCostTip({ record: r }: { record: RecentActivity }) {
+  const margin = requestMargin(r);
+  if (!margin) return null;
+  return (
+    // Without this a click on the icon, or on the open tip, also opens the row's drawer.
+    <span className="absolute right-1 top-1/2 -translate-y-1/2" onClick={(e) => e.stopPropagation()}>
+      <InfoTip label="this request's cost" side="left">
+        <span className="grid grid-cols-[auto_auto] gap-x-4 gap-y-1 py-1 tabular-nums">
+          <span>Upstream cost</span>
+          <span className="text-right font-medium">{fmtUSD(margin.upstream)}</span>
+          <span>Customer pays</span>
+          <span className="text-right font-medium">{fmtUSD(margin.charged)}</span>
+          <span>{margin.profit < 0 ? "Loss" : "Profit"}</span>
+          <span className="text-right font-medium">{fmtUSD(Math.abs(margin.profit))}</span>
+          <span>Markup</span>
+          <span className="text-right font-medium">{formatMarkup(margin.markupPct)}</span>
+          {margin.estimated && <span className="col-span-2">Estimated, not matched to the provider log.</span>}
+        </span>
+      </InfoTip>
+    </span>
+  );
 }
 
 function requestCharged(r: RecentActivity): string {
@@ -1355,6 +1383,7 @@ function RequestDetail({ record, onClose }: { record: RecentActivity; onClose: (
   const pricingUnavailable = record.pricing_status === "missing";
   const hasOptimization =
     flags.length > 0 || record.slim_tokens_saved > 0 || record.slim_bytes_saved > 0 || record.headroom_tokens_saved > 0 || record.headroom_bytes_saved > 0 || Boolean(record.slim_rules);
+  const margin = requestMargin(record);
   const charged = pricingUnavailable ? "Unpriced" : cacheHit ? "$0.00" : fmtUSD(record.cost_usd);
 
   const notices: RequestNotice[] = [];
@@ -1463,6 +1492,7 @@ function RequestDetail({ record, onClose }: { record: RecentActivity; onClose: (
                   ["User", record.user_email || "—"],
                   ["API key", mono(record.api_key_name || record.api_key_id || "—", "k")],
                   ["Client", record.client ? prettyClient(record.client) : "—"],
+                  ...(isFallback(record) ? [["Route", <FallbackBadge key="fb" record={record} />] as [string, ReactNode]] : []),
                   ["Account", record.account_label || mono(record.account_id || "—", "a")],
                 ]}
               />
@@ -1527,6 +1557,19 @@ function RequestDetail({ record, onClose }: { record: RecentActivity; onClose: (
                 </>
               )}
             </Group>
+
+            {margin && (
+              <Group icon={ICONS.spend} title="Margin" hint={margin.estimated ? "Estimated, not matched to the provider log" : undefined}>
+                <Rows
+                  rows={[
+                    ["Upstream cost", fmtUSD(margin.upstream)],
+                    ["Customer pays", fmtUSD(margin.charged)],
+                    [margin.profit < 0 ? "Loss" : "Profit", fmtUSD(Math.abs(margin.profit))],
+                    ["Markup", formatMarkup(margin.markupPct)],
+                  ]}
+                />
+              </Group>
+            )}
 
             <Group icon={ICONS.latency} title="Latency">
               <Rows
@@ -1612,17 +1655,6 @@ function RequestDetail({ record, onClose }: { record: RecentActivity; onClose: (
                     ["Cache write", fmtRate(record.cache_write_rate_per_m)],
                     ["Regular output", fmtRate(record.output_rate_per_m)],
                     ["Reasoning output", fmtRate(record.reasoning_rate_per_m)],
-                    ...(isFallback(record)
-                      ? ([
-                          ["Cheapest available", fmtRate(record.fallback_rate_per_m)],
-                          [
-                            "Route",
-                            <Badge key="fb" tone="warning">
-                              Fallback · billed {fmtRate(record.input_rate_per_m)} vs cheapest {fmtRate(record.fallback_rate_per_m)}
-                            </Badge>,
-                          ],
-                        ] as [string, ReactNode][])
-                      : []),
                   ]}
                 />
               )}
@@ -1751,22 +1783,19 @@ function Unavailable({ label, value, message }: { label: string; value: string; 
 
 // ── Badges ───────────────────────────────────────────────────────────────────
 
-// isFallback reports whether a request was served by a pricier fallback route
-// than the cheapest market slug available when it was dispatched.
+// isFallback reports whether an earlier attempt failed before this one. A
+// pricier step alone is not a fallback.
 function isFallback(record: RecentActivity) {
-  return record.fallback_rate_per_m > 0 && record.fallback_rate_per_m < record.input_rate_per_m;
+  return (record.fallback_count ?? 0) > 0;
+}
+
+function failedAttempts(record: RecentActivity) {
+  const n = record.fallback_count ?? 0;
+  return `${n} earlier ${n === 1 ? "attempt" : "attempts"} failed`;
 }
 
 function FallbackBadge({ record }: { record: RecentActivity }) {
-  return (
-    <span
-      title={`Served by a fallback route. Cheapest available $${record.fallback_rate_per_m.toFixed(2)}/M · billed $${record.input_rate_per_m.toFixed(2)}/M`}
-    >
-      <Badge tone="warning">
-        Fallback · ${record.fallback_rate_per_m.toFixed(2)}/M vs ${record.input_rate_per_m.toFixed(2)}/M
-      </Badge>
-    </span>
-  );
+  return <Badge tone="warning">Fallback · {failedAttempts(record)}</Badge>;
 }
 
 function StatusBadge({ status }: { status: UsageTerminalStatus }) {

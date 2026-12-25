@@ -67,6 +67,7 @@ func TestRecentAccurateIncludesKeyAccountAndClient(t *testing.T) {
 	require.NoError(t, db.Usage().RecordBatch(ctx, []UsageRecord{{
 		ID: "r1", TenantID: DefaultTenantID, APIKeyID: "key-1", AccountID: "acc-1", Client: "claude-code", ChainID: "chain-1",
 		Provider: "anthropic", Model: "m", Status: "success", CreatedAt: now,
+		CostNanos: 98_601, UpstreamCostNanos: 58_000, ReconcileStatus: "pending", FallbackCount: 2,
 	}, {
 		ID: "r2", TenantID: DefaultTenantID, Provider: "anthropic", Model: "m", Status: "success", CreatedAt: now.Add(-time.Second),
 	}}))
@@ -78,6 +79,11 @@ func TestRecentAccurateIncludesKeyAccountAndClient(t *testing.T) {
 	require.Equal(t, "acc-1", recent[0].AccountID)
 	require.Equal(t, "claude-code", recent[0].Client)
 	require.Equal(t, "chain-1", recent[0].ChainID)
+	require.Equal(t, int64(58_000), recent[0].UpstreamCostNanos)
+	require.Equal(t, "pending", recent[0].ReconcileStatus)
+	require.Equal(t, 2, recent[0].FallbackCount)
+	require.Zero(t, recent[1].UpstreamCostNanos)
+	require.Zero(t, recent[1].FallbackCount)
 	require.Empty(t, recent[1].APIKeyID)
 	require.Empty(t, recent[1].ChainID)
 }

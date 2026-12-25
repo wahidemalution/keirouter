@@ -746,6 +746,12 @@ export interface RecentActivity {
   /** Images generated; above 0 the row is an image request, not tokens. */
   image_count?: number;
   cost_usd: number;
+  /** What the provider charged the operator; 0 when unknown. */
+  upstream_cost_usd?: number;
+  /** Cost-lookup state: "pending" and "unverified" rows still carry an estimated upstream cost. */
+  reconcile_status?: string;
+  /** Attempts that failed before the one recorded here; 0 when the first choice answered. */
+  fallback_count?: number;
   input_cost_usd: number;
   cached_cost_usd: number;
   cache_write_cost_usd: number;
