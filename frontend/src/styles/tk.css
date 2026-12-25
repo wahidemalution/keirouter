@@ -130,6 +130,37 @@ body.tk-root .tk-display {
   }
 }
 
+/* Pauses the scene. On the page's paper, so it reads over any scene. It
+   looks 28px wide; the clear edge around it takes a finger. */
+.tk-hero-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 8px;
+  background: var(--tk-paper) content-box;
+  color: var(--tk-muted);
+  cursor: pointer;
+}
+
+.tk-hero-toggle:hover {
+  background-color: var(--tk-hover);
+  color: var(--tk-ink);
+}
+
+.tk-hero-toggle:active {
+  background-color: var(--tk-sunken);
+}
+
+.tk-hero-toggle:focus-visible {
+  outline: 2px solid var(--tk-accent);
+  outline-offset: -2px;
+}
+
 /* An ascii-things scene sizes itself to its canvas and uses its font. */
 .tk-scene-canvas {
   position: absolute;

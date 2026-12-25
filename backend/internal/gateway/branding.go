@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/mydisha/keirouter/backend/internal/crypto"
 	"github.com/mydisha/keirouter/backend/internal/identity"
@@ -24,6 +25,11 @@ type BrandingSettings struct {
 	// APIKeyPrefix is the canonical "token_" prefix stamped onto newly created
 	// API keys. Existing keys are unaffected.
 	APIKeyPrefix string `json:"api_key_prefix"`
+	// HeroEvent is the seasonal scene shown in every public hero. Empty = each
+	// page shows its own scene.
+	HeroEvent string `json:"hero_event"`
+	// HeroEventUntil is the event's last day in WIB (YYYY-MM-DD). Empty = no end.
+	HeroEventUntil string `json:"hero_event_until"`
 }
 
 func defaultBrandingSettings() BrandingSettings {
@@ -87,6 +93,9 @@ func (s *Server) adminUpdateBranding(w http.ResponseWriter, r *http.Request) {
 		Tagline      *string `json:"tagline"`
 		ColorPalette *string `json:"color_palette"`
 		APIKeyPrefix *string `json:"api_key_prefix"`
+
+		HeroEvent      *string `json:"hero_event"`
+		HeroEventUntil *string `json:"hero_event_until"`
 	}
 	if !decodeJSON(w, r, &patch) {
 		return
@@ -113,6 +122,22 @@ func (s *Server) adminUpdateBranding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		current.APIKeyPrefix = normalized
+	}
+	if patch.HeroEvent != nil {
+		if *patch.HeroEvent != "" && !heroEvents[*patch.HeroEvent] {
+			writeError(w, http.StatusBadRequest, "hero_event is not a known event")
+			return
+		}
+		current.HeroEvent = *patch.HeroEvent
+	}
+	if patch.HeroEventUntil != nil {
+		if *patch.HeroEventUntil != "" {
+			if _, err := time.Parse(time.DateOnly, *patch.HeroEventUntil); err != nil {
+				writeError(w, http.StatusBadRequest, "hero_event_until must be a date like 2027-01-01")
+				return
+			}
+		}
+		current.HeroEventUntil = *patch.HeroEventUntil
 	}
 
 	raw, err := json.Marshal(current)

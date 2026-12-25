@@ -6,6 +6,8 @@ import { scenePalette } from "../../lib/tk/scenePalette";
 interface Scene {
   resize(): void;
   setOptions(options: { palette: Palette }): void;
+  pause(): void;
+  resume(): void;
   destroy(): void;
 }
 
@@ -16,6 +18,8 @@ interface SceneSetup {
 
 /** Loads a scene's code and returns the function that starts it on a canvas. */
 export type SceneLoader = () => Promise<(canvas: HTMLCanvasElement, setup: SceneSetup) => Scene>;
+
+const WARM_UP_MS = 1000;
 
 function readPalette(canvas: HTMLCanvasElement): Palette {
   const style = getComputedStyle(canvas);
@@ -38,10 +42,11 @@ function readPalette(canvas: HTMLCanvasElement): Palette {
  * itself stops off screen, in a hidden tab and under reduced motion. Pass a
  * `load` defined outside the component: a new function restarts the scene.
  */
-export function SceneArt({ load }: { load: SceneLoader }) {
+export function SceneArt({ load, paused = false }: { load: SceneLoader; paused?: boolean }) {
   const reduced = useReducedMotion();
   const [scene, setScene] = useState<Scene | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const warm = useRef<Scene | null>(null);
 
   useEffect(() => {
     let started: Scene | null = null;
@@ -69,6 +74,19 @@ export function SceneArt({ load }: { load: SceneLoader }) {
       setScene(null);
     };
   }, [load]);
+
+  useEffect(() => {
+    if (!scene) return;
+    if (!paused) {
+      warm.current = scene;
+      scene.resume();
+      return;
+    }
+    // A scene that is paused before it ever ran stays empty, so a new one gets
+    // a moment to draw itself first.
+    const timer = window.setTimeout(() => scene.pause(), warm.current === scene ? 0 : WARM_UP_MS);
+    return () => window.clearTimeout(timer);
+  }, [scene, paused]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

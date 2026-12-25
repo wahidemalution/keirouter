@@ -192,6 +192,10 @@ export interface BrandingSettings {
   tagline: string;
   color_palette: string;
   api_key_prefix: string;
+  /** Seasonal scene in the public heroes: an id from lib/tk/heroEvents, or "". */
+  hero_event?: string;
+  /** Its last day in WIB (YYYY-MM-DD), or "" for no end. */
+  hero_event_until?: string;
   turnstile_enabled?: boolean;
   turnstile_site_key?: string;
 }

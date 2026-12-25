@@ -2,6 +2,7 @@
 // only with its page. Sharks, robots, jellyfish and the dog are the library's
 // scenes that can be drawn in both of the page's themes.
 
+import { HERO_EVENTS, type HeroEvent } from "../../lib/tk/heroEvents";
 import type { SceneLoader } from "./SceneArt";
 
 const isPhone = (canvas: HTMLCanvasElement) => canvas.clientWidth < 640;
@@ -45,7 +46,17 @@ export const starlings: SceneLoader = async () => {
       resize: () => scene.resize(),
       // CSS gives it the theme's colours, so its own stay as they are.
       setOptions: () => {},
+      pause: () => scene.pause(),
+      resume: () => scene.resume(),
       destroy: () => scene.destroy(),
     };
   };
 };
+
+const eventScene = (event: HeroEvent): SceneLoader => async () => {
+  const [{ createEventScene }, { EVENT_ART }] = await Promise.all([import("./events/stage"), import("./events/art")]);
+  return (canvas, setup) => createEventScene(EVENT_ART[event], canvas, setup);
+};
+
+/** The scene PageHero shows on every page while an event is on. */
+export const eventScenes = Object.fromEntries(HERO_EVENTS.map(({ id }) => [id, eventScene(id)])) as Record<HeroEvent, SceneLoader>;

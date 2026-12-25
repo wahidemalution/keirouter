@@ -4,6 +4,7 @@ import { Check, Palette, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { api, type BrandingSettings } from "../../lib/api";
 import { PALETTES, getPaletteScales } from "../../lib/palettes";
+import { HERO_EVENTS, isPastInWIB, toHeroEvent } from "../../lib/tk/heroEvents";
 import { applyShadeScale, generateShades } from "../../lib/color-utils";
 import { useToast } from "../../components/Toast";
 import { Skeleton } from "../../components/ui";
@@ -36,7 +37,9 @@ function sameBranding(a: BrandingSettings, b: BrandingSettings) {
     a.logo_url === b.logo_url &&
     a.favicon_url === b.favicon_url &&
     (a.api_key_prefix ?? "") === (b.api_key_prefix ?? "") &&
-    (a.color_palette || "kei") === (b.color_palette || "kei")
+    (a.color_palette || "kei") === (b.color_palette || "kei") &&
+    (a.hero_event ?? "") === (b.hero_event ?? "") &&
+    (a.hero_event_until ?? "") === (b.hero_event_until ?? "")
   );
 }
 
@@ -191,6 +194,12 @@ export function BrandingTab() {
         />
       </div>
 
+      <HeroEventFields
+        event={local.hero_event ?? ""}
+        until={local.hero_event_until ?? ""}
+        onChange={(hero_event, hero_event_until) => update({ hero_event, hero_event_until })}
+      />
+
       <div className="px-4 py-4">
         <h3 className="text-[12.5px] font-medium text-fg">Preview</h3>
         <div className="mt-2 overflow-hidden rounded-lg border border-line">
@@ -216,6 +225,82 @@ export function BrandingTab() {
         </div>
       </div>
     </SettingsCard>
+  );
+}
+
+function HeroEventFields({
+  event,
+  until,
+  onChange,
+}: {
+  event: string;
+  until: string;
+  onChange: (event: string, until: string) => void;
+}) {
+  const over = isPastInWIB(until);
+  return (
+    <div className="px-4 py-4">
+      <fieldset aria-describedby="hero-event-hint">
+        <legend className="text-[12.5px] font-medium text-fg">Hero event</legend>
+        <p id="hero-event-hint" className="mt-0.5 text-[12px] leading-5 text-fg-muted">
+          Shown in the hero of every public page and the portal sign-in, in place of the page&apos;s own scene.
+        </p>
+        <div className="mt-3 grid grid-cols-1 gap-2 min-[420px]:grid-cols-2 lg:grid-cols-4">
+          {[{ id: "", label: "No event", art: "Each page's own scene" }, ...HERO_EVENTS].map((option) => (
+            <label
+              key={option.id}
+              className="flex cursor-pointer items-start gap-2 rounded-lg border border-line bg-surface p-2.5 transition-colors hover:border-line-strong hover:bg-hover active:bg-subtle has-checked:border-accent-500/30 has-checked:bg-accent-500/10 has-focus-visible:ring-2 has-focus-visible:ring-accent-500"
+            >
+              <input
+                type="radio"
+                name="hero-event"
+                value={option.id}
+                checked={event === option.id}
+                onChange={() => onChange(option.id, option.id ? until : "")}
+                className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-accent-600 focus:outline-none"
+              />
+              <span className="min-w-0">
+                <span className="block text-[12.5px] font-medium text-fg">{option.label}</span>
+                <span className="block text-[12px] leading-5 text-fg-muted">{option.art}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {toHeroEvent(event) && (
+        <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:gap-6">
+          <div className="sm:w-64">
+            <FormField
+              label="Last day"
+              htmlFor="hero-event-until"
+              optional
+              hint={
+                over
+                  ? "This day has passed, so pages show their own scenes. Pick a later day or clear it."
+                  : "Included, in WIB. Leave empty to show it until you switch it off."
+              }
+            >
+              <input
+                id="hero-event-until"
+                type="date"
+                value={until}
+                onChange={(e) => onChange(event, e.target.value)}
+                className={inputClass}
+              />
+            </FormField>
+          </div>
+          <a
+            href={`/?hero=${event}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-9 items-center text-[13px] font-medium text-link hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 sm:mt-6"
+          >
+            Preview on the landing page
+            <span className="sr-only"> (opens in a new tab)</span>
+          </a>
+        </div>
+      )}
+    </div>
   );
 }
 

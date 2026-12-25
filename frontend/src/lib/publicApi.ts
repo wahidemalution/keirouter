@@ -95,6 +95,9 @@ export const fetchPublicModels = () =>
 export const fetchPublicNotifications = () =>
   getJSON<{ notifications: LandingNotification[] }>("/v1/public/notifications").then((d) => d.notifications);
 
+/** The event every public hero shows now, "" for none. */
+export const fetchPublicHero = () => getJSON<{ event: string }>("/v1/public/hero").then((d) => d.event);
+
 export interface PublicBansos {
   exists: boolean;
   active: boolean;
